@@ -244,15 +244,19 @@ function StudyReadyView({
     };
     // The hook marks the item as it was when Done was pressed, even if the member moves on
     // while the post or the count refresh is pending.
-    const mark = () => {
+    const mark = (opts?: { stop: boolean }) => {
         if (!session) return;
         markRequest.onStart();
-        session.markItemDone(current).then(() => markRequest.onSuccess(), markRequest.onFailure);
+        session
+            .markItemDone(current, opts)
+            .then(() => markRequest.onSuccess(), markRequest.onFailure);
     };
+    // Done ends the sitting on this game, so it stops the clock as well.
     const onMarkDone = () => {
-        if (!markRequest.isLoading()) mark();
+        if (!markRequest.isLoading()) mark({ stop: true });
     };
-    // An item already marked done gets no second post. The pane calls this once per board.
+    // An item already marked done gets no second post. The pane calls this once per board. The
+    // board marked it, not the member, so the clock runs on into the next puzzle.
     const onSolveComplete = () => {
         if (!isDone) mark();
     };
@@ -341,6 +345,7 @@ function StudyReadyView({
                         key={preview ? `${board.key}:course-preview` : board.key}
                         pgn={preview?.pgn ?? board.pgn}
                     >
+                        <StudyBoardVisit onChange={study.setStudyBoardMounted} />
                         {board.mode.kind === 'lesson' ? (
                             <LessonBoard
                                 board={board}
@@ -393,6 +398,15 @@ function StudyReadyView({
             </Dialog>
         </>
     );
+}
+
+// Only a reading, puzzle or lesson board owns study time. The chapter editor replaces this subtree.
+function StudyBoardVisit({ onChange }: { onChange: (mounted: boolean) => void }) {
+    useEffect(() => {
+        onChange(true);
+        return () => onChange(false);
+    }, [onChange]);
+    return null;
 }
 
 /** The row under the board, made once so a toggle does not change the board's context. */

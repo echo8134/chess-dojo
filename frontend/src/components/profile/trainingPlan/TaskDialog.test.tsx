@@ -48,7 +48,10 @@ const timer: Timer = {
     onPause: vi.fn(),
     onToggle: vi.fn(),
     onClear: vi.fn(),
-    onRestart: vi.fn(),
+    clock: { kind: 'idle' },
+    getClock: () => ({ kind: 'idle' }),
+    setClock: vi.fn().mockResolvedValue(undefined),
+    reconcile: vi.fn().mockResolvedValue(undefined),
     getLabel: () => 'Start Timer',
 };
 

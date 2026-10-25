@@ -10,7 +10,7 @@ import {
 import { polgarPart1 } from '@/components/profile/trainingPlan/study/overviewFixtures';
 import { BookMapping } from '@/components/profile/trainingPlan/study/selectors';
 import { StudyMode, StudySessionState } from '@/components/profile/trainingPlan/study/useStudy';
-import { Timer, TimerContext } from '@/components/timer/TimerContext';
+import { Timer, TimerContext, TimerControlsContext } from '@/components/timer/TimerContext';
 import { Course, CourseType } from '@/database/course';
 import { SubscriptionStatus } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
         isAdmin: false,
         subscriptionStatus: 'SUBSCRIBED',
     },
+    setStudyBoardMounted: vi.fn(),
     board: vi.fn(),
     boardPgn: vi.fn(),
     solvePgn: vi.fn(),
@@ -118,10 +119,11 @@ vi.mock('@/board/pgn/PgnBoard', async () => {
         default: PgnBoardMock,
     };
 });
+// The solve board reports a solved puzzle through a button, so the test can finish one.
 vi.mock('@/components/profile/trainingPlan/study/SolveBoard', () => ({
-    SolveBoard: ({ pgn }: { pgn: string }) => {
+    SolveBoard: ({ pgn, onComplete }: { pgn: string; onComplete: () => void }) => {
         mocks.solvePgn(pgn);
-        return null;
+        return <button data-testid='solve-complete' onClick={onComplete} />;
     },
 }));
 vi.mock('@/board/pgn/pgnText/PgnText', () => ({
@@ -190,26 +192,36 @@ const idle: Request = {
     isSent: () => false,
     isFailure: () => false,
 };
-const timer = {
+const timer: Timer = {
     isRunning: false,
     isPaused: false,
+    clock: { kind: 'idle' },
     timerSeconds: 0,
     onStart: vi.fn(),
     onPause: vi.fn(),
-} as unknown as Timer;
+    onToggle: vi.fn(),
+    onClear: vi.fn(),
+    showTask: false,
+    setShowTask: vi.fn(),
+    getClock: () => ({ kind: 'idle' }),
+    setClock: vi.fn().mockResolvedValue(undefined),
+    reconcile: vi.fn().mockResolvedValue({ kind: 'idle' }),
+    getLabel: () => '0:00',
+};
 // The layout reads breakpoints and the colour scheme from the theme.
 const theme = createTheme({ cssVariables: true, colorSchemes: { light: true, dark: true } });
 
-/** A ready study on the first of two items in read mode, with a session mapped as given. */
 function readyOn(
     mapping: BookMapping,
     options: {
         course?: Course;
         copyPgn?: string;
+        mode?: StudyMode;
         lesson?: { pgn: string; side: 'white' | 'black' };
     } = {},
 ) {
     const { course, copyPgn, lesson } = options;
+    const mode = options.mode ?? { kind: lesson ? 'lesson' : 'read' };
     const book = course
         ? courseBook(course)
         : {
@@ -247,15 +259,16 @@ function readyOn(
             onBoardUnsaved: vi.fn(),
             copyRequest: idle,
             board: {
-                key: `${current.key}:${lesson ? 'lesson' : 'read'}`,
+                key: `${current.key}:${mode.kind}`,
                 pgn: lesson?.pgn ?? copyPgn ?? '',
                 latestPgn: () => lesson?.pgn ?? copyPgn ?? '',
-                mode: { kind: lesson ? 'lesson' : 'read' },
-                isLesson: Boolean(lesson),
+                mode,
+                isLesson: mode.kind === 'lesson',
                 orientation: lesson?.side ?? 'white',
                 context: copyPgn ? { game: { id: 'personal-copy' } } : {},
                 disableExport: true,
             },
+            setStudyBoardMounted: mocks.setStudyBoardMounted,
             onBoardInitialize: vi.fn(),
         };
     });
@@ -293,6 +306,7 @@ describe('StudyPage: editing a chapter', () => {
         mocks.user.subscriptionStatus = SubscriptionStatus.Subscribed;
         mocks.getCourse.mockReset().mockResolvedValue({ data: { course: memberCourse } });
         mocks.setCourse.mockReset().mockImplementation((body) => Promise.resolve({ data: body }));
+        mocks.setStudyBoardMounted.mockClear();
         mocks.showSavedChapter.mockClear();
         mocks.guard.mockClear();
         mocks.router.push.mockClear();
@@ -302,10 +316,13 @@ describe('StudyPage: editing a chapter', () => {
     it('toggles in place for an owner without posting progress or navigating', async () => {
         const location = window.location.href;
         const session = readyOn(mapping, { course: memberCourse });
+        expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         fireEvent.click(pencil());
         expect(await titleField()).toHaveValue('Problem 307');
+        expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(false);
         fireEvent.click(done());
         await screen.findByRole('button', { name: 'Edit chapter' });
+        expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         expect(window.location.href).toBe(location);
         expect(session.markItemDone).not.toHaveBeenCalled();
     });
@@ -367,12 +384,18 @@ describe('StudyPage: editing a chapter', () => {
         mocks.useStudy.mockImplementation(useStudy);
         renderWithIntl(
             <ThemeProvider theme={theme}>
-                <TimerContext.Provider value={timer}>
-                    <Link href='/games'>My games</Link>
-                    <StudyPage
-                        source={{ kind: 'course', courseType: course.type, courseId: course.id }}
-                    />
-                </TimerContext.Provider>
+                <TimerControlsContext.Provider value={timer}>
+                    <TimerContext.Provider value={timer}>
+                        <Link href='/games'>My games</Link>
+                        <StudyPage
+                            source={{
+                                kind: 'course',
+                                courseType: course.type,
+                                courseId: course.id,
+                            }}
+                        />
+                    </TimerContext.Provider>
+                </TimerControlsContext.Provider>
             </ThemeProvider>,
         );
         await screen.findByRole('button', { name: 'Edit chapter' });
@@ -440,6 +463,7 @@ describe('StudyPage: editing a chapter', () => {
         mocks.searchParams = new URLSearchParams({ item: key, edit: '1' });
         readyOn(mapping, { course: dojoCourse });
         expect(await titleField()).toHaveValue('Problem 307');
+        expect(mocks.setStudyBoardMounted).not.toHaveBeenCalled();
     });
 
     it('can enter the editor from a running lesson', async () => {
@@ -448,8 +472,10 @@ describe('StudyPage: editing a chapter', () => {
             lesson: { side: 'white', pgn: '{Start here.} 1. e4 e5 *' },
         });
         fireEvent.click(await screen.findByRole('button', { name: 'Start lesson' }));
+        expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         fireEvent.click(pencil());
         expect(await titleField()).toHaveValue('Problem 307');
+        expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(false);
     });
 
     it('leaves other readers in reading mode even with an edit link', () => {
@@ -497,6 +523,7 @@ describe('StudyPage: a malformed PGN', () => {
             const [current, setCurrent] = useState<CanonicalItem>(bad);
             return {
                 status: 'ready',
+                setStudyBoardMounted: mocks.setStudyBoardMounted,
                 session,
                 book: { title: 'Games', chapters: [{ name: 'Games', items: [bad, second] }] },
                 current,
@@ -577,9 +604,32 @@ describe('StudyPage: Done in read mode', () => {
         const done = await screen.findByTestId('study-mark-done');
         fireEvent.click(done);
         fireEvent.click(done);
-        await waitFor(() => expect(session.markItemDone).toHaveBeenCalledWith(first));
-        expect(session.markItemDone).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(session.markItemDone).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(session.markItemDone).mock.calls).toEqual([[first, { stop: true }]]);
         expect(screen.queryByRole('dialog')).toBeNull();
+    });
+});
+
+describe('StudyPage: a puzzle the board solves', () => {
+    beforeEach(() => {
+        mocks.searchParams = new URLSearchParams();
+        mocks.useStudy.mockReset();
+    });
+
+    afterEach(() => {
+        cleanup();
+    });
+
+    it('marks the item without stopping the clock, once', async () => {
+        const session = readyOn(
+            { mapped: true, startCount: 0, unit: 'problems' },
+            { mode: { kind: 'solve', playBothSides: false } },
+        );
+        const solved = await screen.findByTestId('solve-complete');
+        fireEvent.click(solved);
+        fireEvent.click(solved);
+        await waitFor(() => expect(session.markItemDone).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(session.markItemDone).mock.calls).toEqual([[first, undefined]]);
     });
 });
 
@@ -642,6 +692,7 @@ describe('StudyPage: the PGN a board loads', () => {
             const [kind, setKind] = useState<StudyMode['kind']>('read');
             return {
                 status: 'ready',
+                setStudyBoardMounted: mocks.setStudyBoardMounted,
                 session,
                 book: { title: 'Games', chapters: [{ name: 'Games', items: [first, second] }] },
                 current: first,
@@ -710,6 +761,7 @@ describe('StudyPage: the PGN a board loads', () => {
         } as unknown as StudySessionState;
         mocks.useStudy.mockReturnValue({
             status: 'ready',
+            setStudyBoardMounted: mocks.setStudyBoardMounted,
             session,
             book: { title: 'Puzzles', chapters: [{ name: 'Puzzles', items: [first] }] },
             current: first,
@@ -765,6 +817,7 @@ describe('StudyPage: playing a lesson', () => {
             },
         });
         expect(await screen.findByText('Start here.')).toBeVisible();
+        expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         expect(screen.getByTestId('study-mark-done')).toBeDisabled();
         fireEvent.click(button('Start lesson'));
         fireEvent.click(button('Hint'));
@@ -792,7 +845,7 @@ describe('StudyPage: playing a lesson', () => {
         move('g1', 'f3');
 
         expect(await screen.findByText('Lesson complete')).toBeVisible();
-        expect(session.markItemDone).toHaveBeenCalledExactlyOnceWith(first);
+        expect(session.markItemDone).toHaveBeenCalledExactlyOnceWith(first, undefined);
         expect(button('Next chapter')).toBeEnabled();
         expect(button('Open in Read')).toBeEnabled();
         fireEvent.click(button('Play again'));
