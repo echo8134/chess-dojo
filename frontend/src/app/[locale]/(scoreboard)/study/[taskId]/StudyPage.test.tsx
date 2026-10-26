@@ -237,6 +237,7 @@ function readyOn(
         mapping,
         done: new Set<string>(),
         historyComplete: true,
+        timer: { kind: 'attached', pausedBy: 'nobody' },
         markItemDone: vi.fn().mockResolvedValue(undefined),
         undoMark: vi.fn().mockResolvedValue(undefined),
         canUndo: false,
@@ -514,6 +515,7 @@ describe('StudyPage: a malformed PGN', () => {
             mapping: { mapped: false, startCount: 0, unit: '' },
             done: new Set<string>(),
             historyComplete: true,
+            timer: { kind: 'attached', pausedBy: 'nobody' },
             markItemDone: vi.fn().mockResolvedValue(undefined),
             undoMark: vi.fn().mockResolvedValue(undefined),
             canUndo: false,
@@ -683,6 +685,7 @@ describe('StudyPage: the PGN a board loads', () => {
             mapping: { mapped: false, startCount: 0, unit: '' },
             done: new Set<string>(),
             historyComplete: true,
+            timer: { kind: 'attached', pausedBy: 'nobody' },
             markItemDone: vi.fn().mockResolvedValue(undefined),
             undoMark: vi.fn().mockResolvedValue(undefined),
             canUndo: false,
@@ -748,6 +751,7 @@ describe('StudyPage: the PGN a board loads', () => {
         const puzzle =
             '[Event "Mate in one"]\n[FEN "r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1"]\n[SetUp "1"]\n\n1... Ra1# *';
         const session = {
+            timer: { kind: 'attached', pausedBy: 'nobody' },
             task: { id: 'task-1', name: 'Puzzles', counts: { '1500-1600': 10 }, startCount: 0 },
             cohort: '1500-1600',
             currentCount: 0,
