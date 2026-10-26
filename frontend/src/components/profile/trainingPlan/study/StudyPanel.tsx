@@ -76,7 +76,7 @@ export function StudyPanel({
 }: StudyPanelProps) {
     const t = useTranslations('study');
     const chapter = chapterOf(book, current);
-    const { prev, next } = neighbours(book, current);
+    const { prev, next } = neighbours(book, current, session?.done);
     const mode: StudyMode['kind'] =
         status?.kind === 'lesson' ? 'lesson' : status ? 'solve' : 'read';
     const practiceMode = isLesson ? 'lesson' : 'solve';
