@@ -83,3 +83,139 @@ export interface MoveTexts {
     /** Shown when the student plays any other move. Read mode never shows it. */
     wrong: string;
 }
+
+/** The id of the first module of the section's stored chapter. It is stored, so it survives a reload. */
+export type SectionId = Brand<string, 'SectionId'>;
+
+export interface CourseRef {
+    /** A CourseType value. A plain string, as in TaskMaterial, so an unknown type still loads. */
+    type: string;
+    id: string;
+}
+
+/** Who owns the rules for a course. `familyOf` in families.ts is the only place that decides it. */
+export type CourseFamily = 'dojo' | 'personal';
+
+/**
+ * What the author calls the course. It is a label for the overview and a preset the settings
+ * form offers for the default mode. Nothing else reads it.
+ */
+export const COURSE_KINDS = ['games', 'opening', 'tactics', 'lesson'] as const;
+export type CourseKind = (typeof COURSE_KINDS)[number];
+
+/**
+ * `editors` means only people who may edit the course can open it: the owner of a personal
+ * course, admins for a Dojo course. `members` means the course is open to its readers.
+ */
+export type Audience = 'editors' | 'members';
+
+export interface CourseSettings {
+    name: string;
+    kind?: CourseKind;
+    /** The mode of every item whose own mode is `inherit`. */
+    defaultMode?: ItemMode;
+    audience: Audience;
+    /** Whether members may clone, download or copy the items as PGN. */
+    allowExport: boolean;
+}
+
+export interface ItemView {
+    id: ItemId;
+    /** The reader's item key. Done marks and working copies are stored under it. */
+    key: string;
+    title: string;
+    settings: ItemSettings;
+    plan: ItemPlan;
+    pgn: string;
+}
+
+export interface SectionView {
+    id: SectionId;
+    name: string;
+    items: ItemView[];
+    /**
+     * True when the stored chapter also holds videos, positions or other content the reader does
+     * not show, or an exercises module. The editor keeps that content and refuses to delete the
+     * section. Exercise progress is stored by index, so a section with exercises also refuses to
+     * add, move or delete items. Renaming an item and changing its settings stay allowed.
+     */
+    locked: boolean;
+}
+
+/** Everything a UI shows about a course. Derived from the stored course on every change. */
+export interface CourseOutline {
+    ref: CourseRef;
+    family: CourseFamily;
+    settings: CourseSettings;
+    /** Every section, including empty ones. The reader's book leaves the empty ones out. */
+    sections: SectionView[];
+    /** The estimated stored size against the hard limit. */
+    size: { bytes: number; limit: number };
+}
+
+/** Where items go. Without `before` they go to the end of the section. */
+export interface Placement {
+    section: SectionId;
+    before?: ItemId;
+}
+
+/**
+ * Every edit either UI can make. An op names its targets by id, never by position, so the same
+ * op applies to a newer version of the course. The editor relies on that after a save conflict.
+ */
+export type EditOp =
+    | { type: 'setCourseSettings'; settings: Partial<CourseSettings> }
+    | { type: 'addSection'; name: string; before?: SectionId }
+    | { type: 'renameSection'; section: SectionId; name: string }
+    | { type: 'moveSection'; section: SectionId; before?: SectionId }
+    | { type: 'deleteSection'; section: SectionId }
+    | {
+          type: 'addItems';
+          to: Placement;
+          games: NewGame[];
+          /** The dialog's mode and side, used where a game does not say. */
+          defaults?: Partial<ItemSettings>;
+          /** The word for an item without a title. The op appends the item's number. */
+          untitled: string;
+      }
+    /** Reorders inside a section and moves between sections. The items keep their reading order. */
+    | { type: 'moveItems'; items: ItemId[]; to: Placement }
+    | { type: 'deleteItems'; items: ItemId[] }
+    | { type: 'renameItem'; item: ItemId; title: string }
+    | { type: 'setItemSettings'; items: ItemId[]; settings: Partial<ItemSettings> };
+
+/**
+ * The course is over the size limit. `largest` names the three biggest items, so the message
+ * can say what to shorten or move to another course.
+ */
+export interface TooLarge {
+    kind: 'tooLarge';
+    bytes: number;
+    limit: number;
+    largest: { item: ItemId; title: string; bytes: number }[];
+}
+
+export type EditError =
+    | { kind: 'missingItem'; item: ItemId }
+    /**
+     * A save conflict could not tell which item of the other editor's version is the one the op
+     * named, because the id came from position or text and no item matches it by text alone.
+     */
+    | { kind: 'unidentifiedItem'; item: ItemId }
+    | { kind: 'missingSection'; section: SectionId }
+    | { kind: 'sectionLocked'; section: SectionId }
+    /** The op would take the course over the limit. Nothing was changed. */
+    | TooLarge
+    | { kind: 'invalid'; message: string };
+
+export type ApplyResult =
+    | { ok: true; created: { section?: SectionId; items: ItemId[] } }
+    | { ok: false; error: EditError };
+
+/** What a save conflict could not merge on its own. */
+export interface RebaseReport {
+    /** Ops whose target the other editor deleted, or that no longer name one item for certain. */
+    skipped: { op: EditOp | { type: 'boardEdit'; item: ItemId }; error: EditError }[];
+    /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
+    overwritten: ItemId[];
+}
