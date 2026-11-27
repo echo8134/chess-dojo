@@ -201,11 +201,20 @@ export function EditCoursePage({ type, id }: { type?: string; id?: string }) {
                                     value={course.type}
                                     onChange={(e) => setCourse({ ...course, type: e.target.value })}
                                 >
-                                    {Object.values(CourseType).map((courseType) => (
-                                        <MenuItem key={courseType} value={courseType}>
-                                            {displayCourseType(courseType)}
-                                        </MenuItem>
-                                    ))}
+                                    {Object.values(CourseType)
+                                        .filter(
+                                            (courseType) =>
+                                                // A member course is created in the reader, by its
+                                                // owner. The form only shows the type for one it
+                                                // was opened on.
+                                                courseType !== CourseType.Member ||
+                                                course.type === CourseType.Member,
+                                        )
+                                        .map((courseType) => (
+                                            <MenuItem key={courseType} value={courseType}>
+                                                {displayCourseType(courseType)}
+                                            </MenuItem>
+                                        ))}
                                 </Select>
                             </FormControl>
                             <FormControl sx={{ minWidth: 160 }}>

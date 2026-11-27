@@ -16,6 +16,7 @@ import {
     CourseModuleType,
     CourseStatus,
 } from '@/database/course';
+import { familyOf } from './families';
 import {
     ITEM_TAGS,
     itemTagPatch,
@@ -30,7 +31,6 @@ import {
 import {
     ApplyResult,
     COURSE_KINDS,
-    CourseFamily,
     CourseOutline,
     CourseRef,
     EditError,
@@ -46,7 +46,6 @@ import {
     Side,
     TooLarge,
 } from './model';
-import { MEMBER_COURSE_TYPE, StoredCourse } from './wire';
 
 declare const adopted: unique symbol;
 
@@ -56,7 +55,7 @@ declare const adopted: unique symbol;
  * `adopt` makes one, and `applyOp` takes nothing else, so no op can run while an item's identity
  * still depends on where it sits.
  */
-export type AdoptedCourse = StoredCourse & { readonly [adopted]: true };
+export type AdoptedCourse = Course & { readonly [adopted]: true };
 
 /**
  * The limit on `storedBytes`. DynamoDB refuses an item above 400 KB (409,600 bytes). The guard
@@ -124,7 +123,7 @@ interface Located {
  * one item. A self-describing item without StudyTitle has an empty title. That is an item whose
  * title was empty when it was adopted, and its position must not give it one later.
  */
-function walk(course: StoredCourse): Located[] {
+function walk(course: Course): Located[] {
     const defaultMode = parseMode(course.defaultMode);
     const keyed = course.itemsKeyed === true;
     const found = (course.chapters ?? []).flatMap((chapter, c) =>
@@ -201,7 +200,7 @@ function walk(course: StoredCourse): Located[] {
  * opens a course and after it takes the server's version. The tags reach the server with the
  * first real edit. Opening a course and leaving writes nothing.
  */
-export function adopt(course: StoredCourse): AdoptedCourse {
+export function adopt(course: Course): AdoptedCourse {
     const next = structuredClone(course);
     next.itemsKeyed = true;
     for (const item of walk(course)) {
@@ -285,11 +284,6 @@ function parseMode(value: unknown): ItemMode | undefined {
     return ITEM_MODES.find((mode) => mode === value);
 }
 
-// Moves to families.ts with the unit that adds it.
-function familyOf(type: string): CourseFamily {
-    return type === MEMBER_COURSE_TYPE ? 'personal' : 'dojo';
-}
-
 /**
  * The outline of any stored course, adopted or not. `courseBook` in book.ts becomes a map over
  * this result, so the reader and the editor show the same ids, titles and plans.
@@ -298,8 +292,7 @@ function familyOf(type: string): CourseFamily {
  * `editors`, anything else is `members`, as `isCoursePublished` reads it). `defaultMode` and
  * `kind` are parsed here, and an unknown value reads as absent.
  */
-export function readCourse(course: Course): CourseOutline {
-    const stored: StoredCourse = course;
+export function readCourse(stored: Course): CourseOutline {
     const ref = { type: stored.type, id: stored.id };
     const located = walk(stored);
     const ids = sectionIds(stored);
@@ -368,7 +361,7 @@ function holdsExercises(chapter: Chapter): boolean {
  * The section id of every chapter: the id of its first module that has one, or `c{index}` when
  * none has. Only a course that was never adopted has the second kind. A repeated id gets `~2`.
  */
-function sectionIds(course: StoredCourse): SectionId[] {
+function sectionIds(course: Course): SectionId[] {
     const taken = new Set<string>();
     return (course.chapters ?? []).map((chapter, c) => {
         const wanted = (chapter?.modules ?? []).find((m) => m?.id)?.id ?? `c${c}`;
@@ -457,13 +450,13 @@ export function applyOp(
     course: AdoptedCourse,
     op: LoggedOp,
 ): { ok: true; course: AdoptedCourse; created: Created } | { ok: false; error: EditError } {
-    const draft = structuredClone(course) as StoredCourse;
+    const draft = structuredClone(course) as Course;
     const result = edit(draft, op);
     return result.ok ? { ...result, course: draft as AdoptedCourse } : result;
 }
 
 /** Applies `op` to `draft` in place. */
-function edit(draft: StoredCourse, op: LoggedOp): Edit {
+function edit(draft: Course, op: LoggedOp): Edit {
     const chapters = draft.chapters ?? [];
     const ids = sectionIds(draft);
     const chapterOf = (section: SectionId): Chapter | undefined =>
@@ -639,7 +632,7 @@ function missingItems(items: ItemId[]): Edit {
 }
 
 /** Removes the PGNs of the given items from their modules. */
-function remove(draft: StoredCourse, items: Located[]) {
+function remove(draft: Course, items: Located[]) {
     const byModule = new Map<CourseModule, Set<number>>();
     for (const item of items) {
         const holder = draft.chapters?.[item.chapter].modules[item.module];
@@ -654,7 +647,7 @@ function remove(draft: StoredCourse, items: Located[]) {
 
 /** Inserts PGNs into chapter `c` by the placement rules on `applyOp`. */
 function insert(
-    draft: StoredCourse,
+    draft: Course,
     c: number,
     before: ItemId | undefined,
     pgns: string[],
@@ -714,8 +707,8 @@ function insert(
  *     costs no second request.
  */
 export function rebase(
-    base: StoredCourse,
-    theirs: StoredCourse,
+    base: Course,
+    theirs: Course,
     pending: LoggedOp[],
 ): { course: AdoptedCourse; kept: LoggedOp[]; report: RebaseReport } {
     const untagged: TagPatch = {};
@@ -980,7 +973,7 @@ function fieldsBytes(value: Record<string, unknown>, fields: Fields, perField: n
  * `JSON.stringify(course).length` is not used. On a 1000 item course it came out 12 to 22
  * percent above this estimate, which would refuse courses the server accepts.
  */
-export function storedBytes(course: StoredCourse): number {
+export function storedBytes(course: Course): number {
     return fieldsBytes(course as unknown as Record<string, unknown>, COURSE_FIELDS, 0);
 }
 
@@ -989,7 +982,7 @@ export function storedBytes(course: StoredCourse): number {
  * A course over the limit is almost always a few long annotated games, and naming them tells
  * the author what to shorten or move to another course.
  */
-export function largestItems(course: StoredCourse, count: number): TooLarge['largest'] {
+export function largestItems(course: Course, count: number): TooLarge['largest'] {
     return walk(course)
         .map((item) => ({ item: item.id, title: item.title, bytes: utf8Bytes(item.pgn) }))
         .sort((a, b) => b.bytes - a.bytes)

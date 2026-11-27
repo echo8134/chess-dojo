@@ -1,4 +1,4 @@
-import { AxiosResponse } from 'axios';
+import { AxiosResponse, isAxiosError } from 'axios';
 import { Course } from '../database/course';
 import { axiosService } from './axiosService';
 
@@ -218,4 +218,72 @@ export function setCourse(idToken: string, course: Course) {
         headers: { Authorization: 'Bearer ' + idToken },
         functionName: 'setCourse',
     });
+}
+
+/**
+ * deleteCourse deletes a member course. Only its owner or an admin may delete it, and every
+ * other caller gets the 404 of a course that does not exist. Other types answer 400.
+ * @param type The type of the course.
+ * @param id The id of the course.
+ * @returns An AxiosResponse containing the deleted course.
+ */
+export function deleteCourse(type: string, id: string) {
+    return axiosService.delete<Course>(`/courses/${type}/${encodeURIComponent(id)}`, {
+        functionName: 'deleteCourse',
+    });
+}
+
+/** One page of member courses. Go writes a page without courses as null. */
+export interface ListMemberCoursesResponse {
+    courses: Course[] | null;
+    lastEvaluatedKey?: string;
+}
+
+/**
+ * listMemberCoursePage returns one page of member courses, drafts included: the caller's own,
+ * or, for an admin who names one, the courses of another member. The server ignores `owner` for
+ * anyone else. Rows hold only the fields the summary index projects. A page can be empty and
+ * still carry a `lastEvaluatedKey`, because the owner filter runs after DynamoDB cuts the page.
+ * @param owner The username whose courses an admin lists.
+ * @param startKey The `lastEvaluatedKey` of the previous page.
+ */
+export function listMemberCoursePage(owner?: string, startKey?: string) {
+    const params: { owner?: string; startKey?: string } = {};
+    if (owner) params.owner = owner;
+    if (startKey) params.startKey = startKey;
+    return axiosService.get<ListMemberCoursesResponse>(`/courses/MEMBER`, {
+        params,
+        functionName: 'listMemberCoursePage',
+    });
+}
+
+/** What a course request that the server answered with an error status carries. */
+export interface CourseRequestError {
+    status: number;
+    /** The `message` of the error body, or empty when the body has none. */
+    message: string;
+    /** The stored course in the body of a 409 from setCourse. */
+    course?: Course;
+}
+
+/**
+ * Reads the status and body of a failed course request.
+ * @param error The rejection of a course request.
+ * @returns The status and body, or undefined when no response arrived.
+ */
+export function readCourseRequestError(error: unknown): CourseRequestError | undefined {
+    if (!isAxiosError(error) || !error.response) {
+        return undefined;
+    }
+    const body: unknown = error.response.data;
+    const fields =
+        typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+    const result: CourseRequestError = {
+        status: error.response.status,
+        message: typeof fields.message === 'string' ? fields.message : '',
+    };
+    if (typeof fields.course === 'object' && fields.course !== null) {
+        result.course = fields.course as Course;
+    }
+    return result;
 }

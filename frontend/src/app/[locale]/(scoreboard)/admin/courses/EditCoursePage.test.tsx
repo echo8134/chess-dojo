@@ -258,4 +258,13 @@ describe('EditCoursePage', () => {
         const typeSelect = await screen.findByLabelText('Type');
         expect(typeSelect).toHaveAttribute('aria-disabled', 'true');
     });
+
+    it('offers every type but Member for a new course', async () => {
+        renderPage(<EditCoursePage />);
+        fireEvent.mouseDown(await screen.findByLabelText('Type'));
+        const offered = screen.getAllByRole('option').map((option) => option.textContent);
+        expect(offered).toContain('Study');
+        expect(offered).not.toContain('Member');
+        expect(offered).toHaveLength(Object.values(CourseType).length - 1);
+    });
 });

@@ -1,4 +1,4 @@
-import { Chapter, CourseModule, CourseModuleType, CourseType } from '@/database/course';
+import { Chapter, Course, CourseModule, CourseModuleType, CourseType } from '@/database/course';
 import { Chess } from '@jackstenglein/chess';
 import { describe, expect, it } from 'vitest';
 import { courseBook, itemsOf } from '../book';
@@ -20,7 +20,6 @@ import { readPgnImport } from './itemPgn';
 import { CourseOutline, EditOp, ItemId, ItemView, NewGame, SectionId } from './model';
 import SIZE_FIXTURES from './testdata/course_size_fixtures.json';
 import GOLDEN_SIZES from './testdata/course_sizes.golden.json';
-import { StoredCourse } from './wire';
 
 const id = (value: string) => value as ItemId;
 const sid = (value: string) => value as SectionId;
@@ -58,10 +57,7 @@ function mod(fields: Partial<CourseModule> & Record<string, unknown>): CourseMod
     };
 }
 
-function stored(
-    chapters: Chapter[] | undefined,
-    fields: Record<string, unknown> = {},
-): StoredCourse {
+function stored(chapters: Chapter[] | undefined, fields: Record<string, unknown> = {}): Course {
     return {
         type: CourseType.Opening,
         id: 'x',
@@ -83,7 +79,7 @@ function stored(
 const UUID = '3b241101-e2bb-4255-8caf-4136c566a962';
 
 /** A video-only chapter, a module without id, a blank PGN between two games, and modules without PGNs. */
-function handBuilt(): StoredCourse {
+function handBuilt(): Course {
     return stored([
         {
             name: 'Empty chapter',
@@ -128,11 +124,11 @@ function items(outline: CourseOutline): ItemView[] {
     return outline.sections.flatMap((section) => section.items);
 }
 
-function keys(course: StoredCourse): string[] {
+function keys(course: Course): string[] {
     return items(readCourse(course)).map((item) => item.key);
 }
 
-function bookKeys(course: StoredCourse): string[] {
+function bookKeys(course: Course): string[] {
     return itemsOf(courseBook(course)).map((item) => item.key);
 }
 
@@ -141,17 +137,17 @@ function movetext(pgn: string): string {
     return pgn.replace(/^\s*(?:\[[^\]\n]*\]\s*)*/, '');
 }
 
-function pairs(course: StoredCourse): [string, string][] {
+function pairs(course: Course): [string, string][] {
     return items(readCourse(course)).map((item) => [item.key, movetext(item.pgn)]);
 }
 
-function item(course: StoredCourse, title: string): ItemView {
+function item(course: Course, title: string): ItemView {
     const found = items(readCourse(course)).find((i) => i.title === title);
     if (!found) throw new Error(`no item titled ${title}`);
     return found;
 }
 
-function section(course: StoredCourse, name: string): SectionId {
+function section(course: Course, name: string): SectionId {
     const found = readCourse(course).sections.find((s) => s.name === name);
     if (!found) throw new Error(`no section named ${name}`);
     return found.id;
@@ -199,7 +195,7 @@ const PASTED_PGNS = [
     '[StudyKey "pasted/1"]\n\n1. a4 *',
 ];
 
-function randomCourse(rng: () => number, n: number, pool: readonly string[]): StoredCourse {
+function randomCourse(rng: () => number, n: number, pool: readonly string[]): Course {
     const pick = <T>(list: readonly T[]): T => list[Math.floor(rng() * list.length)];
     const chapters: Chapter[] = Array.from({ length: Math.floor(rng() * 5) }, (_, c) => ({
         name: pick(['', `Chapter ${c}`]),
@@ -228,7 +224,7 @@ function randomCourse(rng: () => number, n: number, pool: readonly string[]): St
 }
 
 /** Differences between the outline and today's `courseBook` on a course never adopted. */
-function differencesFromBook(course: StoredCourse): string[] {
+function differencesFromBook(course: Course): string[] {
     const book = itemsOf(courseBook(course));
     const outline = items(readCourse(course));
     const found: string[] = [];
@@ -471,7 +467,7 @@ interface Marked {
  * can follow each one and check that its other fields survive. Module ids are never repeated:
  * a repeated id makes section ids positional, which the rules comment on `walk` accepts.
  */
-function markedCourse(rng: () => number, n: number): StoredCourse {
+function markedCourse(rng: () => number, n: number): Course {
     const course = randomCourse(rng, n, [...LEGACY_PGNS, ...PASTED_PGNS, ...ODD_PGNS]);
     let marker = 0;
     for (const chapter of course.chapters ?? []) {
@@ -479,7 +475,7 @@ function markedCourse(rng: () => number, n: number): StoredCourse {
         if (rng() < 0.05) delete (chapter as Partial<Chapter>).modules;
         for (const held of chapter.modules ?? []) (held as CourseModule & Marked).marker = ++marker;
     }
-    return { ...course, extraCourse: { n } } as StoredCourse;
+    return { ...course, extraCourse: { n } } as Course;
 }
 
 /** PGNs a hand-edited course can hold: repeated tags, a byte order mark, text that is not PGN. */
@@ -508,7 +504,7 @@ function targets(op: LoggedOp): Set<string> {
 }
 
 /** Every field of a chapter or module but the ones the op may change, keyed by marker. */
-function others(course: StoredCourse, op: LoggedOp): Map<number, string> {
+function others(course: Course, op: LoggedOp): Map<number, string> {
     const found = new Map<number, string>();
     for (const chapter of course.chapters ?? []) {
         const { modules, name, marker, ...rest } = chapter as Chapter & Marked;
@@ -709,7 +705,7 @@ describe('I7 a PGN typed into the admin form cannot take over marks', () => {
             adopt(handBuilt()),
             seal({ type: 'renameItem', item: id(`${UUID}/2`), title: 'English' }),
         );
-        const typed = structuredClone(saved) as StoredCourse;
+        const typed = structuredClone(saved) as Course;
         typed.chapters?.[1].modules[0].pgns?.unshift('1. h4 *');
 
         const after = new Map(pairs(typed));
@@ -727,7 +723,7 @@ describe('I8 a pasted duplicate gets its own key', () => {
     it('keeps the first on its key and both in place when other items move', () => {
         const seal = sealer();
         const adopted = adopt(handBuilt());
-        const pasted = structuredClone(adopted) as StoredCourse;
+        const pasted = structuredClone(adopted) as Course;
         const original = pasted.chapters?.[1].modules[0].pgns?.[0] ?? '';
         pasted.chapters?.[2].modules[1].pgns?.push(original.replace('1. e4 *', '1. e4 c5 *'));
 
@@ -765,7 +761,7 @@ const HASHED = (moduleKey: string) =>
     );
 
 /** The keys that appeared after `typed` changed `saved`, checking every old key kept its text. */
-function freshKeys(saved: StoredCourse, typed: StoredCourse): string[] {
+function freshKeys(saved: Course, typed: Course): string[] {
     const after = new Map(pairs(typed));
     for (const [key, text] of pairs(saved)) expect(after.get(key)).toBe(text);
     return [...after.keys()].filter((key) => !pairs(saved).some(([old]) => old === key));
@@ -790,7 +786,7 @@ describe('I12 a foreign StudyKey does not adopt a module', () => {
     it('gives an untagged PGN in an adopted legacy module a hashed key, also at index 0', () => {
         const saved = adopt(handBuilt());
         for (const at of [0, 2]) {
-            const typed = structuredClone(saved) as StoredCourse;
+            const typed = structuredClone(saved) as Course;
             typed.chapters?.[1].modules[0].pgns?.splice(at, 0, '1. h4 *');
             const fresh = freshKeys(saved, typed);
             expect(fresh, `inserted at ${at}`).toHaveLength(1);
@@ -810,7 +806,7 @@ describe('I12 a foreign StudyKey does not adopt a module', () => {
             }),
         );
         expect(saved.chapters?.[1].modules[0].pgns).toEqual([]);
-        const typed = structuredClone(saved) as StoredCourse;
+        const typed = structuredClone(saved) as Course;
         typed.chapters?.[1].modules[0].pgns?.push('1. h4 *');
         const fresh = freshKeys(saved, typed);
         expect(fresh).toHaveLength(1);
@@ -824,7 +820,7 @@ describe('I12 a foreign StudyKey does not adopt a module', () => {
         const stamped = section(saved, 'Second');
         expect(created).toBe('module-1');
         for (const target of [created, stamped]) {
-            const typed = structuredClone(saved) as StoredCourse;
+            const typed = structuredClone(saved) as Course;
             const holder = typed.chapters
                 ?.flatMap((chapter) => chapter.modules)
                 .find((m) => m.id === target);
@@ -857,7 +853,7 @@ describe('I14 whether a course is keyed is a flag on the course', () => {
                 untitled: 'Game',
             }),
         );
-        const typed = structuredClone(course) as StoredCourse;
+        const typed = structuredClone(course) as Course;
         typed.chapters?.[0].modules[0].pgns?.push('1. c4 *');
         const [fresh] = freshKeys(course, typed);
         expect(fresh).toMatch(HASHED(UUID));
@@ -865,13 +861,13 @@ describe('I14 whether a course is keyed is a flag on the course', () => {
         later.chapters?.[0].modules[0].pgns?.splice(2, 0, '1. Nf3 *');
         expect(new Map(pairs(later)).get(fresh)).toBe('1. c4 *');
 
-        const first = structuredClone(course) as StoredCourse;
+        const first = structuredClone(course) as Course;
         first.chapters?.[0].modules[0].pgns?.unshift('1. h4 *');
         expect(keys(first)[0]).toMatch(HASHED(UUID));
     });
 
     it("gives positional keys again when a server without the field drops it, today's behaviour", () => {
-        const dropped = structuredClone(adopt(handBuilt())) as StoredCourse;
+        const dropped = structuredClone(adopt(handBuilt())) as Course;
         delete dropped.itemsKeyed;
         dropped.chapters?.[1].modules[0].pgns?.push('1. h4 *');
         expect(keys(dropped).slice(0, 4)).toEqual([
@@ -1149,7 +1145,7 @@ describe('S2 storedBytes against the Go marshaller', () => {
         for (const { name, course } of SIZE_FIXTURES) {
             // The Go test stores each fixture with the 16 hex digits of CourseRevision.
             const measured = storedBytes({
-                ...(course as StoredCourse),
+                ...(course as Course),
                 revision: '0123456789abcdef',
             });
             const golden = GOLDEN_SIZES[name as keyof typeof GOLDEN_SIZES];
@@ -1182,7 +1178,7 @@ describe('storedBytes', () => {
         // 25 includedWithSubscription, 22 availableForFreeUsers, 16 purchaseOptions,
         // 190 chapters, 11 status. allowExport false is omitted.
         expect(storedBytes(course)).toBe(371);
-        expect(storedBytes({ ...course, futureField: 'x'.repeat(100) } as StoredCourse)).toBe(371);
+        expect(storedBytes({ ...course, futureField: 'x'.repeat(100) } as Course)).toBe(371);
     });
 
     it('counts a multi-byte character by its UTF-8 bytes', () => {
@@ -1279,7 +1275,7 @@ function layout(): AdoptedCourse {
     );
 }
 
-function pgnsOf(course: StoredCourse): string[][][] {
+function pgnsOf(course: Course): string[][][] {
     return (course.chapters ?? []).map((chapter) =>
         chapter.modules.map((m) => (m.pgns ?? []).map(movetext)),
     );
@@ -1500,8 +1496,7 @@ describe('every op is safe to repeat', () => {
 
 describe('fields the editor does not name', () => {
     function annotated(): AdoptedCourse {
-        const course = structuredClone(layout()) as unknown as StoredCourse &
-            Record<string, unknown>;
+        const course = structuredClone(layout()) as unknown as Course & Record<string, unknown>;
         course.futureField = { nested: [1, 2] };
         course.imageUrl = 'https://example.com/i.png';
         course.purchaseOptions = [
@@ -1626,7 +1621,7 @@ describe('rebase', () => {
         },
     );
 
-    function bothEdited(base: StoredCourse) {
+    function bothEdited(base: Course) {
         let theirs = ok(adopt(base), {
             type: 'boardEdit',
             item: id(`${UUID}/0`),
@@ -1696,7 +1691,7 @@ describe('rebase', () => {
 });
 
 /** Id, title and movetext of every item, in reading order. */
-function rows(course: StoredCourse): [string, string, string][] {
+function rows(course: Course): [string, string, string][] {
     return items(readCourse(course)).map((i) => [i.id, i.title, movetext(i.pgn)]);
 }
 

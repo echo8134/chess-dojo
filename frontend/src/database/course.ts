@@ -7,6 +7,8 @@ export enum CourseType {
     Endgame = 'ENDGAME',
     Workshop = 'WORKSHOP',
     Study = 'STUDY',
+    /** A course a member writes for themselves and may share with other subscribers. */
+    Member = 'MEMBER',
 }
 
 /**
@@ -104,6 +106,25 @@ export interface Course {
      * Whether the course's games may be cloned, downloaded or copied as PGN.
      */
     allowExport?: boolean;
+
+    /**
+     * The version of the stored course, set by the server on every write. A save sends back the
+     * value it loaded, and the server answers 409 when the stored version is another. Absent on
+     * a course written before the server knew the field.
+     */
+    revision?: string;
+
+    /** The mode of items that do not set their own. Any string; the course editor parses it. */
+    defaultMode?: string;
+
+    /** A label for the course, such as tactics. Any string; the course editor parses it. */
+    kind?: string;
+
+    /**
+     * True once the course editor has written an id into every item's PGN. From then on an item
+     * without one was typed in later, and its id comes from its text, never from its position.
+     */
+    itemsKeyed?: boolean;
 }
 
 export enum CourseStatus {

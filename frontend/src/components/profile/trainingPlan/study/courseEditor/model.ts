@@ -219,3 +219,51 @@ export interface RebaseReport {
     /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
     overwritten: ItemId[];
 }
+
+/** One of the caller's own courses, for the overview. A list row holds only summary fields. */
+export interface CourseSummary {
+    ref: CourseRef;
+    name: string;
+    audience: Audience;
+}
+
+/**
+ * Why the draft cannot be saved as it is. Each clears with the next edit, which tries again,
+ * except `unreadableItem`, which names board content the draft lacks.
+ */
+export type SaveBlock =
+    | TooLarge
+    /**
+     * The board's PGN no longer parses, for example after `}` typed into the board's own
+     * comment editor, or it holds another item's game. The draft keeps the item's last good
+     * PGN. It clears with the board's next readable snapshot or `discardBoardEdits`.
+     */
+    | { kind: 'unreadableItem'; item: ItemId; detail: string }
+    /** The server answered 400, or the family's rules say it would. */
+    | { kind: 'invalid'; message: string }
+    /** The server answered 403. */
+    | { kind: 'forbidden' }
+    /** The server answered 404: the course was deleted since it was opened. */
+    | { kind: 'notFound' };
+
+/**
+ * The state of the draft against the server. One request is in flight at most.
+ *
+ * unsaved -> saving -> saved
+ * saving -> unsaved            edits arrived during the request, or a conflict merged cleanly
+ * saving -> conflict           the merge needs a choice, see RebaseReport
+ * saving -> blocked            the server or the guard refuses this content until it changes
+ * saving -> failed             no answer or a 5xx: the draft is kept and the same body repeats
+ * any -> blocked               the bound board does not read back (unreadableItem). Saving of
+ *                              the draft goes on under it. Only a conflict shows instead.
+ *
+ * `uncertain` marks a conflict that answered a repeated request: a body of mine may be stored
+ * under the other editor's version, so the session did not merge on its own.
+ */
+export type SaveState =
+    | { status: 'saved' }
+    | { status: 'unsaved' }
+    | { status: 'saving' }
+    | { status: 'conflict'; report: RebaseReport; uncertain: boolean }
+    | { status: 'blocked'; reason: SaveBlock }
+    | { status: 'failed'; error: unknown; retrying: boolean };

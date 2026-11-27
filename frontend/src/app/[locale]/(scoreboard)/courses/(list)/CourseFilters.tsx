@@ -20,8 +20,9 @@ import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { getCategoryColor } from './CourseListItem';
 
-// Study courses are task material, not catalogue items.
-const { Workshop, Study, ...courseTypes } = CourseType;
+// Study courses are task material and member courses belong to their owner. Neither is a
+// catalogue item.
+const { Workshop, Study, Member, ...courseTypes } = CourseType;
 
 export interface CourseFilters {
     /** A map from the category name to whether the category is included. */
