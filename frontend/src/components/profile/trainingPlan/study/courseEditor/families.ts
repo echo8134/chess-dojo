@@ -10,8 +10,11 @@ import { Course, CourseStatus, CourseType } from '@/database/course';
 import { dojoCohorts, SubscriptionStatus, User } from '@/database/user';
 import { CourseFamily } from './model';
 
-/** The stored fields the edit rule reads. A reader passes its loaded course as it is. */
-export type CourseIdentity = Pick<Course, 'type' | 'id' | 'owner'>;
+/**
+ * The stored fields the edit rule reads. A reader passes its loaded course as it is. The type is
+ * a plain string, as in CourseRef and TaskMaterial.
+ */
+export type CourseIdentity = Pick<Course, 'id' | 'owner'> & { type: string };
 
 export interface FamilyRules {
     /** The type a new course of the family is stored under. */
@@ -41,9 +44,14 @@ export function familyOf(type: string): CourseFamily {
     return type === CourseType.Member ? 'personal' : 'dojo';
 }
 
-/** Whether to show the edit controls for a course. The only export a UI needs from this file. */
+/** Whether to show the edit controls for a course. */
 export function canEditCourse(user: User | undefined, course: CourseIdentity): boolean {
     return !!user && FAMILIES[familyOf(course.type)].canEdit(user, course);
+}
+
+/** Whether to offer a new course of the family. */
+export function canCreateCourse(user: User | undefined, family: CourseFamily): boolean {
+    return !!user && FAMILIES[family].canCreate(user);
 }
 
 function isSubscribed(user: User): boolean {

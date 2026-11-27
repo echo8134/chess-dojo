@@ -4520,7 +4520,189 @@
             "browsing": "[T] Browsing",
             "viewingOther": "[T] Viewing {cohort}. Browse only; progress counts on your own cohort.",
             "cohortSwitch": "[T] Cohort",
-            "ownCohort": "[T] {cohort} (yours)"
+            "ownCohort": "[T] {cohort} (yours)",
+            "manage": "[T] Manage",
+            "managePart": "[T] Part {number}",
+            "myCourses": "[T] My courses",
+            "myCoursesCaption": "[T] Courses you make from your own PGN. Each game becomes a chapter.",
+            "newCourse": "[T] New course",
+            "noOwnCourses": "[T] You have no course of your own yet.",
+            "noOwnCoursesCreate": "[T] New course turns pasted or uploaded PGN into a course you can read and study.",
+            "ownCoursesFailed": "[T] Your courses could not be loaded.",
+            "private": "[T] Private",
+            "visibleToMembers": "[T] Visible to other members"
+        },
+        "manage": {
+            "back": "[T] Back to overview",
+            "courseName": "[T] Course name",
+            "untitled": "[T] Untitled course",
+            "preview": "[T] Preview",
+            "done": "[T] Done",
+            "cancel": "[T] Cancel",
+            "mode": "[T] Mode",
+            "side": "[T] Student plays",
+            "untitledChapter": "[T] Chapter",
+            "sectionNumber": "[T] Section {number}",
+            "kilobytes": "[T] {value, number} KB",
+            "largestItem": "[T] {title} ({size})",
+            "tooLarge": "[T] The course would hold {size}, more than the {limit} a course can hold. Its largest chapters are {largest}.",
+            "modes": {
+                "read": "[T] Read",
+                "solve": "[T] Solve",
+                "memorize": "[T] Memorize",
+                "lesson": "[T] Lesson",
+                "inherit": "[T] Course default"
+            },
+            "sides": {
+                "white": "[T] White",
+                "black": "[T] Black",
+                "auto": "[T] Automatic"
+            },
+            "kinds": {
+                "games": "[T] Games",
+                "opening": "[T] Opening",
+                "tactics": "[T] Tactics",
+                "lesson": "[T] Lesson"
+            },
+            "audiences": {
+                "personal": {
+                    "editors": "[T] Only me",
+                    "members": "[T] Other members"
+                },
+                "dojo": {
+                    "editors": "[T] Editors only",
+                    "members": "[T] Members"
+                }
+            },
+            "save": {
+                "saved": "[T] Saved",
+                "unsaved": "[T] Unsaved changes",
+                "saving": "[T] Saving…",
+                "failed": "[T] Not saved, trying again",
+                "blocked": "[T] Not saved",
+                "conflict": "[T] Not saved, changed elsewhere"
+            },
+            "openFailed": {
+                "notFound": "[T] This course does not exist, or it was deleted.",
+                "blocked": "[T] You cannot open this course.",
+                "forbidden": "[T] You may read this course but not change it.",
+                "unavailable": "[T] The course could not be loaded. Try again later."
+            },
+            "conflict": {
+                "title": "[T] Someone else changed this course while you edited it",
+                "skipped": "[T] {count, plural, =1 {One of your changes no longer applies to their version, because they removed what it changes.} other {# of your changes no longer apply to their version, because they removed what they change.}}",
+                "overwritten": "[T] Keeping yours replaces their moves in {titles}.",
+                "uncertain": "[T] A save of yours may already be part of their version.",
+                "choices": "[T] Keep my changes saves your changes on top of their version. Take their version shows their version and drops your unsaved changes.",
+                "keepMine": "[T] Keep my changes",
+                "takeTheirs": "[T] Take their version"
+            },
+            "failed": {
+                "title": "[T] Not saved: the page cannot reach the server",
+                "body": "[T] Your changes stay on this page and are saved as soon as the server answers. Keep the page open until it says Saved.",
+                "retry": "[T] Try now"
+            },
+            "blocked": {
+                "notSaved": "[T] Your last changes are not saved until you fix this.",
+                "tooLargeTitle": "[T] The course is too large to save",
+                "invalidTitle": "[T] The course cannot be saved",
+                "forbiddenTitle": "[T] You may not change this course",
+                "forbiddenBody": "[T] Your changes stay on this page but cannot be saved. Saving your own courses needs a subscription.",
+                "notFoundTitle": "[T] This course no longer exists",
+                "notFoundBody": "[T] It was deleted after you opened it, so your changes cannot be saved.",
+                "unreadableTitle": "[T] The moves of {title} cannot be saved",
+                "unreadableBody": "[T] The board holds a game that cannot be read back. Discarding the board's changes keeps the moves as they were last saved.",
+                "discardBoard": "[T] Discard the board's changes"
+            },
+            "report": {
+                "skippedTitle": "[T] {count, plural, =1 {# change could not be applied} other {# changes could not be applied}}",
+                "overwrittenTitle": "[T] Your moves replaced someone else's",
+                "skipped": "[T] Someone else removed what it changed. Your other changes are saved.",
+                "overwritten": "[T] Your version replaced theirs in {titles}.",
+                "dismiss": "[T] OK"
+            },
+            "errors": {
+                "title": "[T] That change was not made",
+                "missing": "[T] The chapter or section no longer exists.",
+                "sectionLocked": "[T] The section {name} holds content this page does not show, such as videos or exercises, so its chapters cannot be added, moved or deleted."
+            },
+            "contents": {
+                "title": "[T] Chapters",
+                "chapter": "[T] Chapter",
+                "addChapters": "[T] Add chapters",
+                "addSection": "[T] Add section",
+                "empty": "[T] Paste PGN or upload a file. Each game becomes a chapter.",
+                "selected": "[T] {count} selected",
+                "setMode": "[T] Set mode",
+                "setSide": "[T] Set side",
+                "delete": "[T] Delete",
+                "deleteTitle": "[T] {count, plural, =1 {Delete # chapter?} other {Delete # chapters?}}",
+                "deleteBody": "[T] Their moves and comments are deleted with them once the course is saved. This cannot be undone.",
+                "deleteConfirm": "[T] Delete",
+                "count": "[T] {count, plural, =0 {no chapters} =1 {# chapter} other {# chapters}}",
+                "unnamedSection": "[T] Unnamed section",
+                "locked": "[T] Locked",
+                "lockedWhy": "[T] This section also holds videos, positions or exercises that this page does not show. Its chapters can be renamed and set, but not added, moved or deleted, and the section cannot be deleted.",
+                "lockedShort": "[T] Holds content this page does not show",
+                "sectionActions": "[T] Actions for {name}",
+                "collapse": "[T] Collapse {name}",
+                "expand": "[T] Expand {name}",
+                "rename": "[T] Rename",
+                "moveUp": "[T] Move up",
+                "moveDown": "[T] Move down",
+                "deleteSection": "[T] Delete section",
+                "deleteSectionTitle": "[T] Delete the section {name}?",
+                "deleteSectionBody": "[T] {count, plural, =1 {Its chapter is deleted with it.} other {Its # chapters are deleted with it.}} This cannot be undone once the course is saved.",
+                "renameTitle": "[T] Rename section",
+                "sectionName": "[T] Section name",
+                "save": "[T] Save"
+            },
+            "settings": {
+                "title": "[T] Course settings",
+                "kind": "[T] Kind",
+                "defaultMode": "[T] Chapters open in",
+                "defaultModeHelper": "[T] A chapter can set its own mode.",
+                "audience": "[T] Who can open it",
+                "deleteHint": "[T] Deletes the course and all its chapters.",
+                "delete": "[T] Delete course",
+                "deleteTitle": "[T] Delete {name}?",
+                "deleteBody": "[T] {count, plural, =0 {The course is deleted for good.} =1 {The course and its chapter are deleted for good.} other {The course and its # chapters are deleted for good.}} This cannot be undone.",
+                "deleteConfirm": "[T] Delete course"
+            },
+            "selected": {
+                "title": "[T] Selected chapter",
+                "name": "[T] Name",
+                "editMoves": "[T] Edit moves and comments"
+            },
+            "add": {
+                "title": "[T] Add chapters",
+                "tabs": {
+                    "paste": "[T] Paste PGN",
+                    "upload": "[T] Upload file",
+                    "empty": "[T] Empty board",
+                    "fen": "[T] Position (FEN)"
+                },
+                "pastePlaceholder": "[T] Paste one or more games.",
+                "pgn": "[T] PGN",
+                "eachGame": "[T] Each game becomes a chapter.",
+                "noFile": "[T] No file chosen",
+                "chooseFile": "[T] Choose a PGN file",
+                "emptyBoard": "[T] Adds one chapter that starts from the initial position.",
+                "fen": "[T] FEN",
+                "fenHelper": "[T] Adds one chapter that starts from this position.",
+                "badFen": "[T] This is not a position the board can set up.",
+                "addTo": "[T] Add to",
+                "newSection": "[T] A new section",
+                "sectionName": "[T] Section name",
+                "add": "[T] Add",
+                "addCount": "[T] {count, plural, =1 {Add # chapter} other {Add # chapters}}",
+                "split": "[T] Split the file and put its games into more than one course.",
+                "reading": "[T] Reading the file…",
+                "read": "[T] {count, plural, =0 {No game read.} =1 {# game read.} other {# games read.}}",
+                "cutShort": "[T] Game {game} left out: it has an illegal move after {count, plural, =1 {# half-move} other {# half-moves}}.",
+                "unreadable": "[T] Game {game} left out: it cannot be read as PGN.",
+                "moreLeftOut": "[T] {count, plural, =1 {# more game left out.} other {# more games left out.}}"
+            }
         },
         "noMaterial": "[T] This task has no study material.",
         "backToPlan": "[T] Back to the training plan",

@@ -1,10 +1,23 @@
 import { Link } from '@/components/navigation/Link';
 import { formatTime } from '@/database/requirement';
+import { User } from '@/database/user';
 import { CategoryColors } from '@/style/ThemeProvider';
-import { MenuBook, PlayArrow } from '@mui/icons-material';
-import { Box, Button, Card, Chip, LinearProgress, Stack, Typography } from '@mui/material';
+import { MenuBook, PlayArrow, Tune } from '@mui/icons-material';
+import {
+    Box,
+    Button,
+    Card,
+    Chip,
+    LinearProgress,
+    Menu,
+    MenuItem,
+    Stack,
+    Typography,
+} from '@mui/material';
 import { DateTime } from 'luxon';
 import { useTranslations } from 'next-intl';
+import { useState } from 'react';
+import { canEditCourse } from './courseEditor';
 import { CohortStudy } from './overview';
 import { singularUnit } from './selectors';
 
@@ -13,7 +26,49 @@ export function relativeDate(iso: string): string {
     return DateTime.fromISO(iso).toRelative() ?? '';
 }
 
-export function CohortBlock({ studies }: { studies: CohortStudy[] }) {
+/**
+ * Manage beside Contents for someone who may edit the study's courses. A study in several parts
+ * offers each part.
+ */
+function ManageButton({ study, user }: { study: CohortStudy; user?: User }) {
+    const t = useTranslations('study.overview');
+    const [anchor, setAnchor] = useState<HTMLElement>();
+    const parts = (study.task.material ?? []).flatMap((material, index) =>
+        material.kind === 'COURSE' &&
+        canEditCourse(user, { type: material.courseType, id: material.courseId, owner: '' })
+            ? [
+                  {
+                      number: index + 1,
+                      href: `/study/course/${material.courseType}/${material.courseId}/manage`,
+                  },
+              ]
+            : [],
+    );
+    if (parts.length === 0) return null;
+    if (parts.length === 1) {
+        return (
+            <Button startIcon={<Tune />} component={Link} href={parts[0].href}>
+                {t('manage')}
+            </Button>
+        );
+    }
+    return (
+        <>
+            <Button startIcon={<Tune />} onClick={(event) => setAnchor(event.currentTarget)}>
+                {t('manage')}
+            </Button>
+            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(undefined)}>
+                {parts.map((part) => (
+                    <MenuItem key={part.href} component={Link} href={part.href}>
+                        {t('managePart', { number: part.number })}
+                    </MenuItem>
+                ))}
+            </Menu>
+        </>
+    );
+}
+
+export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: User }) {
     const t = useTranslations('study.overview');
     const tCommon = useTranslations('common');
 
@@ -138,6 +193,7 @@ export function CohortBlock({ studies }: { studies: CohortStudy[] }) {
                                     >
                                         {t('contents')}
                                     </Button>
+                                    <ManageButton study={study} user={user} />
                                 </Stack>
                             </Stack>
                             <Stack

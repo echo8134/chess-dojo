@@ -1735,3 +1735,28 @@ describe('a 409 without the stored course (F7)', () => {
         expect(titles(storedOutline(fixture.server))).toEqual([['Mine', 'B', 'C'], ['Theirs']]);
     });
 });
+
+describe('whether the server holds the course', () => {
+    it('is false for a new course until its first save and true once it is saved', async () => {
+        const fixture = setup();
+        const env: SessionEnv = {
+            gateway: httpCourseGateway(fixture.server.api(() => memberA)),
+            store: fixture.store,
+            mint: counterMint('n'),
+        };
+        const created = newCourseVia(env, { user: memberA }, { family: 'personal', name: 'Mine' });
+        if (!created.ok) throw new Error(created.error);
+        expect(created.editor.getState().stored).toBe(false);
+
+        created.editor.apply({ type: 'addSection', name: 'Chapter I' });
+        expect((await created.editor.flush()).status).toBe('saved');
+
+        expect(created.editor.getState().stored).toBe(true);
+    });
+
+    it('is true for a course opened from the server', async () => {
+        const { editor } = await setup().open(memberA);
+
+        expect(editor.getState().stored).toBe(true);
+    });
+});

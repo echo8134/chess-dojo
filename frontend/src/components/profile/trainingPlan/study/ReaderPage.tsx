@@ -10,6 +10,7 @@ import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { CohortBlock } from './CohortBlock';
 import { CohortSwitch } from './CohortSwitch';
+import { MyCoursesBlock } from './MyCoursesBlock';
 import { useReaderOverview } from './useReaderOverview';
 import { YoursBlock } from './YoursBlock';
 
@@ -61,7 +62,7 @@ export function ReaderPage() {
                             onChange={setViewCohort}
                         />
                     </Stack>
-                    <CohortBlock studies={model.cohortStudies} />
+                    <CohortBlock studies={model.cohortStudies} user={user} />
                 </Stack>
                 <Stack spacing={1}>
                     <YoursBlock
@@ -83,6 +84,7 @@ export function ReaderPage() {
                         }
                     />
                 </Stack>
+                <MyCoursesBlock user={user} />
             </Stack>
 
             {newStudy && (

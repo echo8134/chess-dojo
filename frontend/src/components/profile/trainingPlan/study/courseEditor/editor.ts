@@ -65,6 +65,11 @@ export interface EditorState {
     outline: CourseOutline;
     save: SaveState;
     /**
+     * Whether the server holds the course: it was opened from the server, or a save went
+     * through. A new course is false until its first save, so the reader cannot open it yet.
+     */
+    stored: boolean;
+    /**
      * Rises when the server's version replaced the moves of the bound item, or when the board's
      * unsaved edits were discarded. A board keyed on it remounts with the draft's PGN and binds
      * again. The old board's edits no longer reach the draft.
@@ -230,7 +235,7 @@ export async function openCourseVia(
     if (!FAMILIES[familyOf(read.course.type)].canEdit(options.user, read.course)) {
         return { ok: false, error: 'forbidden' };
     }
-    return { ok: true, editor: createSession(env, options, read.course) };
+    return { ok: true, editor: createSession(env, options, read.course, true) };
 }
 
 /** `newCourse` with its environment passed in. index.ts does not export it. */
@@ -246,7 +251,7 @@ export function newCourseVia(
     const id = rules.newId(options.user, env.mint.courseSuffix());
     return {
         ok: true,
-        editor: createSession(env, options, rules.blank(options.user, id, course.name)),
+        editor: createSession(env, options, rules.blank(options.user, id, course.name), false),
     };
 }
 
@@ -355,12 +360,18 @@ interface Binding {
 
 const UNTAGGED: TagPatch = Object.fromEntries(Object.values(ITEM_TAGS).map((tag) => [tag, null]));
 
-function createSession(env: SessionEnv, options: SessionOptions, initial: Course): CourseEditor {
+function createSession(
+    env: SessionEnv,
+    options: SessionOptions,
+    initial: Course,
+    initiallyStored: boolean,
+): CourseEditor {
     const ref = { type: initial.type, id: initial.id };
     const rules = FAMILIES[familyOf(initial.type)];
     const autosaveMs = options.autosaveMs ?? 2000;
 
     let base = initial;
+    let stored = initiallyStored;
     let pending: LoggedOp[] = [];
     let doc: AdoptedCourse = adopt(base);
     let phase: Phase = { kind: 'idle', doubt: false };
@@ -377,7 +388,13 @@ function createSession(env: SessionEnv, options: SessionOptions, initial: Course
         doc,
         outline: readCourse(doc),
     };
-    let snapshot: EditorState = { outline: outlineOf.outline, save: saveState(), epoch, report };
+    let snapshot: EditorState = {
+        outline: outlineOf.outline,
+        save: saveState(),
+        stored,
+        epoch,
+        report,
+    };
 
     function outline(): CourseOutline {
         if (outlineOf.doc !== doc) outlineOf = { doc, outline: readCourse(doc) };
@@ -414,7 +431,7 @@ function createSession(env: SessionEnv, options: SessionOptions, initial: Course
     }
 
     function notify() {
-        snapshot = { outline: outline(), save: saveState(), epoch, report };
+        snapshot = { outline: outline(), save: saveState(), stored, epoch, report };
         for (const listener of listeners) listener();
     }
 
@@ -639,6 +656,7 @@ function createSession(env: SessionEnv, options: SessionOptions, initial: Course
         switch (result.kind) {
             case 'saved': {
                 base = result.course;
+                stored = true;
                 pending = pending.slice(outbox.sent);
                 const replayed = replay(adopt(base), pending);
                 doc = replayed.course;

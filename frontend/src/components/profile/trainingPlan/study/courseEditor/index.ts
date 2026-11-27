@@ -92,5 +92,5 @@ export type {
     TranscriptEntry,
 } from './lessonPlayer';
 
-// Whether to show the edit controls at all.
-export { canEditCourse } from './families';
+// Whether to show the edit controls at all, and whether to offer a new course.
+export { canCreateCourse, canEditCourse } from './families';

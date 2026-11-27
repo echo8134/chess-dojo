@@ -75,3 +75,39 @@ describe('CohortBlock: the unit on a set', () => {
         expect(within(game).getAllByText('Start')).toHaveLength(2);
     });
 });
+
+describe('CohortBlock: Manage', () => {
+    afterEach(() => {
+        cleanup();
+    });
+
+    const studies = () =>
+        buildOverview({
+            user: user({ dojoCohort: '1000-1100' }),
+            requirements: [silmanPart1],
+            courses: [],
+            entries: [],
+        }).cohortStudies;
+
+    it('links an admin to the management page of the course beside Contents', () => {
+        renderWithIntl(
+            <CohortBlock
+                studies={studies()}
+                user={user({ dojoCohort: '1000-1100', isAdmin: true })}
+            />,
+        );
+
+        expect(screen.getByRole('link', { name: 'Manage' }).getAttribute('href')).toBe(
+            '/study/course/STUDY/silman-1/manage',
+        );
+    });
+
+    it('offers Manage to nobody who may not edit the course', () => {
+        renderWithIntl(
+            <CohortBlock studies={studies()} user={user({ dojoCohort: '1000-1100' })} />,
+        );
+
+        expect(screen.getByRole('link', { name: 'Contents' })).toBeTruthy();
+        expect(screen.queryByRole('link', { name: 'Manage' })).toBeNull();
+    });
+});

@@ -1,7 +1,7 @@
 import { CourseStatus, CourseType } from '@/database/course';
 import { SubscriptionStatus, User } from '@/database/user';
 import { describe, expect, it } from 'vitest';
-import { canEditCourse, FAMILIES, familyOf } from './families';
+import { canCreateCourse, canEditCourse, FAMILIES, familyOf } from './families';
 
 function user(username: string, fields: Partial<User> = {}): User {
     return {
@@ -68,6 +68,21 @@ describe('canEditCourse', () => {
     it('refuses a visitor who is not signed in', () => {
         expect(canEditCourse(undefined, memberCourse)).toBe(false);
         expect(canEditCourse(undefined, studyCourse)).toBe(false);
+    });
+});
+
+describe('canCreateCourse', () => {
+    it('offers a new member course to a subscriber or an admin, and a Dojo course to an admin', () => {
+        expect(canCreateCourse(memberA, 'personal')).toBe(true);
+        expect(canCreateCourse(admin, 'personal')).toBe(true);
+        expect(canCreateCourse(lapsedA, 'personal')).toBe(false);
+        expect(canCreateCourse(freeA, 'personal')).toBe(false);
+        expect(canCreateCourse(admin, 'dojo')).toBe(true);
+        expect(canCreateCourse(memberA, 'dojo')).toBe(false);
+    });
+
+    it('offers nothing to a visitor who is not signed in', () => {
+        expect(canCreateCourse(undefined, 'personal')).toBe(false);
     });
 });
 

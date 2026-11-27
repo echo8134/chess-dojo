@@ -4520,7 +4520,189 @@
             "browsing": "Browsing",
             "viewingOther": "Viewing {cohort}. Browse only; progress counts on your own cohort.",
             "cohortSwitch": "Cohort",
-            "ownCohort": "{cohort} (yours)"
+            "ownCohort": "{cohort} (yours)",
+            "manage": "Manage",
+            "managePart": "Part {number}",
+            "myCourses": "My courses",
+            "myCoursesCaption": "Courses you make from your own PGN. Each game becomes a chapter.",
+            "newCourse": "New course",
+            "noOwnCourses": "You have no course of your own yet.",
+            "noOwnCoursesCreate": "New course turns pasted or uploaded PGN into a course you can read and study.",
+            "ownCoursesFailed": "Your courses could not be loaded.",
+            "private": "Private",
+            "visibleToMembers": "Visible to other members"
+        },
+        "manage": {
+            "back": "Back to overview",
+            "courseName": "Course name",
+            "untitled": "Untitled course",
+            "preview": "Preview",
+            "done": "Done",
+            "cancel": "Cancel",
+            "mode": "Mode",
+            "side": "Student plays",
+            "untitledChapter": "Chapter",
+            "sectionNumber": "Section {number}",
+            "kilobytes": "{value, number} KB",
+            "largestItem": "{title} ({size})",
+            "tooLarge": "The course would hold {size}, more than the {limit} a course can hold. Its largest chapters are {largest}.",
+            "modes": {
+                "read": "Read",
+                "solve": "Solve",
+                "memorize": "Memorize",
+                "lesson": "Lesson",
+                "inherit": "Course default"
+            },
+            "sides": {
+                "white": "White",
+                "black": "Black",
+                "auto": "Automatic"
+            },
+            "kinds": {
+                "games": "Games",
+                "opening": "Opening",
+                "tactics": "Tactics",
+                "lesson": "Lesson"
+            },
+            "audiences": {
+                "personal": {
+                    "editors": "Only me",
+                    "members": "Other members"
+                },
+                "dojo": {
+                    "editors": "Editors only",
+                    "members": "Members"
+                }
+            },
+            "save": {
+                "saved": "Saved",
+                "unsaved": "Unsaved changes",
+                "saving": "Saving…",
+                "failed": "Not saved, trying again",
+                "blocked": "Not saved",
+                "conflict": "Not saved, changed elsewhere"
+            },
+            "openFailed": {
+                "notFound": "This course does not exist, or it was deleted.",
+                "blocked": "You cannot open this course.",
+                "forbidden": "You may read this course but not change it.",
+                "unavailable": "The course could not be loaded. Try again later."
+            },
+            "conflict": {
+                "title": "Someone else changed this course while you edited it",
+                "skipped": "{count, plural, =1 {One of your changes no longer applies to their version, because they removed what it changes.} other {# of your changes no longer apply to their version, because they removed what they change.}}",
+                "overwritten": "Keeping yours replaces their moves in {titles}.",
+                "uncertain": "A save of yours may already be part of their version.",
+                "choices": "Keep my changes saves your changes on top of their version. Take their version shows their version and drops your unsaved changes.",
+                "keepMine": "Keep my changes",
+                "takeTheirs": "Take their version"
+            },
+            "failed": {
+                "title": "Not saved: the page cannot reach the server",
+                "body": "Your changes stay on this page and are saved as soon as the server answers. Keep the page open until it says Saved.",
+                "retry": "Try now"
+            },
+            "blocked": {
+                "notSaved": "Your last changes are not saved until you fix this.",
+                "tooLargeTitle": "The course is too large to save",
+                "invalidTitle": "The course cannot be saved",
+                "forbiddenTitle": "You may not change this course",
+                "forbiddenBody": "Your changes stay on this page but cannot be saved. Saving your own courses needs a subscription.",
+                "notFoundTitle": "This course no longer exists",
+                "notFoundBody": "It was deleted after you opened it, so your changes cannot be saved.",
+                "unreadableTitle": "The moves of {title} cannot be saved",
+                "unreadableBody": "The board holds a game that cannot be read back. Discarding the board's changes keeps the moves as they were last saved.",
+                "discardBoard": "Discard the board's changes"
+            },
+            "report": {
+                "skippedTitle": "{count, plural, =1 {# change could not be applied} other {# changes could not be applied}}",
+                "overwrittenTitle": "Your moves replaced someone else's",
+                "skipped": "Someone else removed what it changed. Your other changes are saved.",
+                "overwritten": "Your version replaced theirs in {titles}.",
+                "dismiss": "OK"
+            },
+            "errors": {
+                "title": "That change was not made",
+                "missing": "The chapter or section no longer exists.",
+                "sectionLocked": "The section {name} holds content this page does not show, such as videos or exercises, so its chapters cannot be added, moved or deleted."
+            },
+            "contents": {
+                "title": "Chapters",
+                "chapter": "Chapter",
+                "addChapters": "Add chapters",
+                "addSection": "Add section",
+                "empty": "Paste PGN or upload a file. Each game becomes a chapter.",
+                "selected": "{count} selected",
+                "setMode": "Set mode",
+                "setSide": "Set side",
+                "delete": "Delete",
+                "deleteTitle": "{count, plural, =1 {Delete # chapter?} other {Delete # chapters?}}",
+                "deleteBody": "Their moves and comments are deleted with them once the course is saved. This cannot be undone.",
+                "deleteConfirm": "Delete",
+                "count": "{count, plural, =0 {no chapters} =1 {# chapter} other {# chapters}}",
+                "unnamedSection": "Unnamed section",
+                "locked": "Locked",
+                "lockedWhy": "This section also holds videos, positions or exercises that this page does not show. Its chapters can be renamed and set, but not added, moved or deleted, and the section cannot be deleted.",
+                "lockedShort": "Holds content this page does not show",
+                "sectionActions": "Actions for {name}",
+                "collapse": "Collapse {name}",
+                "expand": "Expand {name}",
+                "rename": "Rename",
+                "moveUp": "Move up",
+                "moveDown": "Move down",
+                "deleteSection": "Delete section",
+                "deleteSectionTitle": "Delete the section {name}?",
+                "deleteSectionBody": "{count, plural, =1 {Its chapter is deleted with it.} other {Its # chapters are deleted with it.}} This cannot be undone once the course is saved.",
+                "renameTitle": "Rename section",
+                "sectionName": "Section name",
+                "save": "Save"
+            },
+            "settings": {
+                "title": "Course settings",
+                "kind": "Kind",
+                "defaultMode": "Chapters open in",
+                "defaultModeHelper": "A chapter can set its own mode.",
+                "audience": "Who can open it",
+                "deleteHint": "Deletes the course and all its chapters.",
+                "delete": "Delete course",
+                "deleteTitle": "Delete {name}?",
+                "deleteBody": "{count, plural, =0 {The course is deleted for good.} =1 {The course and its chapter are deleted for good.} other {The course and its # chapters are deleted for good.}} This cannot be undone.",
+                "deleteConfirm": "Delete course"
+            },
+            "selected": {
+                "title": "Selected chapter",
+                "name": "Name",
+                "editMoves": "Edit moves and comments"
+            },
+            "add": {
+                "title": "Add chapters",
+                "tabs": {
+                    "paste": "Paste PGN",
+                    "upload": "Upload file",
+                    "empty": "Empty board",
+                    "fen": "Position (FEN)"
+                },
+                "pastePlaceholder": "Paste one or more games.",
+                "pgn": "PGN",
+                "eachGame": "Each game becomes a chapter.",
+                "noFile": "No file chosen",
+                "chooseFile": "Choose a PGN file",
+                "emptyBoard": "Adds one chapter that starts from the initial position.",
+                "fen": "FEN",
+                "fenHelper": "Adds one chapter that starts from this position.",
+                "badFen": "This is not a position the board can set up.",
+                "addTo": "Add to",
+                "newSection": "A new section",
+                "sectionName": "Section name",
+                "add": "Add",
+                "addCount": "{count, plural, =1 {Add # chapter} other {Add # chapters}}",
+                "split": "Split the file and put its games into more than one course.",
+                "reading": "Reading the file…",
+                "read": "{count, plural, =0 {No game read.} =1 {# game read.} other {# games read.}}",
+                "cutShort": "Game {game} left out: it has an illegal move after {count, plural, =1 {# half-move} other {# half-moves}}.",
+                "unreadable": "Game {game} left out: it cannot be read as PGN.",
+                "moreLeftOut": "{count, plural, =1 {# more game left out.} other {# more games left out.}}"
+            }
         },
         "noMaterial": "This task has no study material.",
         "backToPlan": "Back to the training plan",

@@ -29,6 +29,11 @@ vi.mock('./courseEditor', async (importOriginal) => ({
     courseStore: (await import('./testCourseStore')).testCourseStore,
 }));
 vi.mock('@/api/Api', () => ({ useApi: () => mocks.api }));
+vi.mock('@/api/courseApi', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    listMemberCoursePage: () => Promise.resolve({ data: { courses: null } }),
+}));
+vi.mock('@/hooks/useRouter', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/auth/Auth', () => ({
     AuthStatus: { Loading: 'Loading', Authenticated: 'Authenticated' },
     useAuth: () => mocks.auth,
