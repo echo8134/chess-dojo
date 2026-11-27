@@ -1,0 +1,77 @@
+package main
+
+import (
+	"context"
+
+	"github.com/aws/aws-lambda-go/lambda"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/api"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/api/errors"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/api/log"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/database"
+)
+
+var repository database.CourseDeleter = database.DynamoDB
+
+func main() {
+	lambda.Start(handler)
+}
+
+func handler(ctx context.Context, event api.Request) (api.Response, error) {
+	log.SetRequestId(event.RequestContext.RequestID)
+	log.Infof("Event: %#v", event)
+
+	info := api.GetUserInfo(event)
+	if info.Username == "" {
+		return api.Failure(errors.New(403, "Invalid request: username is required", "")), nil
+	}
+
+	courseType := event.PathParameters["type"]
+	id := event.PathParameters["id"]
+	if courseType == "" || id == "" {
+		return api.Failure(errors.New(400, "Invalid request: type and id are required", "")), nil
+	}
+
+	caller, err := repository.GetUser(info.Username)
+	if err != nil {
+		return api.Failure(err), nil
+	}
+
+	stored, err := repository.GetCourse(courseType, id)
+	var aerr *errors.Error
+	if errors.As(err, &aerr) && aerr.Code == 404 {
+		stored, err = nil, nil
+	}
+	if err != nil {
+		return api.Failure(err), nil
+	}
+
+	ownerCondition, err := authorizeDelete(caller, courseType, stored)
+	if err != nil {
+		return api.Failure(err), nil
+	}
+
+	if err := repository.DeleteCourse(courseType, id, ownerCondition); err != nil {
+		return api.Failure(err), nil
+	}
+	return api.Success(stored), nil
+}
+
+// authorizeDelete applies the delete table of DELETE /courses/{type}/{id} to a
+// caller, the course type and the stored course (nil when there is none). It
+// returns the owner the delete is conditioned on, empty for an admin. Someone
+// else's course gets the answer of a missing one, so a delete cannot probe for
+// private courses.
+func authorizeDelete(caller *database.User, courseType string, stored *database.Course) (string, error) {
+	switch {
+	case courseType != string(database.Member):
+		return "", errors.New(400, "Invalid request: only member courses can be deleted", "")
+	case stored == nil:
+		return "", database.CourseNotFound()
+	case stored.Owner == caller.Username:
+		return caller.Username, nil
+	case caller.IsAdmin:
+		return "", nil
+	default:
+		return "", database.CourseNotFound()
+	}
+}

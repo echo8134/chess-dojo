@@ -1,6 +1,12 @@
 package database
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbattribute"
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/api/errors"
@@ -14,6 +20,7 @@ const (
 	Workshop CourseType = "WORKSHOP"
 	Other    CourseType = "OTHER"
 	Study    CourseType = "STUDY"
+	Member   CourseType = "MEMBER"
 )
 
 type CourseStatus string
@@ -102,6 +109,21 @@ type Course struct {
 
 	// Whether the course's games may be cloned, downloaded or copied as PGN.
 	AllowExport bool `dynamodbav:"allowExport,omitempty" json:"allowExport,omitempty"`
+
+	// The version of the stored item, set only by the server. In a request body it
+	// is the revision the client based its edit on.
+	Revision string `dynamodbav:"revision,omitempty" json:"revision,omitempty"`
+
+	// The mode of items that do not set their own. Stored, not interpreted.
+	DefaultMode string `dynamodbav:"defaultMode,omitempty" json:"defaultMode,omitempty"`
+
+	// A client label for the course, such as games, opening, tactics or lesson.
+	// Stored, not interpreted.
+	Kind string `dynamodbav:"kind,omitempty" json:"kind,omitempty"`
+
+	// Whether the items of the course carry their own ids. Set by the reader's
+	// editor. Stored, not interpreted, and not part of SummaryIndex.
+	ItemsKeyed bool `dynamodbav:"itemsKeyed,omitempty" json:"itemsKeyed,omitempty"`
 }
 
 // IsPublished returns true if the course should be visible to non-admin users.
@@ -238,8 +260,12 @@ type CourseLister interface {
 	// ListCourses returns a list of courses with the provided type.
 	ListCourses(courseType, startKey string, publishedOnly bool) ([]Course, string, error)
 
-	// ScanCourses returns a list of all courses.
+	// ScanCourses returns a list of all courses except MEMBER courses.
 	ScanCourses(startKey string, publishedOnly bool) ([]Course, string, error)
+
+	// ListMemberCourses returns the MEMBER courses owned by the provided user,
+	// drafts included.
+	ListMemberCourses(owner, startKey string) ([]Course, string, error)
 }
 
 func applyPublishedOnlyFilter(names map[string]*string, values map[string]*dynamodb.AttributeValue) (string, map[string]*string, map[string]*dynamodb.AttributeValue) {
@@ -276,24 +302,62 @@ func (repo *dynamoRepository) ListCourses(courseType, startKey string, published
 	return courses, lastKey, nil
 }
 
-// ScanCourses returns a list of all courses.
+// ScanCourses returns a list of all courses except MEMBER courses.
 func (repo *dynamoRepository) ScanCourses(startKey string, publishedOnly bool) ([]Course, string, error) {
-	input := &dynamodb.ScanInput{
-		IndexName: new("SummaryIndex"),
-		TableName: new(courseTable),
-	}
-	if publishedOnly {
-		filter, filterNames, filterValues := applyPublishedOnlyFilter(map[string]*string{}, map[string]*dynamodb.AttributeValue{})
-		input.FilterExpression = new(filter)
-		input.ExpressionAttributeNames = filterNames
-		input.ExpressionAttributeValues = filterValues
-	}
 	var courses []Course
-	lastKey, err := repo.scan(input, startKey, &courses)
+	lastKey, err := repo.scan(scanCoursesInput(publishedOnly), startKey, &courses)
 	if err != nil {
 		return nil, "", err
 	}
 	return courses, lastKey, nil
+}
+
+func scanCoursesInput(publishedOnly bool) *dynamodb.ScanInput {
+	names := map[string]*string{"#type": new("type")}
+	values := map[string]*dynamodb.AttributeValue{":member": {S: new(string(Member))}}
+	filter := "#type <> :member"
+	if publishedOnly {
+		var published string
+		published, names, values = applyPublishedOnlyFilter(names, values)
+		filter += " AND (" + published + ")"
+	}
+	return &dynamodb.ScanInput{
+		FilterExpression:          new(filter),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
+		IndexName:                 new("SummaryIndex"),
+		TableName:                 new(courseTable),
+	}
+}
+
+// ListMemberCourses returns the MEMBER courses owned by the provided user,
+// drafts included.
+func (repo *dynamoRepository) ListMemberCourses(owner, startKey string) ([]Course, string, error) {
+	var courses []Course
+	lastKey, err := repo.query(listMemberCoursesInput(owner), startKey, &courses)
+	if err != nil {
+		return nil, "", err
+	}
+	return courses, lastKey, nil
+}
+
+// listMemberCoursesInput filters on owner after reading the whole MEMBER
+// partition, because no index has owner as a key.
+func listMemberCoursesInput(owner string) *dynamodb.QueryInput {
+	return &dynamodb.QueryInput{
+		KeyConditionExpression: new("#type = :type"),
+		FilterExpression:       new("#owner = :owner"),
+		ExpressionAttributeNames: map[string]*string{
+			"#type":  new("type"),
+			"#owner": new("owner"),
+		},
+		ExpressionAttributeValues: map[string]*dynamodb.AttributeValue{
+			":type":  {S: new(string(Member))},
+			":owner": {S: new(owner)},
+		},
+		IndexName: new("SummaryIndex"),
+		TableName: new(courseTable),
+	}
 }
 
 // ScanAllCourses reads every course from the base table, including drafts.
@@ -303,13 +367,8 @@ func (repo *dynamoRepository) ScanAllCourses() ([]Course, error) {
 	var courses []Course
 	var startKey string
 	for {
-		input := &dynamodb.ScanInput{
-			TableName:                new(courseTable),
-			ProjectionExpression:     new("#type, id, videoUrl, chapters"),
-			ExpressionAttributeNames: map[string]*string{"#type": new("type")},
-		}
 		var page []Course
-		nextKey, err := repo.scan(input, startKey, &page)
+		nextKey, err := repo.scan(scanAllCoursesInput(), startKey, &page)
 		if err != nil {
 			return nil, err
 		}
@@ -321,48 +380,156 @@ func (repo *dynamoRepository) ScanAllCourses() ([]Course, error) {
 	}
 }
 
+// scanAllCoursesInput leaves out MEMBER courses, because the video index it
+// feeds is public and would otherwise name every member course, drafts included.
+func scanAllCoursesInput() *dynamodb.ScanInput {
+	return &dynamodb.ScanInput{
+		TableName:                 new(courseTable),
+		ProjectionExpression:      new("#type, id, videoUrl, chapters"),
+		FilterExpression:          new("#type <> :member"),
+		ExpressionAttributeNames:  map[string]*string{"#type": new("type")},
+		ExpressionAttributeValues: map[string]*dynamodb.AttributeValue{":member": {S: new(string(Member))}},
+	}
+}
+
 // CourseSetter provides an interface for setting Courses.
 type CourseSetter interface {
 	// Required to fetch the user's coach permissions.
 	UserGetter
 
 	// SetCourse saves the provided course to the database. Existing courses
-	// can only be overwritten by their owner.
-	SetCourse(course *Course) error
+	// can only be overwritten by their owner. The stored revision must be
+	// baseRevision or course.Revision, else the error has code 409.
+	SetCourse(course *Course, baseRevision string) error
 
 	// AdminSetCourse saves the provided course without an owner condition.
-	AdminSetCourse(course *Course) error
+	// The revision condition of SetCourse applies.
+	AdminSetCourse(course *Course, baseRevision string) error
+}
+
+// CourseRevision returns the revision a save on top of base produces: the first
+// 16 hex characters of the SHA-256 of base, a line feed and the course's JSON
+// with the revision left out. The base chains the revisions, so a delayed copy
+// of an old request is refused even after the content has returned to what it
+// was. The same base and content give the same revision, which lets a client
+// repeat a save whose response it lost.
+func CourseRevision(base string, course *Course) string {
+	content := *course
+	content.Revision = ""
+	b, _ := json.Marshal(content)
+	sum := sha256.Sum256([]byte(base + "\n" + string(b)))
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 // SetCourse saves the provided course to the database.
-func (repo *dynamoRepository) SetCourse(course *Course) error {
-	return repo.putCourse(course, true)
+func (repo *dynamoRepository) SetCourse(course *Course, baseRevision string) error {
+	return repo.putCourse(course, baseRevision, true)
 }
 
 // AdminSetCourse saves the provided course without an owner condition.
-func (repo *dynamoRepository) AdminSetCourse(course *Course) error {
-	return repo.putCourse(course, false)
+func (repo *dynamoRepository) AdminSetCourse(course *Course, baseRevision string) error {
+	return repo.putCourse(course, baseRevision, false)
 }
 
-func (repo *dynamoRepository) putCourse(course *Course, requireOwner bool) error {
-	item, err := dynamodbattribute.MarshalMap(course)
+func (repo *dynamoRepository) putCourse(course *Course, baseRevision string, requireOwner bool) error {
+	input, err := putCourseInput(course, baseRevision, requireOwner)
 	if err != nil {
-		return errors.New(500, "Temporary server error", "Unable to marshal course")
-	}
-
-	input := &dynamodb.PutItemInput{
-		Item:      item,
-		TableName: new(courseTable),
-	}
-	if requireOwner {
-		input.ConditionExpression = new("attribute_not_exists(id) OR #owner = :owner")
-		input.ExpressionAttributeNames = map[string]*string{
-			"#owner": new("owner"),
-		}
-		input.ExpressionAttributeValues = map[string]*dynamodb.AttributeValue{
-			":owner": {S: new(course.Owner)},
-		}
+		return err
 	}
 	_, err = repo.svc.PutItem(input)
+	return putCourseError(err)
+}
+
+// putCourseInput accepts a stored revision equal to course.Revision as well as the
+// base, so that a repeated identical save succeeds instead of conflicting with itself.
+func putCourseInput(course *Course, baseRevision string, requireOwner bool) (*dynamodb.PutItemInput, error) {
+	item, err := dynamodbattribute.MarshalMap(course)
+	if err != nil {
+		return nil, errors.New(500, "Temporary server error", "Unable to marshal course")
+	}
+
+	names := map[string]*string{"#revision": new("revision")}
+	values := map[string]*dynamodb.AttributeValue{":next": {S: new(course.Revision)}}
+	condition := "attribute_not_exists(#revision) OR #revision = :next"
+	if baseRevision != "" {
+		condition = "#revision = :base OR #revision = :next"
+		values[":base"] = &dynamodb.AttributeValue{S: new(baseRevision)}
+	}
+	if requireOwner {
+		condition = "(attribute_not_exists(id) OR #owner = :owner) AND (" + condition + ")"
+		names["#owner"] = new("owner")
+		values[":owner"] = &dynamodb.AttributeValue{S: new(course.Owner)}
+	}
+
+	return &dynamodb.PutItemInput{
+		Item:                      item,
+		TableName:                 new(courseTable),
+		ConditionExpression:       new(condition),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
+	}, nil
+}
+
+func putCourseError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if aerr, ok := err.(*dynamodb.ConditionalCheckFailedException); ok {
+		return errors.Wrap(409, "Invalid request: the course was changed by someone else since you loaded it", "Dynamo conditional check failed", aerr)
+	}
+	if aerr, ok := err.(awserr.Error); ok && aerr.Code() == "ValidationException" && strings.Contains(strings.ToLower(aerr.Message()), "item size") {
+		return errors.Wrap(413, "Invalid request: the course is larger than the 400 KB a course can hold", "Dynamo item size exceeded", aerr)
+	}
 	return errors.Wrap(500, "Temporary server error", "Failed Dynamo PutItem", err)
+}
+
+const courseNotFoundMessage = "Invalid request: course not found"
+
+// CourseNotFound answers both a course that does not exist and one the caller
+// may not see, so that the two cannot be told apart.
+func CourseNotFound() error {
+	return errors.New(404, courseNotFoundMessage, "")
+}
+
+// CourseDeleter provides an interface for deleting courses.
+type CourseDeleter interface {
+	CourseGetter
+
+	// DeleteCourse deletes the provided course. If owner is not empty, the course
+	// is deleted only if it belongs to owner. The error has code 404 when the
+	// course does not exist or belongs to someone else.
+	DeleteCourse(courseType, id, owner string) error
+}
+
+// DeleteCourse deletes the provided course.
+func (repo *dynamoRepository) DeleteCourse(courseType, id, owner string) error {
+	_, err := repo.svc.DeleteItem(deleteCourseInput(courseType, id, owner))
+	return deleteCourseError(err)
+}
+
+func deleteCourseInput(courseType, id, owner string) *dynamodb.DeleteItemInput {
+	input := &dynamodb.DeleteItemInput{
+		Key: map[string]*dynamodb.AttributeValue{
+			"type": {S: new(courseType)},
+			"id":   {S: new(id)},
+		},
+		ConditionExpression: new("attribute_exists(id)"),
+		TableName:           new(courseTable),
+	}
+	if owner != "" {
+		input.ConditionExpression = new("#owner = :owner")
+		input.ExpressionAttributeNames = map[string]*string{"#owner": new("owner")}
+		input.ExpressionAttributeValues = map[string]*dynamodb.AttributeValue{":owner": {S: new(owner)}}
+	}
+	return input
+}
+
+func deleteCourseError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if aerr, ok := err.(*dynamodb.ConditionalCheckFailedException); ok {
+		return errors.Wrap(404, courseNotFoundMessage, "Dynamo conditional check failed", aerr)
+	}
+	return errors.Wrap(500, "Temporary server error", "Failed Dynamo DeleteItem", err)
 }

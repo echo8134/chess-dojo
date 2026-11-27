@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/api"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/courseService/coursetest"
+)
+
+// TestDelete runs the delete cases of testdata/access_cases.json, one per row of
+// the C5 delete table.
+func TestDelete(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, tc := range cases.Delete {
+		t.Run(tc.Row, func(t *testing.T) {
+			r := cases.Repository(t)
+			if tc.Stored != nil {
+				r.Store(cases.Course(t, *tc.Stored))
+			}
+			original := repository
+			repository = r
+			t.Cleanup(func() { repository = original })
+
+			caller := ""
+			if tc.Caller != nil {
+				caller = cases.Users[*tc.Caller].Username
+			}
+			req := coursetest.Request(caller)
+			req.PathParameters = map[string]string{"type": tc.Type, "id": tc.Id}
+
+			resp, err := handler(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			coursetest.CheckResponse(t, resp, tc.Want)
+			_, exists := r.Stored(tc.Type, tc.Id)
+			if tc.Want.Status == 200 && exists {
+				t.Errorf("course %s/%s is still stored", tc.Type, tc.Id)
+			}
+			if tc.Want.Status != 200 && r.Deletes != 0 {
+				t.Errorf("a refused delete removed a course")
+			}
+		})
+	}
+}
+
+func TestDeleteWithoutUsername(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	original := repository
+	repository = cases.Repository(t, "memberDraftA")
+	t.Cleanup(func() { repository = original })
+	req := coursetest.Request("")
+	req.PathParameters = map[string]string{"type": "MEMBER", "id": "memberA.draft-0001"}
+
+	resp, err := handler(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	coursetest.CheckResponse(t, resp, coursetest.Want{Status: 403})
+}
+
+func deleteAs(t *testing.T, r *coursetest.Repository, caller, courseType, id string) api.Response {
+	t.Helper()
+	original := repository
+	repository = r
+	t.Cleanup(func() { repository = original })
+	req := coursetest.Request(caller)
+	req.PathParameters = map[string]string{"type": courseType, "id": id}
+	resp, err := handler(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestSomeoneElsesCourseLooksUnknown(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, caller := range []string{"memberB", "free", "lapsed"} {
+		t.Run(caller, func(t *testing.T) {
+			r := cases.Repository(t, "memberDraftA")
+			hidden := deleteAs(t, r, caller, "MEMBER", "memberA.draft-0001")
+			unknown := deleteAs(t, r, caller, "MEMBER", "memberA.no-such-course")
+
+			coursetest.CheckResponse(t, hidden, coursetest.Want{Status: 404})
+			if hidden.StatusCode != unknown.StatusCode || hidden.Body != unknown.Body {
+				t.Errorf("someone else's = %d %s, unknown = %d %s; want identical answers", hidden.StatusCode, hidden.Body, unknown.StatusCode, unknown.Body)
+			}
+			if _, ok := r.Stored("MEMBER", "memberA.draft-0001"); !ok {
+				t.Errorf("someone else's course was deleted")
+			}
+		})
+	}
+}
+
+// The owner condition belongs to the delete itself: an owner change between
+// the read and the delete must leave the course in place.
+func TestDeleteKeepsTheOwnerCondition(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	r := cases.Repository(t, "memberDraftA")
+	r.BeforeDelete = func(r *coursetest.Repository) {
+		taken := cases.Course(t, "memberDraftA")
+		taken.Owner = "memberB"
+		r.Store(taken)
+	}
+
+	resp := deleteAs(t, r, "memberA", "MEMBER", "memberA.draft-0001")
+
+	coursetest.CheckResponse(t, resp, coursetest.Want{Status: 404})
+	if stored, ok := r.Stored("MEMBER", "memberA.draft-0001"); !ok || stored.Owner != "memberB" {
+		t.Errorf("stored = %+v, %v; want memberB's course in place", stored, ok)
+	}
+}

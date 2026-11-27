@@ -39,11 +39,19 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 	}
 
 	course, err := repository.GetCourse(courseType, id)
+	var aerr *errors.Error
+	if courseType == string(database.Member) && errors.As(err, &aerr) && aerr.Code == 404 {
+		return api.Failure(database.CourseNotFound()), nil
+	}
 	if err != nil {
 		return api.Failure(err), nil
 	}
 
 	info := api.GetUserInfo(event)
+	if course.Type == database.Member {
+		return getMemberCourse(info, course)
+	}
+
 	if info.Username == "" {
 		if !course.IsPublished() {
 			return api.Failure(errors.New(404, "Invalid request: course not found", "")), nil
@@ -78,6 +86,35 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 	}
 
 	return accessDenied(course)
+}
+
+func getMemberCourse(info *api.UserInfo, course *database.Course) (api.Response, error) {
+	var caller *database.User
+	if info.Username != "" {
+		var err error
+		if caller, err = repository.GetUser(info.Username); err != nil {
+			return api.Failure(err), nil
+		}
+	}
+	if err := memberReadAccess(caller, course); err != nil {
+		return api.Failure(err), nil
+	}
+	return accessGranted(course)
+}
+
+// memberReadAccess applies the read table of MEMBER courses to a caller (nil when
+// anonymous). The owner needs no subscription, so a member whose subscription
+// ended can still read and export what they wrote.
+func memberReadAccess(caller *database.User, course *database.Course) error {
+	switch {
+	case caller == nil:
+		return database.CourseNotFound()
+	case caller.IsAdmin, caller.Username == course.Owner:
+		return nil
+	case caller.IsSubscribed() && course.Status == database.CourseStatusPublished:
+		return nil
+	}
+	return database.CourseNotFound()
 }
 
 func checkAnonymousAccess(event api.Request, course *database.Course) (api.Response, error) {

@@ -146,6 +146,34 @@ functions:
         Resource: !GetAtt CoursesTable.Arn
       - Effect: Allow
         Action:
+          - dynamodb:Query
+        Resource:
+          Fn::Join:
+            - ''
+            - - !GetAtt CoursesTable.Arn
+              - '/index/SummaryIndex'
+      - Effect: Allow
+        Action:
+          - dynamodb:GetItem
+        Resource: ${param:UsersTableArn}
+
+  delete:
+    handler: delete/main.go
+    events:
+      - httpApi:
+          path: /courses/{type}/{id}
+          method: delete
+          authorizer:
+            type: jwt
+            id: ${param:apiAuthorizer}
+    iamRoleStatements:
+      - Effect: Allow
+        Action:
+          - dynamodb:GetItem
+          - dynamodb:DeleteItem
+        Resource: !GetAtt CoursesTable.Arn
+      - Effect: Allow
+        Action:
           - dynamodb:GetItem
         Resource: ${param:UsersTableArn}
 
