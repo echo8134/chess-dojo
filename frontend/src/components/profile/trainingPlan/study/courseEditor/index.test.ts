@@ -18,6 +18,7 @@ describe('the public surface', () => {
             'canEditCourse',
             'courseStore',
             'deleteCourse',
+            'initialLessonState',
             'listMyCourses',
             'newCourse',
             'openCourse',
@@ -26,6 +27,7 @@ describe('the public surface', () => {
             'readLesson',
             'readMoveTexts',
             'readPgnImport',
+            'reduceLesson',
             'resolvePlan',
         ]);
     });

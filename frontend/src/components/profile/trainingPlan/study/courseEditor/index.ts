@@ -7,6 +7,7 @@
  *   courseDoc.ts    the stored layout: projection, adoption and identity, ops, size
  *   itemPgn.ts      one item's PGN: tags, lesson commands, escaping, import
  *   lesson.ts       what the lesson player reads
+ *   lessonPlayer.ts the lesson player's rules: a pure state machine over a Lesson
  *   families.ts     the difference between a Dojo course and a personal course
  *   courseStore.ts  the tab's copy of each loaded course, the reader's cache
  *   gateway.ts      private: the server protocol
@@ -79,6 +80,17 @@ export type { PlanDefaults } from './itemPgn';
 export { readIntro, readMoveTexts } from './itemPgn';
 export { readLesson } from './lesson';
 export type { Lesson, LessonStep } from './lesson';
+export { initialLessonState, reduceLesson } from './lessonPlayer';
+export type {
+    Hint,
+    LessonEffect,
+    LessonEvent,
+    LessonResult,
+    LessonState,
+    MoveInput,
+    Square,
+    TranscriptEntry,
+} from './lessonPlayer';
 
 // Whether to show the edit controls at all.
 export { canEditCourse } from './families';
