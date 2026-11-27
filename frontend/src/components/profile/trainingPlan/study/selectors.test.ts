@@ -9,6 +9,7 @@ import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, User } from '@/database/user';
 import { describe, expect, it } from 'vitest';
 import { StudyItem } from './book';
+import { ItemId, resolvePlan } from './courseEditor';
 import {
     bookMapping,
     chooseCurrent,
@@ -16,10 +17,9 @@ import {
     countsItems,
     doneKeys,
     isWorkbook,
+    planMode,
     pointerDone,
-    presetMode,
     resolveMode,
-    sideToMove,
     singularUnit,
     taskCohort,
     taskTitle,
@@ -29,25 +29,28 @@ const items: StudyItem[] = [
     {
         kind: 'canonical',
         key: 'k1',
+        id: 'k1' as ItemId,
         name: 'One',
         pgn: '',
-        orientation: 'white',
+        plan: { mode: 'read', side: 'white' },
         allowExport: false,
     },
     {
         kind: 'canonical',
         key: 'k2',
+        id: 'k2' as ItemId,
         name: 'Two',
         pgn: '',
-        orientation: 'white',
+        plan: { mode: 'read', side: 'white' },
         allowExport: false,
     },
     {
         kind: 'canonical',
         key: 'k3',
+        id: 'k3' as ItemId,
         name: 'Three',
         pgn: '',
-        orientation: 'white',
+        plan: { mode: 'read', side: 'white' },
         allowExport: false,
     },
 ];
@@ -207,9 +210,10 @@ function itemList(count: number): StudyItem[] {
     return Array.from({ length: count }, (_, i) => ({
         kind: 'canonical',
         key: `k${i + 1}`,
+        id: `k${i + 1}` as ItemId,
         name: `Problem ${i + 1}`,
         pgn: '',
-        orientation: 'white',
+        plan: { mode: 'read', side: 'white' },
         allowExport: false,
     }));
 }
@@ -359,49 +363,61 @@ describe('taskTitle and singularUnit', () => {
     });
 });
 
-describe('presetMode: the mode an item asks for in its own PGN', () => {
+describe('planMode: the mode a course item opens in, from its plan', () => {
     const POSITION =
         '[Event "Problem 307"]\n[White "Mate in two"]\n[Result "*"]\n' +
         '[FEN "r1bq3r/pp1nbkp1/2p1p2p/8/2BP4/1PN3P1/P3QP1P/3R1RK1 w - - 0 20"]\n[SetUp "1"]\n\n' +
         '20. Qxe6+ Kf8 21. Qf7# *\n';
     const GAME = '[Event "A"]\n[White "Keres"]\n[Black "Smyslov"]\n[Result "*"]\n\n1. e4 e5 *';
+    const opens = (pgn: string) => planMode(resolvePlan(pgn, {}));
 
-    it('presets solve for a position start', () => {
-        expect(presetMode(POSITION)).toEqual({ kind: 'solve', playBothSides: false });
+    it('opens a position start as solve', () => {
+        expect(opens(POSITION)).toEqual({ kind: 'solve', playBothSides: false });
     });
 
-    it('presets read for a game from the initial position', () => {
-        expect(presetMode(GAME)).toEqual({ kind: 'read' });
+    it('opens a game from the initial position as read', () => {
+        expect(opens(GAME)).toEqual({ kind: 'read' });
         const startFen =
             '[FEN "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"]\n[SetUp "1"]\n\n1. e4 *';
-        expect(presetMode(startFen)).toEqual({ kind: 'read' });
+        expect(opens(startFen)).toEqual({ kind: 'read' });
     });
 
     it('lets a StudyMode tag decide', () => {
-        expect(presetMode('[StudyMode "solve"]\n' + GAME)).toEqual({
+        expect(opens('[StudyMode "solve"]\n' + GAME)).toEqual({
             kind: 'solve',
             playBothSides: false,
         });
-        expect(presetMode('[StudyMode "read"]\n' + POSITION)).toEqual({ kind: 'read' });
-        expect(presetMode('[StudyMode "memorize"]\n' + GAME)).toEqual({
+        expect(opens('[StudyMode "read"]\n' + POSITION)).toEqual({ kind: 'read' });
+        expect(opens('[StudyMode "memorize"]\n' + GAME)).toEqual({
             kind: 'solve',
             playBothSides: true,
         });
     });
 
-    it('reads a tag only from the header block', () => {
-        const commented = GAME.replace('1. e4 e5 *', '1. e4 {\n[StudyMode "solve"]\n} e5 *');
-        expect(presetMode(commented)).toEqual({ kind: 'read' });
+    it('opens a lesson as solve until the lesson player exists', () => {
+        expect(opens('[StudyMode "lesson"]\n' + GAME)).toEqual({
+            kind: 'solve',
+            playBothSides: false,
+        });
+        expect(planMode({ mode: 'lesson', side: 'black' })).toEqual({
+            kind: 'solve',
+            playBothSides: false,
+        });
     });
 
-    it('names the side to move from the FEN', () => {
-        expect(sideToMove(POSITION)).toBe('white');
-        expect(sideToMove(POSITION.replace(' w - - 0 20', ' b - - 0 20'))).toBe('black');
-        expect(sideToMove(GAME)).toBe('white');
+    it('reads a tag only from the header block', () => {
+        const commented = GAME.replace('1. e4 e5 *', '1. e4 {\n[StudyMode "solve"]\n} e5 *');
+        expect(opens(commented)).toEqual({ kind: 'read' });
+    });
+
+    it('has a solve item played from the side to move', () => {
+        expect(resolvePlan(POSITION, {}).side).toBe('white');
+        expect(resolvePlan(POSITION.replace(' w - - 0 20', ' b - - 0 20'), {}).side).toBe('black');
+        expect(resolvePlan(GAME, {}).side).toBe('white');
     });
 
     it('applies an override without losing a memorize preset', () => {
-        const memorize = { kind: 'solve', playBothSides: true } as const;
+        const memorize = planMode({ mode: 'memorize', side: 'white' });
         expect(resolveMode(memorize, undefined)).toEqual(memorize);
         expect(resolveMode(memorize, 'solve')).toEqual(memorize);
         expect(resolveMode(memorize, 'read')).toEqual({ kind: 'read' });

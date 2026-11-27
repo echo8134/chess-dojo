@@ -34,7 +34,7 @@ import {
     StudyItem,
 } from './book';
 import { copyHeaders, exportAllowed, findCopies, studyStamp } from './copies';
-import { loadCourse } from './courseCache';
+import { courseStore, ItemPlan, resolvePlan } from './courseEditor';
 import {
     bookMapping,
     BookMapping,
@@ -42,8 +42,8 @@ import {
     cohortSlice,
     countsItems,
     doneKeys,
+    planMode,
     pointerDone,
-    presetMode,
     resolveMode,
     StudyMode,
     taskCohort,
@@ -216,6 +216,8 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
     const hasSource = source.kind === 'course' || !!task;
 
     const [bookState, setBookState] = useState<BookState>({ status: 'loading' });
+    // Counts the newer course versions the store reported, so the book is built again.
+    const [courseVersion, setCourseVersion] = useState(0);
     const [copies, setCopies] = useState<Map<string, GameKey>>();
     const [entries, setEntries] = useState<TimelineEntry[]>([]);
     const [historyComplete, setHistoryComplete] = useState(false);
@@ -268,7 +270,25 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
 
     const username = user?.username;
 
-    // Load and combine material entries in their configured order.
+    useEffect(() => {
+        const unsubscribe = materials.flatMap((material) =>
+            material.kind === 'COURSE'
+                ? [
+                      courseStore.subscribe(
+                          { type: material.courseType, id: material.courseId },
+                          () => setCourseVersion((version) => version + 1),
+                      ),
+                  ]
+                : [],
+        );
+        return () => unsubscribe.forEach((stop) => stop());
+    }, [materials]);
+
+    // Load and combine material entries in their configured order. A newer course version
+    // builds the book again in place: the old book stays on screen until the new one is ready,
+    // and stays when the new one fails.
+    const bookInputs = `${materialKey}|${bookTitle}|${username}`;
+    const builtFor = useRef<string | undefined>(undefined);
     useEffect(() => {
         if (!hasSource || !username) {
             return;
@@ -278,16 +298,17 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
             return;
         }
         let cancelled = false;
-        setBookState({ status: 'loading' });
+        const rebuild = builtFor.current === bookInputs;
+        builtFor.current = bookInputs;
+        if (!rebuild) setBookState({ status: 'loading' });
         const load = async () => {
             const parts = await Promise.all(
                 materials.map(async (material): Promise<BookPart> => {
                     if (material.kind === 'COURSE') {
-                        const data = await loadCourse(
-                            apiRef.current,
-                            material.courseType,
-                            material.courseId,
-                        );
+                        const data = await courseStore.load(apiRef.current, {
+                            type: material.courseType,
+                            id: material.courseId,
+                        });
                         if (data.isBlocked || !data.course) {
                             return { kind: 'blocked', course: data.course };
                         }
@@ -319,19 +340,24 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
             });
         };
         load().catch((error: unknown) => {
-            if (!cancelled) setBookState({ status: 'error', error });
+            if (cancelled) return;
+            setBookState((prev) =>
+                rebuild && prev.status === 'ready' ? prev : { status: 'error', error },
+            );
         });
         return () => {
             cancelled = true;
         };
-    }, [hasSource, materials, bookTitle, username]);
+    }, [hasSource, materials, bookTitle, username, bookInputs, courseVersion]);
 
-    // Search all pages of the student's games for working copies.
+    // Search all pages of the student's games for working copies. A rebuilt book has the same
+    // keys, so it keeps the copies already found.
+    const needsCopies = bookState.status === 'ready' ? bookState.needsCopies : undefined;
     useEffect(() => {
-        if (bookState.status !== 'ready' || !username) {
+        if (needsCopies === undefined || !username) {
             return;
         }
-        if (!bookState.needsCopies) {
+        if (!needsCopies) {
             setCopies(new Map());
             return;
         }
@@ -352,7 +378,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         return () => {
             cancelled = true;
         };
-    }, [bookState, username]);
+    }, [needsCopies, username]);
 
     // Load timeline pages in the background to collect completion marks. Skip this in browse mode.
     useEffect(() => {
@@ -425,6 +451,13 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         initialKeyRef.current = chosen?.key;
         setCurrent(chosen);
     }, [current, items, copies, urlItemKey, done, sessionTaskId, historyComplete]);
+
+    // A rebuilt book holds a new object for the open item. Take it, so the board shows the
+    // course as it is now, unless the board holds edits the old one started.
+    useEffect(() => {
+        if (pendingEditsRef.current || boardUnsavedRef.current) return;
+        setCurrent((open) => (open && allItems.find((item) => item.key === open.key)) ?? open);
+    }, [allItems]);
 
     // The saved game behind an own item or a canonical item with a copy.
     const savedKey = useMemo(() => {
@@ -528,7 +561,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
                 const resp = await apiRef.current.createGame({
                     type: GameImportTypes.clone,
                     pgnText: snapshot,
-                    orientation: item.orientation,
+                    orientation: item.plan.side,
                 });
                 if (!isGame(resp.data)) {
                     throw new Error('Unexpected response when creating the working copy');
@@ -778,19 +811,24 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
 
     const board = useMemo<StudyBoard | undefined>(() => {
         if (!current) return undefined;
-        const modeFor = (pgn: string) => resolveMode(presetMode(pgn), overrides.get(current.key));
+        const modeFor = (plan: ItemPlan) => resolveMode(planMode(plan), overrides.get(current.key));
         // applySelection clears chessRef when the item changes, so chessRef holds this item's game.
         const latest = (pgn: string) => () => chessRef.current?.renderPgn() ?? pgn;
         if (savedKey) {
             if (loadedGame?.key !== current.key) return undefined;
             const game = loadedGame.game;
-            const mode = modeFor(game.pgn);
+            // A working copy supplies the member's moves and notes, never the plan.
+            const plan =
+                current.kind === 'canonical'
+                    ? current.plan
+                    : resolvePlan(game.pgn, { orientation: game.orientation ?? 'white' });
+            const mode = modeFor(plan);
             return {
                 key: `${current.key}:${mode.kind}`,
                 pgn: game.pgn,
                 latestPgn: latest(game.pgn),
                 mode,
-                orientation: game.orientation ?? 'white',
+                orientation: plan.side,
                 context: {
                     game,
                     onUpdateGame,
@@ -811,13 +849,13 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
                   setHasUnsavedGameChanges: onBoardUnsaved,
               }
             : { isOwner: true, unsaved: true, silentUnsaved: true };
-        const mode = modeFor(current.pgn);
+        const mode = modeFor(current.plan);
         return {
             key: `${current.key}:${mode.kind}`,
             pgn: current.pgn,
             latestPgn: latest(current.pgn),
             mode,
-            orientation: current.orientation,
+            orientation: current.plan.side,
             context,
             disableExport: !current.allowExport,
         };

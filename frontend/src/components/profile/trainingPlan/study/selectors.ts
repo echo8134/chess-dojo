@@ -3,6 +3,7 @@ import { CustomTask, isRequirement, Requirement } from '@/database/requirement';
 import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, compareCohorts, dojoCohorts, User } from '@/database/user';
 import { StudyItem } from './book';
+import { ItemPlan } from './courseEditor';
 
 /** Select the task's cohort using the same rules as the task dialog. */
 export function taskCohort(task: Requirement | CustomTask, user: User): string {
@@ -159,40 +160,18 @@ export type StudyMode = { kind: 'read' } | { kind: 'solve'; playBothSides: boole
 const READ: StudyMode = { kind: 'read' };
 const SOLVE: StudyMode = { kind: 'solve', playBothSides: false };
 const MEMORIZE: StudyMode = { kind: 'solve', playBothSides: true };
-const START_POSITION = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
 
-/** The PGN's header tags, read from the block before the first blank line. */
-function headerTags(pgn: string): Map<string, string> {
-    const block = pgn.split(/\r?\n\r?\n/, 1)[0] ?? '';
-    const tags = new Map<string, string>();
-    for (const match of block.matchAll(/^\[(\w+)\s+"([^"]*)"\]/gm)) {
-        tags.set(match[1], match[2]);
-    }
-    return tags;
-}
-
-/**
- * The mode an item's own PGN asks for. A StudyMode tag decides when present. Otherwise a
- * position start presets solve and a game from the initial position presets read.
- */
-export function presetMode(pgn: string): StudyMode {
-    const tags = headerTags(pgn);
-    switch (tags.get('StudyMode')?.toLowerCase()) {
-        case 'solve':
-            return SOLVE;
+/** How the reader opens an item with this plan. A lesson opens as solve until the lesson player exists. */
+export function planMode(plan: ItemPlan): StudyMode {
+    switch (plan.mode) {
         case 'read':
             return READ;
         case 'memorize':
             return MEMORIZE;
+        case 'solve':
+        case 'lesson':
+            return SOLVE;
     }
-    const fen = tags.get('FEN') ?? '';
-    const positionStart = fen ? !fen.startsWith(START_POSITION) : tags.get('SetUp') === '1';
-    return positionStart ? SOLVE : READ;
-}
-
-/** The side to move at the PGN's start. */
-export function sideToMove(pgn: string): 'white' | 'black' {
-    return headerTags(pgn).get('FEN')?.split(' ')[1] === 'b' ? 'black' : 'white';
 }
 
 /** The mode after the member's own choice for the item, when there is one. */

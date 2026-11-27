@@ -1,6 +1,5 @@
 import { Chess, CommentType } from '@jackstenglein/chess';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { presetMode, sideToMove } from '../selectors';
 import {
     blankGame,
     checkPlainText,
@@ -552,12 +551,31 @@ describe('P10 an untagged PGN plans as today', () => {
         },
     ];
 
-    /** The reader's answer today, composed from presetMode and sideToMove as the reader does. */
+    /**
+     * The reader's answer before `resolvePlan`, frozen here as the oracle: the mode from the
+     * PGN's own header block and, for a read item, the module's orientation.
+     */
     function today(pgn: string, orientation: 'white' | 'black') {
-        const preset = presetMode(pgn);
-        if (preset.kind === 'read') return { mode: 'read', side: orientation };
-        if (preset.playBothSides) return { mode: 'memorize', side: 'white' };
-        return { mode: 'solve', side: sideToMove(pgn) };
+        const block = pgn.split(/\r?\n\r?\n/, 1)[0] ?? '';
+        const tags = new Map<string, string>();
+        for (const match of block.matchAll(/^\[(\w+)\s+"([^"]*)"\]/gm)) {
+            tags.set(match[1], match[2]);
+        }
+        const toMove = tags.get('FEN')?.split(' ')[1] === 'b' ? 'black' : 'white';
+        const tagged = tags.get('StudyMode')?.toLowerCase();
+        const fen = tags.get('FEN') ?? '';
+        const positionStart = fen
+            ? !fen.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -')
+            : tags.get('SetUp') === '1';
+        const mode =
+            tagged === 'read' || tagged === 'solve' || tagged === 'memorize'
+                ? tagged
+                : positionStart
+                  ? 'solve'
+                  : 'read';
+        if (mode === 'read') return { mode, side: orientation };
+        if (mode === 'memorize') return { mode, side: 'white' };
+        return { mode, side: toMove };
     }
 
     describe.each(['white', 'black'] as const)('in a %s module', (orientation) => {

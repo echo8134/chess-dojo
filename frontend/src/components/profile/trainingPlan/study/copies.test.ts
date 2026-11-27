@@ -2,6 +2,7 @@ import { GameInfo, GameResult, PgnHeaders } from '@/database/game';
 import { describe, expect, it } from 'vitest';
 import { CanonicalItem } from './book';
 import { copyHeaders, exportAllowed, findCopies, isWorkingCopy, studyStamp } from './copies';
+import { ItemId } from './courseEditor';
 
 const base: PgnHeaders = {
     White: 'Keres',
@@ -14,9 +15,10 @@ const base: PgnHeaders = {
 const item: CanonicalItem = {
     kind: 'canonical',
     key: 'course:STUDY/x/m1/0',
+    id: 'm1/0' as ItemId,
     name: 'Keres vs Smyslov',
     pgn: '',
-    orientation: 'white',
+    plan: { mode: 'read', side: 'white' },
     allowExport: false,
 };
 

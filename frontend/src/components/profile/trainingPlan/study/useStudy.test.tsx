@@ -16,7 +16,8 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { ReactNode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { itemsOf } from './book';
-import { clearCourseCache } from './courseCache';
+import { courseStore } from './courseEditor';
+import { resetCourseStore } from './testCourseStore';
 import { StudyReady, StudySource, useStudy } from './useStudy';
 
 const PGN_A = '[Event "A"]\n[White "Keres"]\n[Black "Smyslov"]\n[Result "*"]\n\n*';
@@ -122,6 +123,13 @@ const silmanPart1 = {
     progressBarSuffix: ' Pages',
 } as Requirement;
 
+/** A set read from a folder of the member's own games. */
+const folderTask = {
+    ...task,
+    id: 'folder-task',
+    material: [{ kind: 'DIRECTORY', owner: 'student', directoryId: 'folder-1' }],
+} as Requirement;
+
 /** Parts of 8 and 6 problems, 14 items for a book that runs from 7 to 20. */
 const part1 = problems('p1', 7, 14);
 const part2 = problems('p2', 15, 20);
@@ -185,6 +193,10 @@ const mocks = vi.hoisted(() => ({
     freshApi: false,
 }));
 
+vi.mock('./courseEditor', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    courseStore: (await import('./testCourseStore')).testCourseStore,
+}));
 vi.mock('@/api/Api', () => ({ useApi: () => (mocks.freshApi ? { ...mocks.api } : mocks.api) }));
 vi.mock('@/analytics/events', () => ({
     EventType: { UpdateProgress: 'update_progress' },
@@ -200,7 +212,7 @@ vi.mock('@/auth/Auth', () => ({
 }));
 vi.mock('@/api/cache/requirements', () => ({
     useRequirements: () => ({
-        requirements: [task, polgar, silman, silmanPart1],
+        requirements: [task, polgar, silman, silmanPart1, folderTask],
         request: { isSent: () => true, isLoading: () => false },
     }),
 }));
@@ -253,7 +265,7 @@ function attachBoard(study: ReturnType<typeof useStudy>, pgn: string): Chess {
 }
 
 beforeEach(() => {
-    clearCourseCache();
+    resetCourseStore();
     for (const fn of Object.values(mocks.api)) fn.mockReset();
     mocks.updateSearchParams.mockReset();
     mocks.updateUser.mockReset();
@@ -973,6 +985,181 @@ describe('useStudy: the mode of each item', () => {
             key: `${game.key}:solve`,
             mode: { kind: 'solve', playBothSides: false },
         });
+    });
+});
+
+describe('useStudy: the plan of a course item', () => {
+    const PUZZLE =
+        '[Event "Mate in one"]\n[FEN "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"]\n[SetUp "1"]\n\n1. Ra8# *';
+
+    function serve(pgn: string, boardOrientation: 'white' | 'black' = 'white') {
+        const single = {
+            ...course,
+            chapters: [{ name: 'Only', modules: [{ ...pgnModule('m1', pgn), boardOrientation }] }],
+        } as unknown as Course;
+        mocks.api.getCourse.mockResolvedValue({ data: { course: single, isBlocked: false } });
+    }
+
+    it('opens a lesson as solve until the lesson player exists', async () => {
+        serve('[Event "Lesson"]\n[StudyMode "lesson"]\n\n1. e4 e5 *');
+        const { study } = await ready(KEY_A, COURSE_SOURCE);
+        await waitFor(() => expect(study().board).toBeDefined());
+        expect(study().board).toMatchObject({
+            key: `${KEY_A}:solve`,
+            mode: { kind: 'solve', playBothSides: false },
+        });
+    });
+
+    it("takes the mode from the course item, not from the member's copy of it", async () => {
+        serve(PUZZLE);
+        const copy = copyOf('copy-a', KEY_A, PUZZLE.replace('\n\n', '\n[StudyMode "read"]\n\n'));
+        mocks.api.listGamesByOwner.mockResolvedValue({ data: { games: [copy] } });
+        mocks.api.getGame.mockResolvedValue({ data: copy });
+        const { study } = await ready(KEY_A, COURSE_SOURCE);
+        await waitFor(() => expect(study().board?.context.game?.id).toBe('copy-a'));
+        expect(study().board).toMatchObject({
+            key: `${KEY_A}:solve`,
+            mode: { kind: 'solve', playBothSides: false },
+            pgn: copy.pgn,
+        });
+    });
+
+    it("takes the board side from the course item, not from the member's copy of it", async () => {
+        serve(PGN_A, 'black');
+        const copy = { ...copyOf('copy-a', KEY_A, PGN_A), orientation: 'white' } as Game;
+        mocks.api.listGamesByOwner.mockResolvedValue({ data: { games: [copy] } });
+        mocks.api.getGame.mockResolvedValue({ data: copy });
+        const { study } = await ready(KEY_A, COURSE_SOURCE);
+        await waitFor(() => expect(study().board?.context.game?.id).toBe('copy-a'));
+        expect(study().board).toMatchObject({ mode: { kind: 'read' }, orientation: 'black' });
+    });
+
+    it('creates a copy with the side the board shows', async () => {
+        serve(PGN_A, 'black');
+        mocks.api.createGame.mockRejectedValue(new Error('offline'));
+        const { study } = await ready(KEY_A, COURSE_SOURCE);
+        await waitFor(() => expect(study().board).toBeDefined());
+        const chess = attachBoard(study(), PGN_A);
+        act(() => {
+            chess.move('e4');
+        });
+        await waitFor(() => expect(mocks.api.createGame).toHaveBeenCalledTimes(1));
+        expect(mocks.api.createGame.mock.calls[0][0]).toMatchObject({ orientation: 'black' });
+    });
+});
+
+describe("useStudy: the plan of a member's own game", () => {
+    const FOLDER_SOURCE: StudySource = { kind: 'task', taskId: 'folder-task' };
+    const BLACK_TO_MOVE =
+        '[Event "Endgame"]\n[FEN "8/8/8/4k3/8/8/4P3/4K3 b - - 0 1"]\n[SetUp "1"]\n\n1... Kd5 *';
+
+    function serveFolder(game: Partial<Game>) {
+        mocks.api.getDirectory.mockResolvedValue({
+            data: {
+                directory: {
+                    owner: 'student',
+                    id: 'folder-1',
+                    name: 'My games',
+                    itemIds: ['1500-1600/g1'],
+                    items: {
+                        '1500-1600/g1': {
+                            type: 'OWNED_GAME',
+                            id: '1500-1600/g1',
+                            metadata: {
+                                cohort: '1500-1600',
+                                id: 'g1',
+                                owner: 'student',
+                                white: 'Me',
+                                black: 'Them',
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        mocks.api.getGame.mockResolvedValue({
+            data: { cohort: '1500-1600', id: 'g1', owner: 'student', headers: {}, ...game },
+        });
+    }
+
+    it('reads a game in the orientation it was saved with', async () => {
+        serveFolder({ pgn: PGN_A, orientation: 'black' });
+        const { study } = await ready(null, FOLDER_SOURCE);
+        await waitFor(() => expect(study().board).toBeDefined());
+        expect(study().board).toMatchObject({ mode: { kind: 'read' }, orientation: 'black' });
+    });
+
+    it('reads a game saved without an orientation from white, whoever is to move', async () => {
+        serveFolder({ pgn: BLACK_TO_MOVE.replace('\n\n', '\n[StudyMode "read"]\n\n') });
+        const { study } = await ready(null, FOLDER_SOURCE);
+        await waitFor(() => expect(study().board).toBeDefined());
+        expect(study().board).toMatchObject({ mode: { kind: 'read' }, orientation: 'white' });
+    });
+
+    it('opens a position as solve from its own PGN', async () => {
+        serveFolder({ pgn: BLACK_TO_MOVE, orientation: 'white' });
+        const { study } = await ready(null, FOLDER_SOURCE);
+        await waitFor(() => expect(study().board).toBeDefined());
+        expect(study().board?.mode).toEqual({ kind: 'solve', playBothSides: false });
+    });
+});
+
+describe('useStudy: a newer version of an open course', () => {
+    const REF = { type: 'STUDY', id: 'study-1' };
+    const renamed = {
+        ...course,
+        revision: 'r2',
+        chapters: [
+            { name: 'Keres - Smyslov, 1939', modules: [pgnModule('m1', PGN_A)] },
+            { name: 'Tal - Botvinnik, 1960', modules: [pgnModule('m2', PGN_B)] },
+        ],
+    } as unknown as Course;
+
+    it('rebuilds the book and keeps the open item, the marks and the copies', async () => {
+        const mark = {
+            requirementId: 'task-1',
+            studyInfo: { itemKey: KEY_A, itemName: KEY_A },
+        } as TimelineEntry;
+        mocks.api.listUserTimeline.mockResolvedValue({ entries: [mark], lastEvaluatedKey: '' });
+        mocks.api.listGamesByOwner.mockResolvedValue({
+            data: { games: [copyOf('copy-a', KEY_A, PGN_A)] },
+        });
+        const { study } = await ready(KEY_B);
+        await waitFor(() => expect(study().board).toBeDefined());
+        expect(study().current.name).toBe('Tal vs Botvinnik');
+
+        mocks.api.getCourse.mockResolvedValue({ data: { course: renamed, isBlocked: false } });
+        await act(() => courseStore.refresh(mocks.api, REF));
+
+        await waitFor(() =>
+            expect(study().book.chapters.map((c) => c.name)).toEqual([
+                'Keres - Smyslov, 1939',
+                'Tal - Botvinnik, 1960',
+            ]),
+        );
+        expect(study().current).toMatchObject({ key: KEY_B, name: 'Tal - Botvinnik, 1960' });
+        expect(study().board?.key).toBe(`${KEY_B}:read`);
+        expect(study().session?.done.has(KEY_A)).toBe(true);
+        expect(study().workedOn.has(KEY_A)).toBe(true);
+        expect(mocks.api.listGamesByOwner).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the open item as it is while its edits are unsaved', async () => {
+        mocks.api.createGame.mockRejectedValue(new Error('offline'));
+        const { study } = await ready(KEY_A);
+        await waitFor(() => expect(study().board).toBeDefined());
+        const chess = attachBoard(study(), PGN_A);
+        act(() => {
+            chess.move('e4');
+        });
+        await waitFor(() => expect(study().pendingEdits).toBe(true));
+
+        mocks.api.getCourse.mockResolvedValue({ data: { course: renamed, isBlocked: false } });
+        await act(() => courseStore.refresh(mocks.api, REF));
+
+        await waitFor(() => expect(study().book.chapters[0].name).toBe('Keres - Smyslov, 1939'));
+        expect(study().current).toMatchObject({ key: KEY_A, name: 'Keres vs Smyslov' });
+        expect(study().pendingEdits).toBe(true);
     });
 });
 

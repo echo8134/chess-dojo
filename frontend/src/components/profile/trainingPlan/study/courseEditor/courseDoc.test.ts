@@ -1,7 +1,6 @@
 import { Chapter, Course, CourseModule, CourseModuleType, CourseType } from '@/database/course';
 import { Chess } from '@jackstenglein/chess';
 import { describe, expect, it } from 'vitest';
-import { courseBook, itemsOf } from '../book';
 import { cohortCourse, polgarPart1 } from '../overviewFixtures';
 import {
     adopt,
@@ -17,7 +16,7 @@ import {
     storedBytes,
 } from './courseDoc';
 import { readPgnImport } from './itemPgn';
-import { CourseOutline, EditOp, ItemId, ItemView, NewGame, SectionId } from './model';
+import { CourseOutline, EditOp, ItemId, ItemView, NewGame, SectionId, Side } from './model';
 import SIZE_FIXTURES from './testdata/course_size_fixtures.json';
 import GOLDEN_SIZES from './testdata/course_sizes.golden.json';
 
@@ -128,8 +127,27 @@ function keys(course: Course): string[] {
     return items(readCourse(course)).map((item) => item.key);
 }
 
+/**
+ * The reader's book items as `courseBook` built them before it read the outline, frozen here
+ * as the oracle for courses the editor never touched.
+ */
+function legacyBook(course: Course): { key: string; name: string; orientation: Side }[] {
+    return (course.chapters ?? []).flatMap((chapter, chapterIndex) =>
+        chapter.modules.flatMap((module, moduleIndex) => {
+            const pgns = module.pgns?.filter((pgn) => pgn.trim() !== '') ?? [];
+            const base = module.name || chapter.name;
+            const moduleKey = module.id || `c${chapterIndex}-m${moduleIndex}`;
+            return pgns.map((_, pgnIndex) => ({
+                key: `course:${course.type}/${course.id}/${moduleKey}/${pgnIndex}`,
+                name: pgns.length > 1 ? `${base} ${pgnIndex + 1}` : base,
+                orientation: module.boardOrientation || 'white',
+            }));
+        }),
+    );
+}
+
 function bookKeys(course: Course): string[] {
-    return itemsOf(courseBook(course)).map((item) => item.key);
+    return legacyBook(course).map((item) => item.key);
 }
 
 /** The PGN after its header, so a tag change does not count as a change of the item's content. */
@@ -223,9 +241,9 @@ function randomCourse(rng: () => number, n: number, pool: readonly string[]): Co
     });
 }
 
-/** Differences between the outline and today's `courseBook` on a course never adopted. */
+/** Differences between the outline and the legacy book on a course never adopted. */
 function differencesFromBook(course: Course): string[] {
-    const book = itemsOf(courseBook(course));
+    const book = legacyBook(course);
     const outline = items(readCourse(course));
     const found: string[] = [];
     if (JSON.stringify(book.map((i) => i.key)) !== JSON.stringify(outline.map((i) => i.key))) {
@@ -235,7 +253,7 @@ function differencesFromBook(course: Course): string[] {
     }
     book.forEach((today, index) => {
         const mine = outline[index];
-        if (!mine || today.kind !== 'canonical') return;
+        if (!mine) return;
         if (today.name !== mine.title) found.push(`title ${today.name} vs ${mine.title}`);
         if (mine.plan.mode === 'read' && today.orientation !== mine.plan.side) {
             found.push(`side of ${today.key}: ${today.orientation} vs ${mine.plan.side}`);

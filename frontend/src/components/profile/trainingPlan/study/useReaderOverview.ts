@@ -9,7 +9,7 @@ import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, User } from '@/database/user';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { concatBooks, courseBook, itemsOf, StudyBook } from './book';
-import { loadCourse } from './courseCache';
+import { courseStore } from './courseEditor';
 import { buildOverview, OverviewModel } from './overview';
 import { isWorkbook, taskCohort } from './selectors';
 
@@ -139,11 +139,10 @@ export function useReaderOverview(): ReaderOverviewState {
                 const parts: StudyBook[] = [];
                 for (const material of study.material) {
                     if (material.kind !== 'COURSE') continue;
-                    const data = await loadCourse(
-                        apiRef.current,
-                        material.courseType,
-                        material.courseId,
-                    );
+                    const data = await courseStore.load(apiRef.current, {
+                        type: material.courseType,
+                        id: material.courseId,
+                    });
                     if (cancelled) return;
                     if (data.isBlocked || !data.course) break;
                     parts.push(courseBook(data.course));

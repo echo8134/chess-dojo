@@ -2,7 +2,6 @@ import { User } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCourseCache } from './courseCache';
 import {
     cohortCourse,
     courses,
@@ -16,6 +15,7 @@ import {
     user,
 } from './overviewFixtures';
 import { ReaderPage } from './ReaderPage';
+import { resetCourseStore } from './testCourseStore';
 
 const mocks = vi.hoisted(() => ({
     api: { listAllCourses: vi.fn(), listUserTimeline: vi.fn(), getCourse: vi.fn() },
@@ -24,6 +24,10 @@ const mocks = vi.hoisted(() => ({
     editor: vi.fn(),
 }));
 
+vi.mock('./courseEditor', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    courseStore: (await import('./testCourseStore')).testCourseStore,
+}));
 vi.mock('@/api/Api', () => ({ useApi: () => mocks.api }));
 vi.mock('@/auth/Auth', () => ({
     AuthStatus: { Loading: 'Loading', Authenticated: 'Authenticated' },
@@ -55,7 +59,7 @@ vi.mock('@/components/profile/trainingPlan/CustomTaskEditor', () => ({
 
 describe('ReaderPage', () => {
     beforeEach(() => {
-        clearCourseCache();
+        resetCourseStore();
         mocks.auth.user = member;
         mocks.requirements = requirements;
         mocks.api.listAllCourses.mockReset().mockResolvedValue(courses);

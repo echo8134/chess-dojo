@@ -6,6 +6,7 @@ import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { CoursePage } from './[chapter]/[module]/CoursePage';
 import { courseLandingMetadata, getPublicCourse, publicCourseView } from './courseLanding';
+import { redirectMemberCourse } from './memberCourse';
 import { PublicCourseLanding } from './PublicCourseLanding';
 
 // Auth cookies choose the member viewer vs the public landing, so this cannot
@@ -25,8 +26,11 @@ export async function generateMetadata({
     return courseLandingMetadata(response.course);
 }
 
-export default async function Page(props: { params: Promise<{ type: string; id: string }> }) {
+export default async function Page(props: {
+    params: Promise<{ locale: string; type: string; id: string }>;
+}) {
     const params = await props.params;
+    redirectMemberCourse(params);
 
     if (await hasAuthSession()) {
         return (

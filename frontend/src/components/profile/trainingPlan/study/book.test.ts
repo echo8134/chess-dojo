@@ -12,7 +12,9 @@ import {
     itemsOf,
     neighbours,
     sliceBook,
+    StudyItem,
 } from './book';
+import { ItemId } from './courseEditor';
 
 function module(overrides: Partial<CourseModule>): CourseModule {
     return {
@@ -119,18 +121,160 @@ describe('courseBook', () => {
         ]);
     });
 
-    it('carries the PGN, orientation and export flag', () => {
+    it('carries the PGN, the read side of its module and the export flag', () => {
         const items = itemsOf(book);
         expect(items[0]).toMatchObject({
             kind: 'canonical',
             pgn: '[Event "A"]\n\n1. e4 *',
-            orientation: 'white',
+            plan: { mode: 'read', side: 'white' },
             allowExport: false,
         });
-        expect(items[3]).toMatchObject({ orientation: 'black' });
+        expect(items[3]).toMatchObject({ plan: { mode: 'read', side: 'black' } });
         expect(itemsOf(courseBook({ ...course, allowExport: true }))[0]).toMatchObject({
             allowExport: true,
         });
+    });
+});
+
+const GAME_1 = '[Event "Ruy Lopez"]\n[White "Keres"]\n[Black "Smyslov"]\n\n1. e4 e5 2. Nf3 *';
+const GAME_2 = '[Event "Sicilian"]\n[White "Tal"]\n[Black "Botvinnik"]\n\n1. e4 c5 *';
+const GAME_3 = '[Event "Queen\'s Gambit"]\n\n1. d4 d5 2. c4 *';
+const WHITE_PUZZLE =
+    '[Event "Mate in one"]\n[FEN "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"]\n[SetUp "1"]\n\n1. Ra8# *';
+const BLACK_PUZZLE =
+    '[Event "Mate in one, black"]\n[FEN "r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1"]\n[SetUp "1"]\n\n1... Ra1# *';
+const MEMORIZE = '[Event "Line"]\n[StudyMode "memorize"]\n\n1. e4 e5 2. Nf3 Nc6 *';
+const READ_POSITION =
+    '[Event "Endgame"]\n[StudyMode "read"]\n[FEN "8/8/8/4k3/8/8/4P3/4K3 b - - 0 1"]\n[SetUp "1"]\n\n1... Kd5 *';
+const SOLVE_GAME = '[Event "Find the plan"]\n[StudyMode "SOLVE"]\n\n1. e4 *';
+
+/**
+ * A course as stored before the course editor existed: module ids present and missing, blank
+ * PGN entries, modules of several items, both board orientations, a chapter with no game, and
+ * every mode the reader presets.
+ */
+const legacyCourse = {
+    type: CourseType.Study,
+    id: 'legacy-1',
+    name: 'Legacy Course',
+    allowExport: true,
+    chapters: [
+        {
+            name: 'Openings',
+            modules: [
+                module({ id: 'open-a', name: 'Open games', pgns: [GAME_1, '', GAME_2] }),
+                module({ id: '', pgns: ['  ', GAME_3], boardOrientation: 'black' }),
+            ],
+        },
+        {
+            name: 'Puzzles',
+            modules: [
+                module({
+                    id: 'tac',
+                    name: 'Tactics',
+                    pgns: [WHITE_PUZZLE, BLACK_PUZZLE],
+                    boardOrientation: 'black',
+                }),
+                module({ id: 'mem', pgns: [MEMORIZE] }),
+            ],
+        },
+        {
+            name: 'Videos only',
+            modules: [module({ id: 'vid', type: CourseModuleType.Video, videoUrls: ['x'] })],
+        },
+        {
+            name: 'Endgames',
+            modules: [
+                module({ id: 'end', pgns: [READ_POSITION, SOLVE_GAME], boardOrientation: 'black' }),
+            ],
+        },
+    ],
+} as unknown as Course;
+
+describe('courseBook of a course the editor never touched', () => {
+    const book = courseBook(legacyCourse);
+
+    // Keys, names and chapters were captured from the reader before it read courses through
+    // the outline. Done marks and working copies are stored under these keys.
+    it('keeps every chapter, key and name the reader showed before', () => {
+        expect(book.title).toBe('Legacy Course');
+        expect(book.chapters.map((c) => c.name)).toEqual(['Openings', 'Puzzles', 'Endgames']);
+        expect(itemsOf(book).map((i) => [i.key, i.name])).toEqual([
+            ['course:STUDY/legacy-1/open-a/0', 'Open games 1'],
+            ['course:STUDY/legacy-1/open-a/1', 'Open games 2'],
+            ['course:STUDY/legacy-1/c0-m1/0', 'Openings'],
+            ['course:STUDY/legacy-1/tac/0', 'Tactics 1'],
+            ['course:STUDY/legacy-1/tac/1', 'Tactics 2'],
+            ['course:STUDY/legacy-1/mem/0', 'Puzzles'],
+            ['course:STUDY/legacy-1/end/0', 'Endgames 1'],
+            ['course:STUDY/legacy-1/end/1', 'Endgames 2'],
+        ]);
+    });
+
+    // Before: a read item showed its module's orientation, a solve item the side to move, and
+    // a memorize item white.
+    it('plans each item with the mode and board side the reader gave it before', () => {
+        expect(
+            itemsOf(book).map((i) =>
+                i.kind === 'canonical' ? [i.id, i.plan.mode, i.plan.side] : [],
+            ),
+        ).toEqual([
+            ['open-a/0', 'read', 'white'],
+            ['open-a/1', 'read', 'white'],
+            ['c0-m1/0', 'read', 'black'],
+            ['tac/0', 'solve', 'white'],
+            ['tac/1', 'solve', 'black'],
+            ['mem/0', 'memorize', 'white'],
+            ['end/0', 'read', 'black'],
+            ['end/1', 'solve', 'white'],
+        ]);
+    });
+
+    it('carries each PGN and the export flag unchanged', () => {
+        expect(itemsOf(book).map((i) => (i.kind === 'canonical' ? i.pgn : ''))).toEqual([
+            GAME_1,
+            GAME_2,
+            GAME_3,
+            WHITE_PUZZLE,
+            BLACK_PUZZLE,
+            MEMORIZE,
+            READ_POSITION,
+            SOLVE_GAME,
+        ]);
+        expect(itemsOf(book).every((i) => i.kind === 'canonical' && i.allowExport)).toBe(true);
+    });
+});
+
+describe('courseBook of a course whose items carry their own ids', () => {
+    const tagged = (key: string, title: string, moves: string) =>
+        `[Event "?"]\n[StudyKey "${key}"]\n[StudyTitle "${title}"]\n\n${moves} *`;
+    const course = {
+        type: CourseType.Member,
+        id: 'mine-1',
+        name: 'My openings',
+        itemsKeyed: true,
+        chapters: [
+            {
+                name: 'Moved around',
+                modules: [
+                    module({
+                        id: 'c0-x',
+                        pgns: [
+                            tagged('k7Hq2ZpA1b', 'Italian', '1. e4'),
+                            tagged('Q9wErTy0uI', 'London', '1. d4'),
+                        ],
+                    }),
+                ],
+            },
+        ],
+    } as unknown as Course;
+
+    it('keys and names each item by its own tags, wherever it sits', () => {
+        const items = itemsOf(courseBook(course));
+        expect(items.map((i) => (i.kind === 'canonical' ? [i.id, i.key, i.name] : []))).toEqual([
+            ['k7Hq2ZpA1b', 'course:MEMBER/mine-1/k7Hq2ZpA1b', 'Italian'],
+            ['Q9wErTy0uI', 'course:MEMBER/mine-1/Q9wErTy0uI', 'London'],
+        ]);
     });
 });
 
@@ -202,13 +346,14 @@ describe('concatBooks', () => {
     });
 });
 
-function item(key: string) {
+function item(key: string): StudyItem {
     return {
-        kind: 'canonical' as const,
+        kind: 'canonical',
         key,
+        id: key as ItemId,
         name: key,
         pgn: '',
-        orientation: 'white' as const,
+        plan: { mode: 'read', side: 'white' },
         allowExport: false,
     };
 }

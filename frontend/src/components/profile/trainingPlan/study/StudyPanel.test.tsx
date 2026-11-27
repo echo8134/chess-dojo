@@ -4,6 +4,7 @@ import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudyBook, StudyItem } from './book';
+import { ItemId } from './courseEditor';
 import { StudyPanel, StudyPanelProps } from './StudyPanel';
 import { StudySessionState } from './useStudy';
 
@@ -14,9 +15,10 @@ vi.mock('@/board/pgn/pgnText/PgnText', () => ({
 const item = (key: string, name: string): StudyItem => ({
     kind: 'canonical',
     key,
+    id: key as ItemId,
     name,
     pgn: '',
-    orientation: 'white',
+    plan: { mode: 'read', side: 'white' },
     allowExport: false,
 });
 const first = item('k1', 'Problem 7');

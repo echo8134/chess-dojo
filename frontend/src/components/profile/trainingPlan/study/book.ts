@@ -5,14 +5,17 @@ import {
     DirectoryItemTypes,
 } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { shortHash } from './copies';
+import { ItemId, ItemPlan, readCourse } from './courseEditor';
 
 /** A game from a course, shown from the course's PGN until the student has a copy. */
 export interface CanonicalItem {
     kind: 'canonical';
     key: string;
+    id: ItemId;
     name: string;
     pgn: string;
-    orientation: 'white' | 'black';
+    /** The course item's plan. A working copy never changes it. */
+    plan: ItemPlan;
     allowExport: boolean;
 }
 
@@ -39,21 +42,6 @@ export interface StudyBook {
 }
 
 /**
- * Identify a course game by module ID and PGN index. Without a module ID, use the
- * chapter and module positions, which change when the course is reordered.
- */
-function courseItemKey(
-    course: Pick<Course, 'type' | 'id'>,
-    moduleId: string | undefined,
-    chapterIndex: number,
-    moduleIndex: number,
-    pgnIndex: number,
-): string {
-    const moduleKey = moduleId || `c${chapterIndex}-m${moduleIndex}`;
-    return `course:${course.type}/${course.id}/${moduleKey}/${pgnIndex}`;
-}
-
-/**
  * The key is a hash of the cohort and id, so a done mark on the public timeline never names
  * the game.
  */
@@ -62,28 +50,26 @@ async function gameItemKey(game: GameKey): Promise<string> {
 }
 
 export function courseBook(course: Course): StudyBook {
-    const chapters: StudyChapter[] = [];
-    course.chapters?.forEach((chapter, chapterIndex) => {
-        const items: StudyItem[] = [];
-        chapter.modules.forEach((module, moduleIndex) => {
-            const pgns = module.pgns?.filter((pgn) => pgn.trim() !== '') ?? [];
-            pgns.forEach((pgn, pgnIndex) => {
-                const base = module.name || chapter.name;
-                items.push({
-                    kind: 'canonical',
-                    key: courseItemKey(course, module.id, chapterIndex, moduleIndex, pgnIndex),
-                    name: pgns.length > 1 ? `${base} ${pgnIndex + 1}` : base,
-                    pgn,
-                    orientation: module.boardOrientation || 'white',
-                    allowExport: course.allowExport ?? false,
-                });
-            });
-        });
-        if (items.length > 0) {
-            chapters.push({ name: chapter.name, items });
-        }
-    });
-    return { title: course.name, chapters, skipped: 0 };
+    const outline = readCourse(course);
+    const chapters = outline.sections.flatMap((section): StudyChapter[] =>
+        section.items.length > 0
+            ? [
+                  {
+                      name: section.name,
+                      items: section.items.map((item) => ({
+                          kind: 'canonical',
+                          key: item.key,
+                          id: item.id,
+                          name: item.title,
+                          pgn: item.pgn,
+                          plan: item.plan,
+                          allowExport: outline.settings.allowExport,
+                      })),
+                  },
+              ]
+            : [],
+    );
+    return { title: outline.settings.name, chapters, skipped: 0 };
 }
 
 export async function directoryBook(directory: Directory, username: string): Promise<StudyBook> {

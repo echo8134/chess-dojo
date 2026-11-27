@@ -11,7 +11,7 @@ export interface SolveCardProps {
 export function SolveCard({ status, onShowSolution }: SolveCardProps) {
     const t = useTranslations('study.solve');
 
-    const sideToMove = (toMove: 'white' | 'black') => (
+    const toMoveLabel = (toMove: 'white' | 'black') => (
         <Typography variant='subtitle2'>
             {toMove === 'white' ? t('whiteToMove') : t('blackToMove')}
         </Typography>
@@ -35,7 +35,7 @@ export function SolveCard({ status, onShowSolution }: SolveCardProps) {
         >
             {status.kind === 'prompt' && (
                 <>
-                    {sideToMove(status.toMove)}
+                    {toMoveLabel(status.toMove)}
                     <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                         {t('prompt')}
                     </Typography>
@@ -44,7 +44,7 @@ export function SolveCard({ status, onShowSolution }: SolveCardProps) {
             )}
             {status.kind === 'wrong' && (
                 <>
-                    {sideToMove(status.toMove)}
+                    {toMoveLabel(status.toMove)}
                     <Typography variant='body2'>{status.feedback ?? t('wrong')}</Typography>
                     {showSolution}
                 </>

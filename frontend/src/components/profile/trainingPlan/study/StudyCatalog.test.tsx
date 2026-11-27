@@ -2,14 +2,16 @@ import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudyBook, StudyItem } from './book';
+import { ItemId } from './courseEditor';
 import { StudyCatalog } from './StudyCatalog';
 
 const item = (key: string, name: string): StudyItem => ({
     kind: 'canonical',
     key,
+    id: key as ItemId,
     name,
     pgn: '',
-    orientation: 'white',
+    plan: { mode: 'read', side: 'white' },
     allowExport: false,
 });
 const a1 = item('a1', 'Problem 1');

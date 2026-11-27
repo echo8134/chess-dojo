@@ -3,6 +3,7 @@
 import { RequestSnackbar, useRequest } from '@/api/Request';
 import PurchaseCoursePage from '@/app/[locale]/(scoreboard)/courses/[type]/[id]/[chapter]/[module]/PurchaseCoursePage';
 import { useAuth, useFreeTier } from '@/auth/Auth';
+import { toColor } from '@/board/Board';
 import PgnBoard, { PgnBoardSlots } from '@/board/pgn/PgnBoard';
 import { CustomUnderboardTab } from '@/board/pgn/boardTools/underboard/underboardTabs';
 import { EngineControlContext } from '@/board/pgn/pgnText/engine/EngineControl';
@@ -14,7 +15,7 @@ import { StudyCatalog } from '@/components/profile/trainingPlan/study/StudyCatal
 import { StudyLayout } from '@/components/profile/trainingPlan/study/StudyLayout';
 import { StudyPanel } from '@/components/profile/trainingPlan/study/StudyPanel';
 import { StudyItem } from '@/components/profile/trainingPlan/study/book';
-import { sideToMove, taskTitle } from '@/components/profile/trainingPlan/study/selectors';
+import { taskTitle } from '@/components/profile/trainingPlan/study/selectors';
 import {
     StudyBoard,
     StudyMode,
@@ -28,6 +29,7 @@ import { useNextSearchParams } from '@/hooks/useNextSearchParams';
 import LoadingPage from '@/loading/LoadingPage';
 import { useLightMode } from '@/style/useLightMode';
 import { useWindowSizeEffect } from '@/style/useWindowSizeEffect';
+import { Chess } from '@jackstenglein/chess';
 import { MenuBook } from '@mui/icons-material';
 import {
     Box,
@@ -333,11 +335,12 @@ function SolvePane({
     const paneRef = useRef<HTMLDivElement>(null);
     const [sizes, setSizes] = useState<AreaSizes>();
     const [pgn] = useState(board.latestPgn);
-    // The board reports the side to move once it mounts. Until then the PGN header names it.
-    const [status, setStatus] = useState<SolveStatus>(() => ({
-        kind: 'prompt',
-        toMove: sideToMove(pgn),
-    }));
+    // The board reports the side to move once it mounts. Until then the PGN's start names it.
+    const [status, setStatus] = useState<SolveStatus>(() => {
+        const start = new Chess({ pgn });
+        start.seek(null);
+        return { kind: 'prompt', toMove: toColor(start) };
+    });
     const completed = useRef(false);
     const onSolved = () => {
         if (completed.current) return;

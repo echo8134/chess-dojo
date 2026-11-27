@@ -1,5 +1,6 @@
 import { Request, RequestStatus } from '@/api/Request';
 import { CanonicalItem, StudyItem } from '@/components/profile/trainingPlan/study/book';
+import { ItemId } from '@/components/profile/trainingPlan/study/courseEditor';
 import { BookMapping } from '@/components/profile/trainingPlan/study/selectors';
 import { StudyMode, StudySessionState } from '@/components/profile/trainingPlan/study/useStudy';
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
@@ -108,9 +109,10 @@ describe('StudyPage: the cohort param', () => {
 const item = (key: string, name: string): CanonicalItem => ({
     kind: 'canonical',
     key,
+    id: key as ItemId,
     name,
     pgn: '',
-    orientation: 'white',
+    plan: { mode: 'read', side: 'white' },
     allowExport: false,
 });
 const first = item('k1', 'Problem 307');
@@ -404,5 +406,53 @@ describe('StudyPage: the PGN a board loads', () => {
         await waitFor(() =>
             expect(mocks.boardPgn).toHaveBeenLastCalledWith('[Event "A"]\n\n1. e4 e5 2. Nf3 *'),
         );
+    });
+
+    it('names the side to move at the start of a puzzle before the board reports it', async () => {
+        const puzzle =
+            '[Event "Mate in one"]\n[FEN "r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1"]\n[SetUp "1"]\n\n1... Ra1# *';
+        const session = {
+            task: { id: 'task-1', name: 'Puzzles', counts: { '1500-1600': 10 }, startCount: 0 },
+            cohort: '1500-1600',
+            currentCount: 0,
+            totalCount: 10,
+            mapping: { mapped: false, startCount: 0, unit: '' },
+            done: new Set<string>(),
+            historyComplete: true,
+            markItemDone: vi.fn().mockResolvedValue(undefined),
+            undoMark: vi.fn().mockResolvedValue(undefined),
+            canUndo: false,
+        } as unknown as StudySessionState;
+        mocks.useStudy.mockReturnValue({
+            status: 'ready',
+            session,
+            book: { title: 'Puzzles', chapters: [{ name: 'Puzzles', items: [first] }] },
+            current: first,
+            select: () => true,
+            setMode: () => true,
+            workedOn: new Set(),
+            pendingEdits: false,
+            onBoardUnsaved: vi.fn(),
+            copyRequest: idle,
+            board: {
+                key: 'k1:solve',
+                pgn: puzzle,
+                latestPgn: () => puzzle,
+                mode: { kind: 'solve', playBothSides: true },
+                orientation: 'white',
+                context: {},
+                disableExport: true,
+            },
+            onBoardInitialize: vi.fn(),
+        });
+        renderWithIntl(
+            <ThemeProvider theme={theme}>
+                <TimerContext.Provider value={timer}>
+                    <StudyPage source={TASK} />
+                </TimerContext.Provider>
+            </ThemeProvider>,
+        );
+        expect(await screen.findByText('Black to move')).toBeTruthy();
+        expect(mocks.solvePgn).toHaveBeenLastCalledWith(puzzle);
     });
 });
