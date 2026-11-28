@@ -289,7 +289,7 @@ function TimerBanner({ session }: { session: StudySessionState }) {
                         disabled={request.isLoading()}
                         data-testid='study-timer-switch'
                     >
-                        {minutes > 0 ? t('timerSwitchLog', { time }) : t('timerSwitch')}
+                        {minutes > 0 ? t('timerSwitchLog') : t('timerSwitch')}
                     </Button>
                     <Button
                         size='small'

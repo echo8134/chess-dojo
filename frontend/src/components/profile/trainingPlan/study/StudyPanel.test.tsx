@@ -2,7 +2,7 @@ import { Clock } from '@/components/timer/clock';
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
 import { Requirement } from '@/database/requirement';
 import { renderWithIntl } from '@/i18n/intl.test';
-import { act, cleanup, fireEvent, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudyBook, StudyItem } from './book';
 import { ItemId } from './courseEditor';
@@ -280,25 +280,20 @@ describe('StudyPanel timer', () => {
         expect(screen.queryByTestId('study-start-timer')).toBeNull();
     };
 
-    it('asks whether to log the other task and time this one, naming the task as the navbar does', () => {
+    it('offers to save the displayed time to the named task and start the timer here', () => {
         const s = elsewhere(foreign);
         renderPanel(
             { session: s },
             { ...timer, isRunning: true, clock: onPolgarM3, task: polgarM3, timerSeconds: 1_395 },
         );
-        expect(screen.getByTestId('study-timer-other')).toHaveTextContent(
-            'Timer on another taskYour timer is on Polgar M3s with 23m. This task is not being timed.',
-        );
-        expect(screen.getByTestId('study-timer-switch')).toHaveTextContent(
-            /^Log 23m and time this task$/,
-        );
-        expect(screen.getByTestId('study-timer-keep')).toHaveTextContent(
-            /^Keep timing Polgar M3s$/,
+        const notice = screen.getByRole('alert');
+        expect(notice).toHaveTextContent(
+            'Switching saves 23m to Polgar M3s and starts timing this task.',
         );
         noFooterClock();
-        fireEvent.click(screen.getByTestId('study-timer-keep'));
+        fireEvent.click(within(notice).getByRole('button', { name: 'Keep timing Polgar M3s' }));
         expect(s.keepTimer).toHaveBeenCalledTimes(1);
-        fireEvent.click(screen.getByTestId('study-timer-switch'));
+        fireEvent.click(within(notice).getByRole('button', { name: 'Save and start timer' }));
         expect(s.switchTimer).toHaveBeenCalledTimes(1);
     });
 
@@ -308,7 +303,7 @@ describe('StudyPanel timer', () => {
             { ...timer, isRunning: true, clock: onPolgarM3, task: polgarM3, timerSeconds: 3_900 },
         );
         expect(screen.getByTestId('study-timer-other')).toHaveTextContent(
-            'Your timer is on Polgar M3s with 1h 5m.',
+            'Switching saves 1h 5m to Polgar M3s',
         );
     });
 
@@ -318,7 +313,7 @@ describe('StudyPanel timer', () => {
             { ...timer, isRunning: true, clock: onPolgarM3, timerSeconds: 120 },
         );
         expect(screen.getByTestId('study-timer-other')).toHaveTextContent(
-            'Your timer is on another task with 2m.',
+            'Switching saves 2m to another task',
         );
         expect(screen.getByTestId('study-timer-keep')).toHaveTextContent(
             /^Keep timing another task$/,
@@ -331,13 +326,11 @@ describe('StudyPanel timer', () => {
             { session: s },
             { ...timer, isRunning: true, clock: onPolgarM3, task: polgarM3, timerSeconds: 40 },
         );
-        expect(screen.getByTestId('study-timer-other')).toHaveTextContent(
-            'Your timer is on Polgar M3s. This task is not being timed.',
+        const notice = screen.getByRole('alert');
+        expect(notice).toHaveTextContent(
+            'Polgar M3s has less than a minute, so switching will save no time to it.',
         );
-        expect(screen.getByTestId('study-timer-switch')).toHaveTextContent(
-            /^Time this task instead$/,
-        );
-        fireEvent.click(screen.getByTestId('study-timer-switch'));
+        fireEvent.click(within(notice).getByRole('button', { name: 'Start timer here' }));
         expect(s.switchTimer).toHaveBeenCalledTimes(1);
     });
 
