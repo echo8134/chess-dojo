@@ -7,7 +7,7 @@ import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import StartButtons from './StartButtons';
 
-function renderMenu(disableExport: boolean, headers?: Record<string, string>) {
+function renderMenu(disableExport: boolean | undefined, headers?: Record<string, string>) {
     const value = { chess: new Chess(), config: { disableExport } };
     const game = headers ? ({ headers } as unknown as Game) : undefined;
     renderWithIntl(
@@ -36,9 +36,14 @@ describe('StartButtons', () => {
         expect(screen.getByRole('menuitem', { name: 'Copy FEN' })).toBeTruthy();
     });
 
-    it('hides Copy PGN on a working copy of a course that disables export', () => {
-        renderMenu(false, { StudyItem: 'course:STUDY/s/m/0', StudyExport: 'false' });
+    it('hides Copy PGN on a working copy opened outside its restricted course', () => {
+        renderMenu(undefined, { StudyItem: 'course:STUDY/s/m/0', StudyExport: 'false' });
         expect(screen.queryByRole('menuitem', { name: 'Copy PGN' })).toBeNull();
+    });
+
+    it('uses the current course permission when an older copy has a restricted stamp', () => {
+        renderMenu(false, { StudyItem: 'course:STUDY/s/m/0', StudyExport: 'false' });
+        expect(screen.getByRole('menuitem', { name: 'Copy PGN' })).toBeTruthy();
     });
 
     it('offers Copy PGN with no game context, as on the analysis board', () => {

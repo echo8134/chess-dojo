@@ -15,12 +15,14 @@ export type SolveStatus =
     | { kind: 'prompt'; toMove: 'white' | 'black' }
     | { kind: 'wrong'; toMove: 'white' | 'black'; feedback?: string }
     | { kind: 'correct' }
-    | { kind: 'complete' };
+    | { kind: 'complete' }
+    | { kind: 'givenUp' };
 
 export interface SolveBoardProps {
     pgn: string;
     /** The member plays every move of the line instead of only one side's. */
     playBothSides: boolean;
+    givenUp?: boolean;
     onStatus: (status: SolveStatus) => void;
     onComplete: () => void;
 }
@@ -33,7 +35,7 @@ const OPTIONAL_NAG_MAX = 140;
 
 /** The board accepts the member's moves while solving and ignores them during replies and takebacks. */
 interface Run {
-    phase: 'solving' | 'waiting' | 'complete';
+    phase: 'solving' | 'waiting' | 'complete' | 'givenUp';
     timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -69,7 +71,7 @@ function lineEnds(chess: Chess): boolean {
  * moment. It loads the PGN on mount only, so a new PGN needs a new mount, which the page
  * guarantees through the board key.
  */
-export function SolveBoard({ pgn, playBothSides, onStatus, onComplete }: SolveBoardProps) {
+export function SolveBoard({ pgn, playBothSides, givenUp, onStatus, onComplete }: SolveBoardProps) {
     const [chess] = useState(() => new Chess());
     const [board, setBoard] = useState<BoardApi>();
     const run = useRef<Run>({ phase: 'solving' });
@@ -85,6 +87,13 @@ export function SolveBoard({ pgn, playBothSides, onStatus, onComplete }: SolveBo
         const current = run.current;
         return () => clearTimeout(current.timer);
     }, []);
+
+    useEffect(() => {
+        if (!givenUp || !board) return;
+        clearTimeout(run.current.timer);
+        run.current.phase = 'givenUp';
+        showPosition(board, chess, false);
+    }, [givenUp, board, chess]);
 
     const onInitialize = useCallback(
         (board: BoardApi, chess: Chess) => {
@@ -122,7 +131,7 @@ export function SolveBoard({ pgn, playBothSides, onStatus, onComplete }: SolveBo
                 reconcile(chess, board);
                 return;
             }
-            if (r.phase === 'waiting') {
+            if (r.phase === 'waiting' || r.phase === 'givenUp') {
                 return;
             }
             if (!chess.isMainline(candidate)) {

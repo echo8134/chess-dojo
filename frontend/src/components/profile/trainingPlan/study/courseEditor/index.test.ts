@@ -15,6 +15,7 @@ describe('the public surface', () => {
             'COURSE_KINDS',
             'ITEM_MODES',
             'MILESTONE_TEXT_LIMIT',
+            'OFFERED_MODES',
             'blankGame',
             'canCreateCourse',
             'canEditCourse',

@@ -1,9 +1,12 @@
+import { useAuth } from '@/auth/Auth';
 import { DefaultUnderboardTab } from '@/board/pgn/boardTools/underboard/underboardTabs';
 import PgnBoard from '@/board/pgn/PgnBoard';
 import { Box } from '@mui/material';
+import { getModuleExportControls } from './courseUtils';
 import { ModuleProps } from './Module';
 
 const PgnViewerModule: React.FC<ModuleProps> = ({ module, course }) => {
+    const { user } = useAuth();
     if (!module.pgns || module.pgns.length < 1) {
         return null;
     }
@@ -21,7 +24,7 @@ const PgnViewerModule: React.FC<ModuleProps> = ({ module, course }) => {
                     DefaultUnderboardTab.Settings,
                 ]}
                 disableNullMoves={false}
-                disableExport={!course.allowExport}
+                {...getModuleExportControls(user, course)}
                 initialUnderboardTab={DefaultUnderboardTab.Explorer}
             />
         </Box>

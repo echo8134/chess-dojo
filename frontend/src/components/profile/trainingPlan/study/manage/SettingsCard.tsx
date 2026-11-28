@@ -1,4 +1,15 @@
-import { Divider, Stack, Typography } from '@mui/material';
+import {
+    Checkbox,
+    Divider,
+    FormControl,
+    FormControlLabel,
+    FormGroup,
+    FormHelperText,
+    FormLabel,
+    Stack,
+    Switch,
+    Typography,
+} from '@mui/material';
 import { useTranslations } from 'next-intl';
 import {
     Audience,
@@ -8,6 +19,8 @@ import {
     CourseOutline,
     ITEM_MODES,
     ItemMode,
+    OFFERED_MODES,
+    OfferedMode,
 } from '../courseEditor';
 import { DeleteCourseButton, DeleteResult } from './DeleteCourseButton';
 import { FieldSelect } from './ItemSelects';
@@ -26,7 +39,22 @@ export interface SettingsCardProps {
 export function SettingsCard({ apply, outline, onDelete, onDeleted }: SettingsCardProps) {
     const t = useTranslations('study.manage');
     const { settings, family } = outline;
+    const offeredModes = settings.offeredModes ?? OFFERED_MODES;
+    const modeChoice =
+        offeredModes.length === OFFERED_MODES.length ? 'both' : (offeredModes[0] ?? 'own');
     const items = outline.sections.reduce((n, section) => n + section.items.length, 0);
+
+    function setModeOffered(mode: OfferedMode, checked: boolean) {
+        const selected = OFFERED_MODES.filter((choice) =>
+            choice === mode ? checked : offeredModes.includes(choice),
+        );
+        apply({
+            type: 'setCourseSettings',
+            settings: {
+                offeredModes: selected.length === OFFERED_MODES.length ? undefined : selected,
+            },
+        });
+    }
 
     return (
         <ManageCard title={t('settings.title')}>
@@ -60,6 +88,26 @@ export function SettingsCard({ apply, outline, onDelete, onDeleted }: SettingsCa
                         {t('settings.defaultModeHelper')}
                     </Typography>
                 </Stack>
+                <FormControl component='fieldset' aria-describedby='offered-modes-help'>
+                    <FormLabel component='legend'>{t('settings.offeredModes')}</FormLabel>
+                    <FormGroup row>
+                        {OFFERED_MODES.map((mode) => (
+                            <FormControlLabel
+                                key={mode}
+                                label={t(`modes.${mode}`)}
+                                control={
+                                    <Checkbox
+                                        checked={offeredModes.includes(mode)}
+                                        onChange={(_, checked) => setModeOffered(mode, checked)}
+                                    />
+                                }
+                            />
+                        ))}
+                    </FormGroup>
+                    <FormHelperText id='offered-modes-help'>
+                        {t(`settings.offeredModesHelp.${modeChoice}`)}
+                    </FormHelperText>
+                </FormControl>
                 <FieldSelect<Audience>
                     label={t('settings.audience')}
                     value={settings.audience}
@@ -69,6 +117,27 @@ export function SettingsCard({ apply, outline, onDelete, onDeleted }: SettingsCa
                         apply({ type: 'setCourseSettings', settings: { audience } })
                     }
                 />
+                <FormControl>
+                    <FormControlLabel
+                        label={t('settings.allowExport')}
+                        control={
+                            <Switch
+                                checked={settings.allowExport}
+                                slotProps={{ input: { 'aria-describedby': 'allow-export-help' } }}
+                                onChange={(_, allowExport) =>
+                                    apply({ type: 'setCourseSettings', settings: { allowExport } })
+                                }
+                            />
+                        }
+                    />
+                    <FormHelperText id='allow-export-help'>
+                        {t(
+                            settings.allowExport
+                                ? 'settings.exportEnabled'
+                                : 'settings.exportDisabled',
+                        )}
+                    </FormHelperText>
+                </FormControl>
             </Stack>
 
             {onDelete && (

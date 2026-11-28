@@ -169,9 +169,9 @@ describe('the Go structs', () => {
     }
 
     function fakeTags(name: keyof typeof GO_STRUCTS): string[] {
-        const spec: Record<string, { omitempty?: true }> = GO_STRUCTS[name];
-        return Object.entries(spec).map(
-            ([field, spec]) => field + (spec.omitempty ? ',omitempty' : ''),
+        const spec: Record<string, { omit?: string }> = GO_STRUCTS[name];
+        return Object.entries(spec).map(([field, spec]) =>
+            [field, spec.omit].filter(Boolean).join(','),
         );
     }
 
@@ -280,6 +280,16 @@ describe('what the server stores (S14)', () => {
             expect(text).not.toMatch(/editorModel|sectionSettings|itemSettings/);
             expect(text).toContain('1. e4 *');
         }
+    });
+
+    it.each([
+        { modes: ['lesson'], author: admin, course: 'dojoCourse' },
+        { modes: ['read', 'read'], author: memberA, course: 'memberDraftA' },
+    ])('rejects invalid offered modes $modes for $course', ({ modes, author, course }) => {
+        const server = createFakeCourseServer();
+        const result = server.put(author, body(course, { offeredModes: modes }));
+        checkResponse(result.status, result.body, { status: 400, messageIncludes: 'offeredModes' });
+        expect(server.writes).toBe(0);
     });
 
     it('leaves out empty omitempty fields and writes the others as Go does', () => {
@@ -544,6 +554,7 @@ describe('lists', () => {
             body('memberDraftA', {
                 kind: 'opening',
                 defaultMode: 'solve',
+                offeredModes: ['solve'],
                 allowExport: true,
                 itemsKeyed: true,
                 revision: '0123456789abcdef',
@@ -558,7 +569,14 @@ describe('lists', () => {
         const row = listed.courses[0];
         expect(row).toMatchObject({ id: 'memberA.draft-0001', name: "A's draft", status: 'DRAFT' });
         expect(row.chapters).toBeNull();
-        for (const field of ['kind', 'defaultMode', 'allowExport', 'itemsKeyed', 'revision']) {
+        for (const field of [
+            'kind',
+            'defaultMode',
+            'offeredModes',
+            'allowExport',
+            'itemsKeyed',
+            'revision',
+        ]) {
             expect(row, field).not.toHaveProperty(field);
         }
     });

@@ -47,6 +47,7 @@ import {
     ItemView,
     MILESTONE_TEXT_LIMIT,
     MilestoneText,
+    OFFERED_MODES,
     Placement,
     RebaseReport,
     SectionId,
@@ -317,6 +318,7 @@ function parseMode(value: unknown): ItemMode | undefined {
  */
 export function readCourse(stored: Course): CourseOutline {
     const ref = { type: stored.type, id: stored.id };
+    const offeredModes = stored.offeredModes;
     const located = walk(stored);
     const ids = sectionIds(stored);
     const view = (item: Located): ItemView => ({
@@ -335,6 +337,9 @@ export function readCourse(stored: Course): CourseOutline {
             name: stored.name,
             kind: COURSE_KINDS.find((kind) => kind === stored.kind),
             defaultMode: parseMode(stored.defaultMode),
+            offeredModes: Array.isArray(offeredModes)
+                ? OFFERED_MODES.filter((mode) => offeredModes.includes(mode))
+                : undefined,
             milestoneMode: milestoneMode(stored),
             audience: stored.status === CourseStatus.Draft ? 'editors' : 'members',
             allowExport: stored.allowExport ?? false,
@@ -607,8 +612,8 @@ function applied(op: PendingOp, created: Created = { items: [] }): Edit {
  * index. renameItem and setItemSettings keep the index and stay allowed.
  *
  * Per op:
- * - setCourseSettings writes name, allowExport, status, defaultMode and kind. A key present
- *   with `undefined` removes defaultMode or kind.
+ * - setCourseSettings writes name, allowExport, status, defaultMode, offeredModes and kind. A key present
+ *   with `undefined` removes defaultMode, offeredModes or kind.
  * - addSection adds a chapter with one empty PGN_VIEWER module whose id is `moduleId`.
  * - deleteSection removes the chapter with its items. A locked section is an error.
  * - addItems writes StudyKey, StudyTitle and the settings into each game with `writeTags`.
@@ -685,6 +690,10 @@ function edit(draft: Course, op: LoggedOp): Edit {
             if ('defaultMode' in settings) {
                 if (settings.defaultMode) draft.defaultMode = settings.defaultMode;
                 else delete draft.defaultMode;
+            }
+            if ('offeredModes' in settings) {
+                if (settings.offeredModes) draft.offeredModes = [...settings.offeredModes];
+                else delete draft.offeredModes;
             }
             if ('kind' in settings) {
                 if (settings.kind) draft.kind = settings.kind;
@@ -1193,7 +1202,7 @@ function renameItems<T extends LoggedOp>(op: T, ids: Map<ItemId, ItemId>): T {
  * dropped by the server and cost nothing.
  */
 type Shape = 'string' | 'number' | 'bool' | { list: Shape } | { fields: Fields };
-type Fields = Record<string, { shape: Shape; omitEmpty?: true }>;
+type Fields = Record<string, { shape: Shape; omitEmpty?: true; omitNil?: true }>;
 
 const str = { shape: 'string' } as const;
 const num = { shape: 'number' } as const;
@@ -1283,6 +1292,7 @@ const COURSE_FIELDS: Fields = {
     allowExport: omit(bool),
     revision: omit(str),
     defaultMode: omit(str),
+    offeredModes: { ...strings, omitNil: true },
     kind: omit(str),
     itemsKeyed: omit(bool),
     milestoneMode: omit(str),
@@ -1333,8 +1343,8 @@ function valueBytes(value: unknown, shape: Shape): number {
 
 function fieldsBytes(value: Record<string, unknown>, fields: Fields, perField: number): number {
     let total = 0;
-    for (const [name, { shape, omitEmpty }] of Object.entries(fields)) {
-        if (omitEmpty && isEmpty(value[name])) continue;
+    for (const [name, { shape, omitEmpty, omitNil }] of Object.entries(fields)) {
+        if ((omitNil && value[name] == null) || (omitEmpty && isEmpty(value[name]))) continue;
         total += perField + utf8Bytes(name) + valueBytes(value[name], shape);
     }
     return total;

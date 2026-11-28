@@ -48,8 +48,10 @@ interface ChessConfig {
     disableTakebacks?: Color | 'both';
     disableNullMoves?: boolean;
     disableEngine?: boolean;
-    /** Hides Copy PGN, Download PGN and Clone in the Share tab. */
+    /** The current course's export decision. A standalone working copy uses its PGN stamp. */
     disableExport?: boolean;
+    /** Hides full-game PGN copy, download and clone in legacy course modules. */
+    disableGameCopy?: boolean;
     showElapsedMoveTimes?: boolean;
 }
 
@@ -140,6 +142,7 @@ const PgnBoard = forwardRef<PgnBoardApi, PgnBoardProps>(
             disableNullMoves: disableNullMovesProp,
             disableEngine,
             disableExport,
+            disableGameCopy,
             showElapsedMoveTimes,
             slots,
             slotProps,
@@ -264,6 +267,7 @@ const PgnBoard = forwardRef<PgnBoardApi, PgnBoardProps>(
                     disableTakebacks,
                     disableEngine,
                     disableExport,
+                    disableGameCopy,
                     showElapsedMoveTimes,
                 },
                 toggleOrientation,
@@ -297,6 +301,7 @@ const PgnBoard = forwardRef<PgnBoardApi, PgnBoardProps>(
                 disableTakebacks,
                 disableEngine,
                 disableExport,
+                disableGameCopy,
                 initKey,
                 showElapsedMoveTimes,
                 solitaire,

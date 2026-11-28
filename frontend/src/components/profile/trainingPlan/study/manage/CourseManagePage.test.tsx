@@ -441,6 +441,83 @@ describe('CourseManagePage', () => {
         expect(stored().settings.defaultMode).toBeUndefined();
     });
 
+    it.each([CourseType.Member, CourseType.Study])(
+        'saves and reloads the student mode choices and PGN permission for a %s course',
+        async (type) => {
+            const ref = type === CourseType.Member ? REF : { type, id: 'dojo-positions' };
+            if (type === CourseType.Study) {
+                mocks.user = admin;
+                const seeded = mocks.server.put(admin, {
+                    ...polgar(),
+                    type,
+                    id: ref.id,
+                    description: 'Mates for beginners',
+                    cohorts: ['0-300'],
+                    cohortRange: '0+',
+                    includedWithSubscription: true,
+                });
+                expect(seeded.status).toBe(200);
+            }
+            const modes = () => screen.getByRole('group', { name: 'Modes students can choose' });
+            const checkbox = (name: string) => within(modes()).getByRole('checkbox', { name });
+            const exportSwitch = () =>
+                screen.getByRole('switch', { name: 'Students may export and copy the PGN' });
+            await openPage(ref);
+            expect(checkbox('Read')).toBeChecked();
+            expect(checkbox('Solve')).toBeChecked();
+            expect(exportSwitch()).not.toBeChecked();
+            expect(modes()).toHaveAccessibleDescription(
+                'Students can switch between Read and practice in every chapter.',
+            );
+            expect(exportSwitch()).toHaveAccessibleDescription(
+                'The Reader hides PGN export and copy tools from students.',
+            );
+
+            fireEvent.click(checkbox('Read'));
+            fireEvent.click(exportSwitch());
+            await done();
+            expect(serverCourse(ref)).toMatchObject({ offeredModes: ['solve'], allowExport: true });
+
+            cleanup();
+            await openPage(ref);
+            expect(checkbox('Read')).not.toBeChecked();
+            expect(checkbox('Solve')).toBeChecked();
+            expect(exportSwitch()).toBeChecked();
+            expect(modes()).toHaveAccessibleDescription(
+                'Students can switch to Solve from a Read chapter. Practice chapters stay in their own mode.',
+            );
+            expect(exportSwitch()).toHaveAccessibleDescription(
+                'Students can export and copy chapter PGNs in the Reader.',
+            );
+
+            fireEvent.click(checkbox('Solve'));
+            fireEvent.click(exportSwitch());
+            mocks.push.mockClear();
+            await done();
+            expect(serverCourse(ref).offeredModes).toEqual([]);
+            expect(readCourse(serverCourse(ref)).settings.allowExport).toBe(false);
+
+            cleanup();
+            await openPage(ref);
+            expect(modes()).toHaveAccessibleDescription(
+                'Students see only the chapter’s own mode.',
+            );
+            expect(checkbox('Read')).not.toBeChecked();
+            expect(checkbox('Solve')).not.toBeChecked();
+            fireEvent.click(checkbox('Read'));
+            expect(modes()).toHaveAccessibleDescription(
+                'Students can switch to Read from a practice chapter. Read chapters stay in Read.',
+            );
+            fireEvent.click(checkbox('Solve'));
+            expect(modes()).toHaveAccessibleDescription(
+                'Students can switch between Read and practice in every chapter.',
+            );
+            mocks.push.mockClear();
+            await done();
+            expect(serverCourse(ref)).not.toHaveProperty('offeredModes');
+        },
+    );
+
     it('refuses chapters that would take the course over the size limit', async () => {
         await openPage();
 

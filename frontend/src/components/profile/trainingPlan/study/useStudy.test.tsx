@@ -199,6 +199,7 @@ const mocks = vi.hoisted(() => ({
     trackEvent: vi.fn(),
     user: {
         username: 'student',
+        isAdmin: false,
         dojoCohort: '1500-1600',
         progress: {},
         customTasks: [],
@@ -302,6 +303,7 @@ beforeEach(() => {
     mocks.trackEvent.mockReset();
     mocks.user = {
         username: 'student',
+        isAdmin: false,
         dojoCohort: '1500-1600',
         progress: {},
         customTasks: [],
@@ -592,7 +594,67 @@ describe('useStudy: the board for the current item', () => {
         expect(study().board?.disableExport).toBe(true);
     });
 
+    it.each([
+        { owner: 'student', isAdmin: false },
+        { owner: 'author', isAdmin: true },
+    ])(
+        'allows the course author and admins to export a restricted course (%o)',
+        async ({ owner, isAdmin }) => {
+            mocks.user.isAdmin = isAdmin;
+            mocks.api.getCourse.mockResolvedValue({ data: { course: { ...course, owner } } });
+            const { study } = await ready(KEY_A);
+            await waitFor(() => expect(study().board?.disableExport).toBe(false));
+        },
+    );
+
+    it('stamps the student permission on an annotation copy even when the author may export', async () => {
+        mocks.api.getCourse.mockResolvedValue({
+            data: { course: { ...course, owner: 'student' } },
+        });
+        mocks.api.createGame.mockResolvedValue({ data: copyOf('copy-a', KEY_A, PGN_A) });
+        const { study } = await ready(KEY_A);
+        await waitFor(() => expect(study().board?.disableExport).toBe(false));
+        const chess = attachBoard(study(), PGN_A);
+        act(() => {
+            chess.move('e4');
+        });
+        await waitFor(() => expect(mocks.api.createGame).toHaveBeenCalledTimes(1));
+        const [request] = mocks.api.createGame.mock.calls[0] as [{ pgnText: string }];
+        expect(request.pgnText).toContain('[StudyExport "false"]');
+    });
+
+    it.each([true, false])(
+        'uses the current course export permission (%s) over an old working-copy stamp',
+        async (allowExport) => {
+            mocks.api.getCourse.mockResolvedValue({ data: { course: { ...course, allowExport } } });
+            const copy = copyOf('copy-a', KEY_A, PGN_A, { StudyExport: String(!allowExport) });
+            mocks.api.listGamesByOwner.mockResolvedValue({ data: { games: [copy] } });
+            mocks.api.getGame.mockResolvedValue({ data: copy });
+            const { study } = await ready(KEY_A);
+            await waitFor(() => expect(study().board?.context.game).toBeDefined());
+            expect(study().board?.disableExport).toBe(!allowExport);
+        },
+    );
+
+    it('drops a previous Solve override when the course stops offering Solve', async () => {
+        const { study } = await ready(KEY_A);
+        act(() => {
+            study().setMode(study().current, 'solve');
+        });
+        expect(study().board?.mode.kind).toBe('solve');
+        mocks.api.getCourse.mockResolvedValue({
+            data: { course: { ...course, offeredModes: ['read'] } },
+        });
+        await act(async () => {
+            await courseStore.refresh(mocks.api, course);
+        });
+        await waitFor(() => expect(study().board?.mode.kind).toBe('read'));
+    });
+
     it('keeps export on a copy of a course that allows it', async () => {
+        mocks.api.getCourse.mockResolvedValue({
+            data: { course: { ...course, allowExport: true } },
+        });
         const copy = copyOf('copy-a', KEY_A, PGN_A, { StudyExport: 'true' });
         mocks.api.listGamesByOwner.mockResolvedValue({ data: { games: [copy] } });
         mocks.api.getGame.mockResolvedValue({ data: copy });

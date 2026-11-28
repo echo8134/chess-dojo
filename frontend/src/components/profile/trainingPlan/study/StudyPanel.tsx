@@ -4,7 +4,15 @@ import { UnderboardPgnText } from '@/board/pgn/pgnText/PgnText';
 import { getTaskName } from '@/components/timer/TimerButton';
 import { TimerContext } from '@/components/timer/TimerContext';
 import { formatTime as formatMinutes } from '@/database/requirement';
-import { Check, ChevronLeft, ChevronRight, Pause, PlayArrow, Undo } from '@mui/icons-material';
+import {
+    Check,
+    ChevronLeft,
+    ChevronRight,
+    ContentCopy,
+    Pause,
+    PlayArrow,
+    Undo,
+} from '@mui/icons-material';
 import {
     Alert,
     AlertTitle,
@@ -17,11 +25,11 @@ import {
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { use } from 'react';
-import { chapterOf, neighbours, StudyBook, StudyItem } from './book';
+import { canSwitchStudyMode, chapterOf, neighbours, StudyBook, StudyItem } from './book';
 import { LessonCard, LessonControls } from './LessonCard';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
-import { SolveCard } from './SolveCard';
+import { SolveCard, SolveReview } from './SolveCard';
 import { StudyBrowseNotice } from './StudyBrowseNotice';
 import { StudySessionState } from './useStudy';
 
@@ -48,6 +56,8 @@ export interface StudyPanelProps {
     isDone: boolean;
     status?: PracticeStatus;
     isLesson?: boolean;
+    solveReview?: SolveReview;
+    practiceExport?: { getPgn: () => string; beforeFinish: boolean };
     /** The last silent mark. Absent in browse mode. */
     mark?: MarkView;
     onMarkDone: () => void;
@@ -69,6 +79,8 @@ export function StudyPanel({
     isDone,
     status,
     isLesson,
+    solveReview,
+    practiceExport,
     mark,
     onMarkDone,
     onSelect,
@@ -79,6 +91,7 @@ export function StudyPanel({
     const { prev, next } = neighbours(book, current, session?.done);
     const mode: StudyMode['kind'] =
         status?.kind === 'lesson' ? 'lesson' : status ? 'solve' : 'read';
+    const canSwitch = canSwitchStudyMode(current);
     const practiceMode = isLesson ? 'lesson' : 'solve';
     const onNext = next ? () => onSelect(next) : undefined;
     const undo = mark?.canUndo ? mark : undefined;
@@ -121,10 +134,13 @@ export function StudyPanel({
                         state={status.state}
                         send={status.send}
                         onNext={onNext}
-                        onRead={() => onSetMode('read')}
+                        onRead={canSwitch ? () => onSetMode('read') : undefined}
                     />
                 ) : status ? (
-                    <SolveCard status={status} onShowSolution={() => onSetMode('read')} />
+                    <SolveCard
+                        status={status}
+                        review={solveReview ?? { kind: 'read', open: () => onSetMode('read') }}
+                    />
                 ) : (
                     <UnderboardPgnText />
                 )}
@@ -139,25 +155,34 @@ export function StudyPanel({
                     ) : (
                         <StudyBrowseNotice />
                     )}
-                    <ToggleButtonGroup
-                        size='small'
-                        exclusive
-                        value={mode}
-                        onChange={(_, kind: StudyMode['kind'] | null) => kind && onSetMode(kind)}
-                        aria-label={isLesson ? t('lesson.modeSwitch') : t('solve.modeSwitch')}
-                        data-testid='study-mode-switch'
-                        sx={{ ml: 'auto', flexShrink: 0 }}
-                    >
-                        <ToggleButton value='read' data-testid='study-mode-read'>
-                            {t('solve.read')}
-                        </ToggleButton>
-                        <ToggleButton
-                            value={practiceMode}
-                            data-testid={`study-mode-${practiceMode}`}
+                    {!canSwitch &&
+                        practiceExport &&
+                        (practiceExport.beforeFinish || complete || status?.kind === 'givenUp') && (
+                            <PracticeCopyButton getPgn={practiceExport.getPgn} />
+                        )}
+                    {canSwitch && (
+                        <ToggleButtonGroup
+                            size='small'
+                            exclusive
+                            value={mode}
+                            onChange={(_, kind: StudyMode['kind'] | null) =>
+                                kind && onSetMode(kind)
+                            }
+                            aria-label={isLesson ? t('lesson.modeSwitch') : t('solve.modeSwitch')}
+                            data-testid='study-mode-switch'
+                            sx={{ ml: 'auto', flexShrink: 0 }}
                         >
-                            {isLesson ? t('manage.modes.lesson') : t('solve.solve')}
-                        </ToggleButton>
-                    </ToggleButtonGroup>
+                            <ToggleButton value='read' data-testid='study-mode-read'>
+                                {t('solve.read')}
+                            </ToggleButton>
+                            <ToggleButton
+                                value={practiceMode}
+                                data-testid={`study-mode-${practiceMode}`}
+                            >
+                                {isLesson ? t('manage.modes.lesson') : t('solve.solve')}
+                            </ToggleButton>
+                        </ToggleButtonGroup>
+                    )}
                 </Stack>
                 <Stack direction='row' sx={{ alignItems: 'center', gap: 1 }}>
                     <IconButton
@@ -216,6 +241,27 @@ export function StudyPanel({
                 </Stack>
             </Stack>
         </Stack>
+    );
+}
+
+function PracticeCopyButton({ getPgn }: { getPgn: () => string }) {
+    const t = useTranslations();
+    const request = useRequest<string>();
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(getPgn());
+            request.onSuccess(t('help.chat.copied'));
+        } catch (error) {
+            request.onFailure(error);
+        }
+    };
+    return (
+        <>
+            <Button size='small' startIcon={<ContentCopy />} onClick={copy} sx={{ ml: 'auto' }}>
+                {t('analysisBoard.boardButtons.copyPgn')}
+            </Button>
+            <RequestSnackbar request={request} showSuccess onCloseError={request.reset} />
+        </>
     );
 }
 

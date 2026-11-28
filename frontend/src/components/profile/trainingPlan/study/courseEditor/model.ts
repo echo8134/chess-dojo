@@ -20,6 +20,9 @@ export type ItemId = Brand<string, 'ItemId'>;
 export const ITEM_MODES = ['read', 'solve', 'memorize', 'lesson'] as const;
 export type ItemMode = (typeof ITEM_MODES)[number];
 
+export const OFFERED_MODES = ['read', 'solve'] as const;
+export type OfferedMode = (typeof OFFERED_MODES)[number];
+
 export type Side = 'white' | 'black';
 
 /** What an item's own PGN says. Both fields can defer. */
@@ -128,6 +131,8 @@ export interface CourseSettings {
     kind?: CourseKind;
     /** The mode of every item whose own mode is `inherit`. */
     defaultMode?: ItemMode;
+    /** Missing offers every choice; an empty list offers only the chapter's mode. */
+    offeredModes?: OfferedMode[];
     audience: Audience;
     /** Whether members may clone, download or copy the items as PGN. */
     allowExport: boolean;

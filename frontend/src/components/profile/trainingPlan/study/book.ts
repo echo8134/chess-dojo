@@ -5,7 +5,7 @@ import {
     DirectoryItemTypes,
 } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { shortHash } from './copies';
-import { ItemId, ItemPlan, MilestoneText, readCourse } from './courseEditor';
+import { ItemId, ItemPlan, MilestoneText, OfferedMode, readCourse } from './courseEditor';
 
 /** A game from a course, shown from the course's PGN until the student has a copy. */
 export interface CanonicalItem {
@@ -17,6 +17,7 @@ export interface CanonicalItem {
     /** The course item's plan. A working copy never changes it. */
     plan: ItemPlan;
     allowExport: boolean;
+    offeredModes?: OfferedMode[];
     milestone?: MilestoneText;
 }
 
@@ -32,7 +33,7 @@ export type StudyItem = CanonicalItem | OwnItem;
 
 export interface StudyChapter {
     /** Absent for chapters assembled from a directory. */
-    course?: Pick<Course, 'type' | 'id' | 'owner'>;
+    course?: Pick<Course, 'type' | 'id' | 'owner' | 'allowExport'>;
     milestones?: { mode: 'chapter' } | { mode: 'section'; id: string; text?: MilestoneText };
     name: string;
     items: StudyItem[];
@@ -53,9 +54,20 @@ async function gameItemKey(game: GameKey): Promise<string> {
     return `game:${await shortHash(`${game.cohort}/${game.id}`)}`;
 }
 
+/** The chapter's own view stays available. Lesson and Memorize keep their existing practice board. */
+export function canSwitchStudyMode(item: StudyItem): boolean {
+    if (item.kind === 'own' || item.offeredModes === undefined) return true;
+    return item.offeredModes.includes(item.plan.mode === 'read' ? 'solve' : 'read');
+}
+
 export function courseBook(course: Course): StudyBook {
     const outline = readCourse(course);
-    const source = { type: course.type, id: course.id, owner: course.owner };
+    const source = {
+        type: course.type,
+        id: course.id,
+        owner: course.owner,
+        allowExport: outline.settings.allowExport,
+    };
     const mode = outline.settings.milestoneMode;
     const chapters = outline.sections.flatMap((section): StudyChapter[] =>
         section.items.length > 0
@@ -81,7 +93,8 @@ export function courseBook(course: Course): StudyBook {
                           pgn: item.pgn,
                           milestone: item.milestone,
                           plan: item.plan,
-                          allowExport: outline.settings.allowExport,
+                          allowExport: source.allowExport,
+                          offeredModes: outline.settings.offeredModes,
                       })),
                   },
               ]

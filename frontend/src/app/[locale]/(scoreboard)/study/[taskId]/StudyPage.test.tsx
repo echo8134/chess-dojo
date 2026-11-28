@@ -9,6 +9,7 @@ import {
 } from '@/components/profile/trainingPlan/study/courseEditor';
 import { polgarPart1 } from '@/components/profile/trainingPlan/study/overviewFixtures';
 import { BookMapping } from '@/components/profile/trainingPlan/study/selectors';
+import type { SolveStatus } from '@/components/profile/trainingPlan/study/SolveBoard';
 import { StudyMode, StudySessionState } from '@/components/profile/trainingPlan/study/useStudy';
 import { Timer, TimerContext, TimerControlsContext } from '@/components/timer/TimerContext';
 import { Course, CourseType } from '@/database/course';
@@ -121,9 +122,25 @@ vi.mock('@/board/pgn/PgnBoard', async () => {
 });
 // The solve board reports a solved puzzle through a button, so the test can finish one.
 vi.mock('@/components/profile/trainingPlan/study/SolveBoard', () => ({
-    SolveBoard: ({ pgn, onComplete }: { pgn: string; onComplete: () => void }) => {
+    SolveBoard: ({
+        pgn,
+        onComplete,
+        onStatus,
+    }: {
+        pgn: string;
+        onComplete: () => void;
+        onStatus: (status: SolveStatus) => void;
+    }) => {
         mocks.solvePgn(pgn);
-        return <button data-testid='solve-complete' onClick={onComplete} />;
+        return (
+            <button
+                data-testid='solve-complete'
+                onClick={() => {
+                    onStatus({ kind: 'complete' });
+                    onComplete();
+                }}
+            />
+        );
     },
 }));
 vi.mock('@/board/pgn/pgnText/PgnText', () => ({
@@ -216,6 +233,7 @@ function readyOn(
     options: {
         course?: Course;
         copyPgn?: string;
+        exportAllowed?: boolean;
         mode?: StudyMode;
         lesson?: { pgn: string; side: 'white' | 'black' };
     } = {},
@@ -267,7 +285,7 @@ function readyOn(
                 isLesson: mode.kind === 'lesson',
                 orientation: lesson?.side ?? 'white',
                 context: copyPgn ? { game: { id: 'personal-copy' } } : {},
-                disableExport: true,
+                disableExport: !options.exportAllowed,
             },
             setStudyBoardMounted: mocks.setStudyBoardMounted,
             onBoardInitialize: vi.fn(),
@@ -796,6 +814,95 @@ describe('StudyPage: the PGN a board loads', () => {
         expect(await screen.findByText('Black to move')).toBeTruthy();
         expect(mocks.solvePgn).toHaveBeenLastCalledWith(puzzle);
     });
+});
+
+describe('StudyPage: offered modes', () => {
+    afterEach(cleanup);
+    const mapping = { mapped: false, startCount: 0, unit: '' };
+    const pgn =
+        '[Event "Position"]\n[FEN "r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 22"]\n[SetUp "1"]\n\n22... Ra1# *';
+
+    it('offers no mode switch in a read-only game collection', async () => {
+        readyOn(mapping, {
+            course: { ...polgarPart1, defaultMode: 'read', offeredModes: ['read'] },
+        });
+        expect(await screen.findByTestId('pgn-text')).toBeVisible();
+        expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+    });
+
+    it.each([
+        { owner: 'student', isAdmin: false },
+        { owner: 'author', isAdmin: true },
+    ])(
+        'lets the creator or admin copy a practice-only chapter before solving (%o)',
+        async ({ owner, isAdmin }) => {
+            mocks.user.isAdmin = isAdmin;
+            const writeText = vi.fn().mockResolvedValue(undefined);
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText },
+            });
+            try {
+                readyOn(mapping, {
+                    course: { ...polgarPart1, owner, defaultMode: 'solve', offeredModes: [] },
+                    mode: { kind: 'solve', playBothSides: false },
+                    copyPgn: pgn,
+                    exportAllowed: true,
+                });
+                fireEvent.click(await screen.findByRole('button', { name: 'Copy PGN' }));
+                expect(writeText).toHaveBeenCalledWith(pgn);
+                expect(await screen.findByText('Copied!')).toBeVisible();
+            } finally {
+                mocks.user.isAdmin = false;
+            }
+        },
+    );
+
+    it.each(['solve', 'give up'] as const)(
+        'reveals the solution within Solve after the student chooses to %s',
+        async (action) => {
+            const session = readyOn(mapping, {
+                course: { ...polgarPart1, defaultMode: 'solve', offeredModes: [] },
+                mode: { kind: 'solve', playBothSides: false },
+                copyPgn: pgn,
+                exportAllowed: true,
+            });
+            expect(await screen.findByTestId('study-solve-card')).toBeVisible();
+            expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Show solution' })).toBeNull();
+            expect(screen.queryByText(/Ra1#/)).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Copy PGN' })).toBeNull();
+            fireEvent.click(
+                action === 'solve'
+                    ? screen.getByTestId('solve-complete')
+                    : screen.getByRole('button', { name: 'Give up' }),
+            );
+            expect(screen.getByRole('button', { name: 'Copy PGN' })).toBeVisible();
+            fireEvent.click(screen.getByRole('button', { name: 'Show solution' }));
+            expect(screen.getByText('22... Ra1#')).toBeVisible();
+            expect(screen.queryByTestId('pgn-text')).toBeNull();
+            expect(session.markItemDone).toHaveBeenCalledTimes(action === 'solve' ? 1 : 0);
+            if (action === 'give up') expect(screen.getByTestId('study-mark-done')).toBeDisabled();
+        },
+    );
+
+    it.each([true, false])(
+        'keeps a lesson playable and applies the course export decision (%s) on completion',
+        async (exportAllowed) => {
+            readyOn(mapping, {
+                course: { ...polgarPart1, defaultMode: 'lesson', offeredModes: ['solve'] },
+                lesson: { side: 'white', pgn: '[Event "Intro"]\n\n{Welcome} *' },
+                exportAllowed,
+            });
+            const start = await screen.findByRole('button', { name: 'Start lesson' });
+            expect(screen.queryByRole('button', { name: 'Copy PGN' })).toBeNull();
+            fireEvent.click(start);
+            expect(await screen.findByText('Lesson complete')).toBeVisible();
+            expect(Boolean(screen.queryByRole('button', { name: 'Copy PGN' }))).toBe(exportAllowed);
+            expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Open in Read' })).toBeNull();
+        },
+    );
 });
 
 describe('StudyPage: playing a lesson', () => {

@@ -117,6 +117,9 @@ export interface Course {
     /** The mode of items that do not set their own. Any string; the course editor parses it. */
     defaultMode?: string;
 
+    /** Additional modes available to students. An absent list offers all modes. */
+    offeredModes?: string[];
+
     /** A label for the course, such as tactics. Any string; the course editor parses it. */
     kind?: string;
 
@@ -163,6 +166,24 @@ export function canOpenCourse(user: User | undefined, course: Course): boolean {
         return true;
     }
     return Boolean(user?.purchasedCourses?.[course.id]);
+}
+
+export function isCourseAuthorOrAdmin(
+    user: User | undefined,
+    course: Pick<Course, 'owner'>,
+): boolean {
+    return !!user && (user.isAdmin || user.username === course.owner);
+}
+
+export function canExportCourse(
+    user: User | undefined,
+    course: Pick<Course, 'owner' | 'allowExport'>,
+): boolean {
+    return !!course.allowExport || isCourseAuthorOrAdmin(user, course);
+}
+
+export function hasStudentSettings(course: Pick<Course, 'allowExport' | 'offeredModes'>): boolean {
+    return course.allowExport != null || course.offeredModes != null;
 }
 
 export function isNonblankCourseText(value: unknown): value is string {

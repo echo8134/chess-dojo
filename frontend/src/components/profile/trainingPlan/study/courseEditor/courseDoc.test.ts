@@ -1304,6 +1304,8 @@ describe('storedBytes', () => {
         // 25 includedWithSubscription, 22 availableForFreeUsers, 16 purchaseOptions,
         // 190 chapters, 11 status. allowExport false is omitted.
         expect(storedBytes(course)).toBe(371);
+        expect(storedBytes({ ...course, offeredModes: [] })).toBe(386);
+        expect(storedBytes({ ...course, offeredModes: ['solve'] })).toBe(392);
         expect(storedBytes({ ...course, futureField: 'x'.repeat(100) } as Course)).toBe(371);
     });
 
@@ -1315,6 +1317,11 @@ describe('storedBytes', () => {
 });
 
 describe('readCourse', () => {
+    it('keeps each recognized offered mode once when reading stored settings', () => {
+        const course = stored([], { offeredModes: ['solve', 'unknown', 'read', 'solve'] });
+        expect(readCourse(course).settings.offeredModes).toEqual(['read', 'solve']);
+    });
+
     it('reads settings from the stored fields and parses the new ones', () => {
         const outline = readCourse(
             stored([], { status: 'DRAFT', defaultMode: 'solve', kind: 'bogus', type: 'MEMBER' }),

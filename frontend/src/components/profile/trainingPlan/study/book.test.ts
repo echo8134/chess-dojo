@@ -152,6 +152,7 @@ describe('courseBook', () => {
             type: CourseType.Member,
             id: 'owner.games',
             owner: 'owner',
+            allowExport: false,
         });
     });
 

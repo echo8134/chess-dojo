@@ -14,7 +14,7 @@ export function LessonCard({
     onRead,
     onNext,
 }: LessonControls & {
-    onRead: () => void;
+    onRead?: () => void;
     onNext?: () => void;
 }) {
     const t = useTranslations('study');
@@ -124,9 +124,11 @@ export function LessonCard({
                         <Button size='small' onClick={() => send({ type: 'reset' })}>
                             {t('lesson.replay')}
                         </Button>
-                        <Button size='small' onClick={onRead}>
-                            {t('lesson.read')}
-                        </Button>
+                        {onRead && (
+                            <Button size='small' onClick={onRead}>
+                                {t('lesson.read')}
+                            </Button>
+                        )}
                     </>
                 )}
             </Stack>

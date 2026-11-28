@@ -6,7 +6,7 @@ import { Request, useRequest } from '@/api/Request';
 import { AuthStatus, useAuth } from '@/auth/Auth';
 import { BoardApi } from '@/board/Board';
 import { GameContextType } from '@/context/useGame';
-import { Course } from '@/database/course';
+import { canExportCourse, Course } from '@/database/course';
 import { Game, GameKey } from '@/database/game';
 import {
     CustomTask,
@@ -24,6 +24,8 @@ import { DateTime } from 'luxon';
 import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     CanonicalItem,
+    canSwitchStudyMode,
+    chapterOf,
     concatBooks,
     courseBook,
     directoryBook,
@@ -1002,9 +1004,15 @@ export function useStudy(
         [versionRef],
     );
 
+    const sourceCourse = useMemo(
+        () => book && current && chapterOf(book, current)?.course,
+        [book, current],
+    );
+    const mayExportCourse = sourceCourse && canExportCourse(user, sourceCourse);
     const board = useMemo<StudyBoard | undefined>(() => {
         if (!current) return undefined;
-        const modeFor = (plan: ItemPlan) => resolveMode(planMode(plan), overrides.get(current.key));
+        const override = canSwitchStudyMode(current) ? overrides.get(current.key) : undefined;
+        const modeFor = (plan: ItemPlan) => resolveMode(planMode(plan), override);
         // applySelection clears chessRef when the item changes, so chessRef holds this item's game.
         const latest = (pgn: string) => () => chessRef.current?.renderPgn() ?? pgn;
         if (savedKey) {
@@ -1030,7 +1038,8 @@ export function useStudy(
                     updatedAtRef: versionRef(current.key),
                     setHasUnsavedGameChanges: onBoardUnsaved,
                 },
-                disableExport: !exportAllowed(game.headers),
+                disableExport:
+                    current.kind === 'canonical' ? !mayExportCourse : !exportAllowed(game.headers),
             };
         }
         if (current.kind !== 'canonical') return undefined;
@@ -1052,7 +1061,7 @@ export function useStudy(
             isLesson: current.plan.mode === 'lesson',
             orientation: current.plan.side,
             context,
-            disableExport: !current.allowExport,
+            disableExport: !mayExportCourse,
         };
     }, [
         current,
@@ -1060,6 +1069,7 @@ export function useStudy(
         loadedGame,
         copyGame,
         overrides,
+        mayExportCourse,
         onUpdateGame,
         onBoardUnsaved,
         versionRef,

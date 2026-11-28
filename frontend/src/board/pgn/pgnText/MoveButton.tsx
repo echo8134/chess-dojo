@@ -2,6 +2,7 @@ import { useApi } from '@/api/Api';
 import { RequestSnackbar, useRequest } from '@/api/Request';
 import { useAuth } from '@/auth/Auth';
 import { useReconcile } from '@/board/Board';
+import { exportBlocked } from '@/components/profile/trainingPlan/study/copies';
 import useGame from '@/context/useGame';
 import { HIGHLIGHT_ENGINE_LINES } from '@/stockfish/engine/engine';
 import { StockfishIcon } from '@/style/ChessIcons';
@@ -233,6 +234,7 @@ const MoveMenu = ({ anchor, move, onClose }: MoveMenuProps) => {
     const api = useApi();
     const saveVariationRequest = useRequest();
     const t = useTranslations('analysisBoard.pgnText');
+    const allowExport = !exportBlocked(config, game?.headers);
     const canDeleteMove = config?.allowMoveDeletion || isVariationSuggestor(user?.username, move);
 
     if (!chess) {
@@ -346,12 +348,14 @@ const MoveMenu = ({ anchor, move, onClose }: MoveMenuProps) => {
                         </MenuItem>,
                     ]}
 
-                    <MenuItem onClick={() => setShowMerge(true)}>
-                        <ListItemIcon>
-                            <Merge />
-                        </ListItemIcon>
-                        <ListItemText>{t('mergeLineIntoGame')}</ListItemText>
-                    </MenuItem>
+                    {allowExport && (
+                        <MenuItem onClick={() => setShowMerge(true)}>
+                            <ListItemIcon>
+                                <Merge />
+                            </ListItemIcon>
+                            <ListItemText>{t('mergeLineIntoGame')}</ListItemText>
+                        </MenuItem>
+                    )}
 
                     {game && isUnsavedVariation(move) && (
                         <MenuItem
@@ -372,7 +376,9 @@ const MoveMenu = ({ anchor, move, onClose }: MoveMenuProps) => {
             </Menu>
 
             {deleteAction && <DeletePrompt deleteAction={deleteAction} onClose={onCloseDelete} />}
-            <MergeLineDialog open={showMerge} onClose={() => setShowMerge(false)} move={move} />
+            {allowExport && (
+                <MergeLineDialog open={showMerge} onClose={() => setShowMerge(false)} move={move} />
+            )}
         </>
     );
 };

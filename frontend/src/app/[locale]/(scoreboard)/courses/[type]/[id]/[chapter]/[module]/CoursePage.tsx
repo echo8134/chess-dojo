@@ -13,9 +13,10 @@ import LoadingPage from '@/loading/LoadingPage';
 import { logger } from '@/logging/logger';
 import { useTranslatedCourse } from '@/translation/useTranslatedCourse';
 import { Alert, Box, Button, Container, Divider, Grid, Stack, Typography } from '@mui/material';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { useEffect, useMemo, useState } from 'react';
 import { getCheckoutSessionId, setCheckoutSessionId } from '../../../../localStorage';
+import { redirectReaderCourse } from '../../readerCourse';
 import Contents from './Contents';
 import Module from './Module';
 import PurchaseCoursePage from './PurchaseCoursePage';
@@ -49,6 +50,7 @@ export const CoursePage = ({
     params: { type: string; id: string; chapter?: string; module?: string };
 }) => {
     const t = useTranslations('courses.page');
+    const locale = useLocale();
     const auth = useAuth();
     const anonymousUser = auth.user === undefined;
     const isFreeTier = useFreeTier();
@@ -109,6 +111,8 @@ export const CoursePage = ({
               ? 'video'
               : 'engine',
     );
+
+    if (rawCourse) redirectReaderCourse({ ...params, locale }, rawCourse);
 
     if (isBlocked) {
         // Pass rawCourse so PurchaseCoursePage runs useTranslatedCourse once

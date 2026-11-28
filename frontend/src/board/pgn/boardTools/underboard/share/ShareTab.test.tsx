@@ -42,7 +42,15 @@ function gameWithHeaders(headers: Record<string, string>): Game {
     } as unknown as Game;
 }
 
-const exportButtons = [/copy pgn/i, /download pgn/i, /clone game/i];
+const exportButtons = [
+    /copy pgn/i,
+    /download pgn/i,
+    /clone game/i,
+    /download pdf/i,
+    /copy current line/i,
+    /merge current line/i,
+    /^gif$/i,
+];
 
 function expectExportButtons(present: boolean) {
     for (const name of exportButtons) {
@@ -53,12 +61,7 @@ function expectExportButtons(present: boolean) {
             expect(button).not.toBeInTheDocument();
         }
     }
-    for (const name of [
-        /copy url/i,
-        /download pdf/i,
-        /copy current line/i,
-        /merge current line/i,
-    ]) {
+    for (const name of [/copy url/i, /copy fen/i, /^image$/i]) {
         expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
 }

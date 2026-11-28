@@ -12,6 +12,7 @@ import { Link } from '@/components/navigation/Link';
 import { LessonBoard } from '@/components/profile/trainingPlan/study/LessonBoard';
 import { PracticeLayout } from '@/components/profile/trainingPlan/study/PracticeLayout';
 import { SolveBoard, SolveStatus } from '@/components/profile/trainingPlan/study/SolveBoard';
+import type { SolveReview } from '@/components/profile/trainingPlan/study/SolveCard';
 import { StudyBoardActions } from '@/components/profile/trainingPlan/study/StudyBoardActions';
 import { StudyCatalog } from '@/components/profile/trainingPlan/study/StudyCatalog';
 import { StudyLayout } from '@/components/profile/trainingPlan/study/StudyLayout';
@@ -32,6 +33,7 @@ import {
     useStudy,
 } from '@/components/profile/trainingPlan/study/useStudy';
 import { GameContext } from '@/context/useGame';
+import { isCourseAuthorOrAdmin } from '@/database/course';
 import PgnErrorBoundary from '@/games/view/PgnErrorBoundary';
 import { useNextSearchParams } from '@/hooks/useNextSearchParams';
 import LoadingPage from '@/loading/LoadingPage';
@@ -277,7 +279,7 @@ function StudyReadyView({
         session.undoMark(current.key).then(() => markRequest.onSuccess(), markRequest.onFailure);
     };
 
-    const renderPanel = (status?: PracticeStatus) => (
+    const renderPanel = (status?: PracticeStatus, solveReview?: SolveReview) => (
         <StudyPanel
             book={book}
             current={current}
@@ -287,6 +289,12 @@ function StudyReadyView({
             isDone={isDone}
             status={status}
             isLesson={board?.isLesson}
+            solveReview={solveReview}
+            practiceExport={
+                status && board && !board.disableExport && course
+                    ? { getPgn: board.latestPgn, beforeFinish: isCourseAuthorOrAdmin(user, course) }
+                    : undefined
+            }
             mark={
                 session && {
                     canUndo: session.canUndo,
@@ -367,6 +375,7 @@ function StudyReadyView({
                     <PgnErrorBoundary
                         key={preview ? `${board.key}:course-preview` : board.key}
                         pgn={preview?.pgn ?? board.pgn}
+                        disableExport={board.disableExport}
                     >
                         <StudyBoardVisit onChange={study.setStudyBoardMounted} />
                         {board.mode.kind === 'lesson' ? (
@@ -379,6 +388,11 @@ function StudyReadyView({
                             <SolvePane
                                 board={board}
                                 playBothSides={board.mode.playBothSides}
+                                inlineSolution={
+                                    current.kind === 'canonical' &&
+                                    current.offeredModes !== undefined &&
+                                    !current.offeredModes.includes('read')
+                                }
                                 panel={renderPanel}
                                 onComplete={onSolveComplete}
                             />
@@ -488,12 +502,14 @@ function ReadPane({
 function SolvePane({
     board,
     playBothSides,
+    inlineSolution,
     panel,
     onComplete,
 }: {
     board: StudyBoard;
     playBothSides: boolean;
-    panel: (status: SolveStatus) => ReactNode;
+    inlineSolution: boolean;
+    panel: (status: SolveStatus, review?: SolveReview) => ReactNode;
     onComplete: () => void;
 }) {
     const [pgn] = useState(board.latestPgn);
@@ -517,11 +533,17 @@ function SolvePane({
                 <SolveBoard
                     pgn={pgn}
                     playBothSides={playBothSides}
+                    givenUp={status.kind === 'givenUp'}
                     onStatus={setStatus}
                     onComplete={onSolved}
                 />
             }
-            panel={panel(status)}
+            panel={panel(
+                status,
+                inlineSolution
+                    ? { kind: 'inline', pgn, giveUp: () => setStatus({ kind: 'givenUp' }) }
+                    : undefined,
+            )}
         />
     );
 }

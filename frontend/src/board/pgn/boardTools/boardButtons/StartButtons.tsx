@@ -66,7 +66,7 @@ const StartButtons = () => {
             <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={handleClose}>
                 <MenuItem onClick={onCopyUrl}>{t('copyUrl')}</MenuItem>
                 <MenuItem onClick={onCopyFen}>{t('copyFen')}</MenuItem>
-                {!exportBlocked(config, game?.headers) && (
+                {!config?.disableGameCopy && !exportBlocked(config, game?.headers) && (
                     <MenuItem onClick={onCopyPGN}>{t('copyPgn')}</MenuItem>
                 )}
             </Menu>

@@ -928,6 +928,43 @@ describe('the board', () => {
 });
 
 describe('course settings', () => {
+    it.each([
+        { course: memberCourse(), author: memberA, ref: MEMBER_REF },
+        { course: legacyStudy(), author: admin, ref: STUDY_REF },
+    ])(
+        'saves mode choices and export permission for $ref.type',
+        async ({ course, author, ref }) => {
+            const fixture = setup(course, author);
+            const { editor } = await fixture.open(author, ref);
+            expect(editor.getState().outline.settings.offeredModes).toBeUndefined();
+            expect(editor.getState().outline.settings.allowExport).toBe(false);
+
+            editor.apply({
+                type: 'setCourseSettings',
+                settings: { offeredModes: ['solve'], allowExport: true },
+            });
+            await editor.flush();
+            expect(storedOutline(fixture.server, ref).settings).toMatchObject({
+                offeredModes: ['solve'],
+                allowExport: true,
+            });
+
+            editor.apply({
+                type: 'setCourseSettings',
+                settings: { offeredModes: [], allowExport: false },
+            });
+            await editor.flush();
+            expect(storedOutline(fixture.server, ref).settings).toMatchObject({
+                offeredModes: [],
+                allowExport: false,
+            });
+
+            editor.apply({ type: 'setCourseSettings', settings: { offeredModes: undefined } });
+            await editor.flush();
+            expect(fixture.server.stored(ref.type, ref.id)).not.toHaveProperty('offeredModes');
+        },
+    );
+
     it('a default mode changes only items that inherit, and the server keeps it (P14)', async () => {
         const fixture = setup();
         const { editor } = await fixture.open(memberA);
@@ -1227,6 +1264,43 @@ describe('replaying chapter order', () => {
 });
 
 describe('two editors', () => {
+    it.each([
+        { course: memberCourse(), author: memberA, ref: MEMBER_REF },
+        { course: legacyStudy(), author: admin, ref: STUDY_REF },
+    ])(
+        'rebases and reloads mode and export choices for $ref.type',
+        async ({ course, author, ref }) => {
+            const fixture = setup(course, author);
+            const chapters = await fixture.open(author, ref, 'chapters');
+            const settings = await fixture.open(author, ref, 'settings');
+            const item = chapters.editor.getState().outline.sections[0].items[0].id;
+            chapters.editor.apply({ type: 'renameItem', item, title: 'First chapter' });
+            expect((await chapters.editor.flush()).status).toBe('saved');
+
+            settings.editor.apply({
+                type: 'setCourseSettings',
+                settings: { offeredModes: [], allowExport: true },
+            });
+            expect((await settings.editor.flush()).status).toBe('saved');
+            expect(settings.writes).toEqual(['conflict', 'saved']);
+
+            const reopened = await fixture.open(author, ref, 'reopened');
+            const { outline } = reopened.editor.getState();
+            expect(outline.sections[0].items[0].title).toBe('First chapter');
+            expect(outline.settings).toMatchObject({ offeredModes: [], allowExport: true });
+
+            chapters.editor.apply({ type: 'renameItem', item, title: 'Revised chapter' });
+            expect((await chapters.editor.flush()).status).toBe('saved');
+            reopened.editor.apply({
+                type: 'setCourseSettings',
+                settings: { offeredModes: undefined },
+            });
+            expect((await reopened.editor.flush()).status).toBe('saved');
+            expect(reopened.writes).toEqual(['conflict', 'saved']);
+            expect(fixture.server.stored(ref.type, ref.id)).not.toHaveProperty('offeredModes');
+        },
+    );
+
     it('replays later edits after an acknowledged move and an unrelated save', async () => {
         const fixture = setup();
         const local = await fixture.open(memberA, MEMBER_REF, 'local');

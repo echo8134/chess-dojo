@@ -16,23 +16,25 @@ import { dojoCohorts, User } from '@/database/user';
 import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { CourseApi } from '../gateway';
 import { readItemFacts } from '../itemPgn';
-import { MILESTONE_TEXT_LIMIT } from '../model';
+import { MILESTONE_TEXT_LIMIT, OFFERED_MODES } from '../model';
 
 type GoType =
     'string' | 'int' | 'bool' | { slice: GoType } | { ptr: GoStruct } | { struct: GoStruct };
 interface GoField {
     type: GoType;
-    omitempty?: true;
+    omit?: 'omitempty' | 'omitzero';
 }
 /** A Go struct as its JSON tags describe it. Key order is the declaration order. */
 type GoStruct = Record<string, GoField>;
+
+const validOfferedModes = new Set<string>(OFFERED_MODES);
 
 const str: GoField = { type: 'string' };
 const int: GoField = { type: 'int' };
 const bool: GoField = { type: 'bool' };
 const sliceOf = (type: GoType): GoField => ({ type: { slice: type } });
 const strings = sliceOf('string');
-const omit = (field: GoField): GoField => ({ ...field, omitempty: true });
+const omit = (field: GoField): GoField => ({ ...field, omit: 'omitempty' });
 
 /** backend/database/requirement.go */
 const POSITION: GoStruct = {
@@ -101,6 +103,7 @@ const COURSE = {
     allowExport: omit(bool),
     revision: omit(str),
     defaultMode: omit(str),
+    offeredModes: { ...strings, omit: 'omitzero' },
     kind: omit(str),
     itemsKeyed: omit(bool),
     milestoneMode: omit(str),
@@ -142,6 +145,7 @@ interface GoCourse {
     allowExport: boolean;
     revision: string;
     defaultMode: string;
+    offeredModes: string[] | null;
     kind: string;
     itemsKeyed: boolean;
     milestoneMode: string;
@@ -235,11 +239,16 @@ function isEmpty(value: unknown): boolean {
     );
 }
 
+function omitted(field: GoField, value: unknown): boolean {
+    if (field.omit === 'omitzero') return value == null;
+    return field.omit === 'omitempty' && isEmpty(value);
+}
+
 /** json.Marshal of the struct: declaration order, empty `omitempty` fields left out. */
 function encodeStruct(spec: GoStruct, value: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [name, field] of Object.entries(spec)) {
-        if (field.omitempty && isEmpty(value[name])) continue;
+        if (omitted(field, value[name])) continue;
         out[name] = encodeValue(field.type, value[name]);
     }
     return out;
@@ -261,14 +270,17 @@ const utf8 = new TextEncoder();
 function itemBytes(spec: GoStruct, value: Record<string, unknown>): number {
     let total = 0;
     for (const [name, field] of Object.entries(spec)) {
-        if (field.omitempty && isEmpty(value[name])) continue;
-        total += utf8.encode(name).length + attributeBytes(field.type, value[name]);
+        if (omitted(field, value[name])) continue;
+        total +=
+            utf8.encode(name).length +
+            attributeBytes(field.type, value[name], field.omit === 'omitzero');
     }
     return total;
 }
 
-function attributeBytes(type: GoType, value: unknown): number {
-    if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) return 1;
+function attributeBytes(type: GoType, value: unknown, keepEmptyList = false): number {
+    if (value === null || value === '') return 1;
+    if (Array.isArray(value) && value.length === 0) return keepEmptyList ? 3 : 1;
     if (type === 'string') return utf8.encode(value as string).length;
     if (type === 'bool') return 1;
     if (type === 'int') return Math.ceil(String(Math.abs(value as number)).length / 2) + 1;
@@ -282,7 +294,7 @@ function attributeBytes(type: GoType, value: unknown): number {
     const fields = value as Record<string, unknown>;
     let total = 3;
     for (const [name, field] of Object.entries(spec)) {
-        if (field.omitempty && isEmpty(fields[name])) continue;
+        if (omitted(field, fields[name])) continue;
         total += 1 + utf8.encode(name).length + attributeBytes(field.type, fields[name]);
     }
     return total;
@@ -422,7 +434,11 @@ export function createFakeCourseServer(
         return found && structuredClone(found);
     };
     const encode = (course: GoCourse) => encodeStruct(COURSE, { ...course });
-    const store = (course: GoCourse) => courses.set(key(course.type, course.id), persisted(course));
+    const store = (course: GoCourse) =>
+        courses.set(key(course.type, course.id), {
+            ...persisted(course),
+            offeredModes: course.offeredModes,
+        });
     // json.Unmarshal of `null` into a struct leaves it as it is: the zero course.
     const decodeCourse = (body: unknown) =>
         decodeValue({ struct: COURSE }, JSON.parse(JSON.stringify(body ?? null))) as GoCourse;
@@ -520,6 +536,16 @@ export function createFakeCourseServer(
 
     /** set/main.go checkCourse. */
     function checkCourse(course: GoCourse) {
+        const modes = course.offeredModes ?? [];
+        if (
+            modes.some((mode) => !validOfferedModes.has(mode)) ||
+            new Set(modes).size !== modes.length
+        ) {
+            fail(
+                400,
+                'Invalid request: offeredModes must contain only read or solve, each at most once',
+            );
+        }
         if (!['', 'off', 'chapter', 'section'].includes(course.milestoneMode)) {
             fail(400, 'Invalid request: milestoneMode must be empty, off, chapter or section');
         }
@@ -667,6 +693,7 @@ export function createFakeCourseServer(
             allowExport: course.allowExport,
             revision: course.revision,
             defaultMode: course.defaultMode,
+            offeredModes: course.offeredModes,
             kind: course.kind,
             itemsKeyed: course.itemsKeyed,
             milestoneMode: course.milestoneMode,

@@ -211,6 +211,29 @@ describe('SolveBoard playing both sides', () => {
     });
 });
 
+describe('giving up a position', () => {
+    it('cancels the pending reply and leaves the board stopped without marking a solve', async () => {
+        const board = (givenUp: boolean) => (
+            <SolveBoard
+                pgn={PGN}
+                playBothSides={false}
+                givenUp={givenUp}
+                onStatus={onStatus}
+                onComplete={onComplete}
+            />
+        );
+        const view = render(board(false));
+        play('e2', 'e6');
+        view.rerender(board(true));
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        play('f7', 'f8');
+        expect(fake.current().fen).toBe(AFTER_QXE6);
+        expect(movable().color).toBeUndefined();
+        expect(fake.moves).toEqual([]);
+        expect(onComplete).not.toHaveBeenCalled();
+    });
+});
+
 describe('SolveBoard with an optional tail', () => {
     it('completes on a move carrying the optional NAG and then explores freely', () => {
         mount(PGN.replace('20. Qxe6+', '20. Qxe6+ $10'));

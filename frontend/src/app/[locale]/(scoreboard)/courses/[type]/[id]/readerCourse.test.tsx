@@ -1,3 +1,4 @@
+import { polgarPart1 } from '@/components/profile/trainingPlan/study/overviewFixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ModulePage from './[chapter]/[module]/page';
 import CourseLandingPage from './page';
@@ -24,7 +25,7 @@ vi.mock('./[chapter]/[module]/CoursePage', () => ({ CoursePage: () => null }));
 const params = (type: string, locale = 'en') =>
     Promise.resolve({ locale, type, id: 'c-123', chapter: '1', module: '2' });
 
-describe('a member course under the old course viewer', () => {
+describe('course routes under the old viewer', () => {
     beforeEach(() => {
         mocks.redirect.mockClear();
         mocks.hasAuthSession.mockReset().mockResolvedValue(true);
@@ -50,9 +51,26 @@ describe('a member course under the old course viewer', () => {
         );
     });
 
-    it('leaves every other course type in the old viewer', async () => {
+    it('redirects the public landing of a configured Dojo study before showing it', async () => {
+        mocks.hasAuthSession.mockResolvedValue(false);
+        mocks.getPublicCourse.mockResolvedValue({
+            course: { ...polgarPart1, offeredModes: ['solve'] },
+        });
+        await expect(CourseLandingPage({ params: params('STUDY', 'de') })).rejects.toThrow(
+            'NEXT_REDIRECT de /study/course/STUDY/c-123',
+        );
+    });
+
+    it('keeps a public Dojo study landing with neither setting', async () => {
+        mocks.hasAuthSession.mockResolvedValue(false);
+        mocks.getPublicCourse.mockResolvedValue({ course: polgarPart1 });
+        await expect(CourseLandingPage({ params: params('STUDY') })).resolves.toBeTruthy();
+        expect(mocks.redirect).not.toHaveBeenCalled();
+    });
+
+    it('leaves catalogue courses in the old viewer', async () => {
         await expect(CourseLandingPage({ params: params('OPENING') })).resolves.toBeTruthy();
-        await expect(ModulePage({ params: params('STUDY') })).resolves.toBeTruthy();
+        await expect(ModulePage({ params: params('ENDGAME') })).resolves.toBeTruthy();
         expect(mocks.redirect).not.toHaveBeenCalled();
     });
 });

@@ -5,6 +5,7 @@ import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { ReactNode, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EngineControlContext } from './engine/EngineControl';
+import MoveButton from './MoveButton';
 import { UnderboardPgnText } from './PgnText';
 
 type ScrollHandler = (child: HTMLElement | null) => void;
@@ -16,6 +17,7 @@ vi.mock('./Variation', () => ({
         return <div data-testid='variation' />;
     },
 }));
+vi.mock('../boardTools/underboard/share/MergeLineDialog', () => ({ MergeLineDialog: () => null }));
 vi.mock('./GameComment', () => ({ default: () => null }));
 vi.mock('./StartingPositionComments', () => ({ default: () => null }));
 vi.mock('./Result', () => ({ default: () => null }));
@@ -77,6 +79,22 @@ describe('UnderboardPgnText', () => {
         expect(screen.queryByRole('switch')).toBeNull();
         expect(mocks.variation).toHaveBeenCalledTimes(renders);
     });
+
+    it.each([true, false])(
+        'applies the export setting to the move menu (disabled: %s)',
+        (disableExport) => {
+            const chess = new Chess({ pgn: '1. e4 *' });
+            const [move] = chess.history();
+            renderWithIntl(
+                <ChessContext.Provider value={{ chess, config: { disableExport } }}>
+                    <MoveButton inline move={move} handleScroll={vi.fn()} />
+                </ChessContext.Provider>,
+            );
+            fireEvent.contextMenu(screen.getByTestId('pgn-text-move-button'));
+            const merge = screen.queryByRole('menuitem', { name: /merge line into game/i });
+            expect(Boolean(merge)).toBe(!disableExport);
+        },
+    );
 
     it('hands the moves one scroll handler for its whole life, across parent re-renders', () => {
         renderWithIntl(
