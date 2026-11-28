@@ -10,8 +10,9 @@ import {
     itemKey,
     largestItems,
     LoggedOp,
+    PendingOp,
     readCourse,
-    rebase,
+    rebase as rebasePending,
     sealOp,
     storedBytes,
 } from './courseDoc';
@@ -175,6 +176,18 @@ function ok(course: AdoptedCourse, op: LoggedOp): AdoptedCourse {
     const result = applyOp(course, op);
     if (!result.ok) throw new Error(`expected ok, got ${JSON.stringify(result.error)}`);
     return result.course;
+}
+
+function rebase(base: Course, theirs: Course, ops: LoggedOp[]) {
+    let draft = adopt(base);
+    const pending: PendingOp[] = [];
+    for (const op of ops) {
+        const result = applyOp(draft, op);
+        if (!result.ok) throw new Error(`expected ok, got ${JSON.stringify(result.error)}`);
+        pending.push(...result.effects);
+        draft = result.course;
+    }
+    return rebasePending(base, theirs, pending);
 }
 
 /** Fresh ids per test, so the expected ids read as literals. A delete seals what `seen` holds. */
@@ -1625,6 +1638,82 @@ describe('sealOp', () => {
 });
 
 describe('rebase', () => {
+    it('merges a new chapter side when the other author only adopted its legacy orientation', () => {
+        const base = stored([
+            {
+                name: 'Games',
+                modules: [mod({ id: 'M', boardOrientation: 'black', pgns: ['1. e4 *'] })],
+            },
+        ]);
+        const theirs = adopt(base);
+        const target = id('M/0');
+        expect(readCourse(theirs).sections[0].items[0].settings.side).toBe('black');
+        const side = sealer(theirs)({
+            type: 'setItemSettings',
+            items: [target],
+            settings: { side: 'white' },
+        });
+
+        const result = rebase(base, theirs, [side]);
+
+        expect(result.report).toEqual({ skipped: [], overwritten: [] });
+        expect(readCourse(result.course).sections[0].items[0].settings.side).toBe('white');
+    });
+
+    it('reports only fields whose saved value differs from the final replayed value', () => {
+        const base = layout();
+        const seal = sealer(base);
+        const target = id('A/0');
+        const theirs = ok(
+            ok(base, seal({ type: 'renameItem', item: target, title: 'Published title' })),
+            seal({
+                type: 'setItemSettings',
+                items: [target],
+                settings: { side: 'black', mode: 'lesson' },
+            }),
+        );
+        const { report } = rebase(base, theirs, [
+            seal({ type: 'renameItem', item: target, title: 'Temporary title' }),
+            seal({
+                type: 'setItemSettings',
+                items: [target],
+                settings: { mode: 'solve', side: 'white' },
+            }),
+            seal({ type: 'renameItem', item: target, title: 'Published title' }),
+            seal({ type: 'setItemSettings', items: [target], settings: { mode: 'lesson' } }),
+        ]);
+
+        expect(report).toEqual({
+            skipped: [],
+            overwritten: [],
+            overwrittenFields: [{ item: 'A/0', field: 'side', title: 'Published title' }],
+        });
+    });
+
+    it('keeps a chapter when adoption hides a change to its stored PGN', () => {
+        const base = stored([
+            { name: 'Games', modules: [mod({ id: 'M', pgns: ['[StudyKey ""]\n\n1. e4 *'] })] },
+        ]);
+        const theirs = structuredClone(base);
+        const pgns = theirs.chapters?.[0].modules[0].pgns;
+        if (!pgns) throw new Error('expected opening games');
+        const original = adopt(base);
+        const target = readCourse(original).sections[0].items[0];
+        pgns[0] = '1. e4 *';
+        expect(adopt(theirs)).toEqual(original);
+        const remove = sealer(original)({ type: 'deleteItems', items: [target.id] });
+
+        const result = rebase(base, theirs, [remove]);
+
+        expect(result.report.skipped).toEqual([
+            {
+                op: { type: 'deleteItems', items: [target.id] },
+                error: { kind: 'itemChanged', item: target.id, title: target.title },
+            },
+        ]);
+        expect(item(result.course, target.title).id).toBe(target.id);
+    });
+
     it('keeps a section when adoption hides another author’s change to a stored PGN slot', () => {
         const base = layout();
         const theirs = structuredClone(base);
@@ -1782,7 +1871,7 @@ describe('R2 rebase finds an item the base did not key by its text, never by its
 
     it('renames and deletes the items I saw after the admin form put a PGN first', () => {
         const base = legacy(['1. e4 *', '1. d4 *', '1. c4 *']);
-        const seal = sealer();
+        const seal = sealer(adopt(base));
         const rename = seal({ type: 'renameItem', item: id('M/1'), title: 'Queen pawn' });
         const remove = seal({ type: 'deleteItems', items: [id('M/2')] });
         const theirs = legacy(['1. Nf3 *', '1. e4 *', '1. d4 *', '1. c4 *']);
@@ -1793,10 +1882,13 @@ describe('R2 rebase finds an item the base did not key by its text, never by its
             ['M/1', 'Games 2', '1. e4 *'],
             ['M/2', 'Queen pawn', '1. d4 *'],
         ]);
-        expect(result.kept).toEqual([
+        expect(result.kept).toMatchObject([
             { ...rename, item: 'M/2' },
-            { ...remove, items: ['M/3'] },
+            { type: 'deleteItem', item: 'M/3' },
         ]);
+        const again = rebasePending(theirs, adopt(theirs), result.kept);
+        expect(again.report).toEqual({ skipped: [], overwritten: [] });
+        expect(rows(again.course)).toEqual(rows(result.course));
     });
 
     it('skips and reports an op whose item or anchor has no unique text match, and applies the rest', () => {
@@ -1891,7 +1983,7 @@ describe('R3 a missing `before` moves nothing that is already in place', () => {
                 },
             ]),
         );
-        const seal = sealer();
+        const seal = sealer(base);
         const pending = [
             seal({
                 type: 'moveItems',
@@ -1903,15 +1995,7 @@ describe('R3 a missing `before` moves nothing that is already in place', () => {
         const saved = pending.reduce(ok, base);
         expect(rows(saved).map(([, , text]) => text)).toEqual(['1. e4 *', '1. f4 *', '1. c4 *']);
         const result = rebase(base, saved, pending);
-        expect(result.report).toEqual({
-            skipped: [
-                {
-                    op: { type: 'deleteItems', items: ['M/1'] },
-                    error: { kind: 'missingItem', item: 'M/1' },
-                },
-            ],
-            overwritten: [],
-        });
+        expect(result.report).toEqual({ skipped: [], overwritten: [] });
         expect(result.course).toEqual(saved);
     });
 
