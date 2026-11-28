@@ -76,7 +76,8 @@ export interface UnsafeText {
     found: '{' | '}' | '[%';
 }
 
-export type TextResult = { ok: true } | { ok: false; error: UnsafeText };
+/** `released`: the board handle's binding has ended, so the board may hold another item. */
+export type TextResult = { ok: true } | { ok: false; error: UnsafeText | { kind: 'released' } };
 
 /** The lesson texts of one move. An empty string means the text is absent. */
 export interface MoveTexts {
@@ -218,8 +219,15 @@ export type ApplyResult =
 
 /** What a save conflict could not merge on its own. */
 export interface RebaseReport {
-    /** Ops whose target the other editor deleted, or that no longer name one item for certain. */
-    skipped: { op: EditOp | { type: 'boardEdit'; item: ItemId }; error: EditError }[];
+    /**
+     * Ops whose target the other editor deleted, or that no longer name one item for certain.
+     * A bulk op whose targets are partly gone applies to the rest and lists the gone ones here.
+     * `sectionChanged`: the section held content the delete did not cover.
+     */
+    skipped: {
+        op: EditOp | { type: 'boardEdit'; item: ItemId };
+        error: EditError | { kind: 'sectionChanged'; section: SectionId };
+    }[];
     /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
     overwritten: ItemId[];
 }
