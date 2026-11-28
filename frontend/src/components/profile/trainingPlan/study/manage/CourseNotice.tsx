@@ -1,13 +1,15 @@
 import { Alert, AlertTitle, Button, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
 import {
     CourseEditor,
     CourseOutline,
     EditError,
     EditorState,
     ItemId,
+    RebaseReport,
     SaveState,
+    SectionId,
     TooLarge,
 } from '../courseEditor';
 
@@ -36,6 +38,10 @@ export function kilobytes(t: Translate, bytes: number): string {
     return t('kilobytes', { value: Math.ceil(bytes / 1000) });
 }
 
+function shortTitle(title: string) {
+    return title.length > 65 ? title.slice(0, 64).trimEnd() + '…' : title;
+}
+
 /** The size refusal: the limit, the size, and the largest items. */
 export function tooLargeText(t: Translate, error: TooLarge): string {
     return t('tooLarge', {
@@ -43,7 +49,10 @@ export function tooLargeText(t: Translate, error: TooLarge): string {
         limit: kilobytes(t, error.limit),
         largest: error.largest
             .map((entry) =>
-                t('largestItem', { title: entry.title, size: kilobytes(t, entry.bytes) }),
+                t('largestItem', {
+                    title: shortTitle(entry.title),
+                    size: kilobytes(t, entry.bytes),
+                }),
             )
             .join(', '),
     });
@@ -63,8 +72,80 @@ export function editErrorText(t: Translate, error: EditError, outline: CourseOut
         case 'tooLarge':
             return tooLargeText(t, error);
         case 'invalid':
-            return error.message;
+            return t('errors.invalid');
     }
+}
+
+function invalidSaveText(t: Translate, message: string) {
+    const courseLimit = /^Invalid request: you can have at most (\d+) courses of your own$/.exec(
+        message,
+    );
+    if (courseLimit) return t('blocked.courseLimit', { limit: Number(courseLimit[1]) });
+    const nameLimit = /(?:name of|name must have) 1 to (\d+) characters/.exec(message);
+    const sectionLimit = /section name can have at most (\d+) characters/i.exec(message);
+    const corrections = [];
+    if (nameLimit) corrections.push(t('blocked.nameLength', { limit: Number(nameLimit[1]) }));
+    if (sectionLimit)
+        corrections.push(t('blocked.sectionNameLength', { limit: Number(sectionLimit[1]) }));
+    if (corrections.length) return corrections.join(' ');
+    if (
+        message === 'The course needs a name.' ||
+        message === 'Invalid request: course name cannot be empty'
+    )
+        return t('blocked.nameNeeded');
+    return t('blocked.invalidBody');
+}
+
+// A removed chapter or section can disappear from the outline before its conflict is shown.
+function outlineNames(
+    outline: CourseOutline,
+    previous?: { items: Map<ItemId, string>; sections: Map<SectionId, string> },
+) {
+    const items = new Map(previous?.items);
+    const sections = new Map(previous?.sections);
+    for (const section of outline.sections) {
+        sections.set(section.id, shortTitle(section.name));
+        for (const item of section.items) items.set(item.id, shortTitle(item.title));
+    }
+    return { outline, items, sections };
+}
+
+function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeof outlineNames>) {
+    const missing = new Set<ItemId>();
+    const unidentified = new Set<ItemId>();
+    const messages = new Set<string>();
+    for (const { error } of report.skipped) {
+        switch (error.kind) {
+            case 'missingItem':
+                missing.add(error.item);
+                break;
+            case 'unidentifiedItem':
+                unidentified.add(error.item);
+                break;
+            case 'sectionChanged':
+            case 'missingSection':
+                messages.add(
+                    t(
+                        error.kind === 'sectionChanged'
+                            ? 'report.sectionChanged'
+                            : 'report.missingSection',
+                        {
+                            name: names.sections.get(error.section) || t('contents.unnamedSection'),
+                        },
+                    ),
+                );
+                break;
+            default:
+                messages.add(editErrorText(t, error, names.outline));
+        }
+    }
+    const titles = (items: Set<ItemId>) =>
+        [...items].map((id) => names.items.get(id) || t('untitledChapter')).join(', ');
+    if (missing.size)
+        messages.add(t('report.missingItems', { count: missing.size, titles: titles(missing) }));
+    if (unidentified.size)
+        messages.add(t('report.unidentifiedItems', { titles: titles(unidentified) }));
+    return [...messages].join(' ');
 }
 
 interface Notice {
@@ -74,7 +155,7 @@ interface Notice {
     actions?: ReactNode;
 }
 
-function Actions({ children }: { children: ReactNode }) {
+export function Actions({ children }: { children: ReactNode }) {
     return (
         <Stack direction='row' sx={{ gap: 1, mt: 1.5 }}>
             {children}
@@ -88,17 +169,27 @@ export function CourseNotice({
     state,
     refusal,
     onDismissRefusal,
+    onDiscard,
 }: {
     editor: CourseEditor;
     state: EditorState;
     /** The last edit the session refused, until the member dismisses it. */
     refusal?: EditError;
     onDismissRefusal: () => void;
+    /** Leaves the page without the changes the server refused. */
+    onDiscard?: () => void;
 }) {
     const t = useTranslations('study.manage');
     const { save, report, outline } = state;
-    const titleOf = (item: ItemId) =>
-        outline.sections.flatMap((s) => s.items).find((view) => view.id === item)?.title ?? item;
+    const [names, setNames] = useState(() => outlineNames(outline));
+    if (names.outline !== outline) {
+        const sameCourse =
+            names.outline.ref.type === outline.ref.type && names.outline.ref.id === outline.ref.id;
+        const rememberRemoved =
+            sameCourse && (save.status !== 'saved' || report.skipped.length > 0);
+        setNames(outlineNames(outline, rememberRemoved ? names : undefined));
+    }
+    const titleOf = (item: ItemId) => names.items.get(item) || t('untitledChapter');
     const titles = (items: ItemId[]) => items.map(titleOf).join(', ');
     const notices: Notice[] = [];
 
@@ -108,7 +199,7 @@ export function CourseNotice({
             key: 'conflict',
             title: t('conflict.title'),
             body: [
-                skipped.length > 0 && t('conflict.skipped', { count: skipped.length }),
+                skipped.length > 0 && skippedText(t, save.report, names),
                 overwritten.length > 0 &&
                     t('conflict.overwritten', { titles: titles(overwritten) }),
                 save.uncertain && t('conflict.uncertain'),
@@ -156,19 +247,34 @@ export function CourseNotice({
         });
     } else if (save.status === 'blocked') {
         const reason = save.reason;
+        const discard = onDiscard && (
+            <Actions>
+                <Button
+                    variant='outlined'
+                    color='warning'
+                    size='small'
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={onDiscard}
+                >
+                    {t('blocked.discard')}
+                </Button>
+            </Actions>
+        );
         switch (reason.kind) {
             case 'tooLarge':
                 notices.push({
                     key: 'tooLarge',
                     title: t('blocked.tooLargeTitle'),
                     body: `${tooLargeText(t, reason)} ${t('blocked.notSaved')}`,
+                    actions: discard,
                 });
                 break;
             case 'invalid':
                 notices.push({
                     key: 'invalid',
                     title: t('blocked.invalidTitle'),
-                    body: `${reason.message} ${t('blocked.notSaved')}`,
+                    body: `${invalidSaveText(t, reason.message)} ${t('blocked.notSaved')}`,
+                    actions: discard,
                 });
                 break;
             case 'forbidden':
@@ -176,6 +282,7 @@ export function CourseNotice({
                     key: 'forbidden',
                     title: t('blocked.forbiddenTitle'),
                     body: t('blocked.forbiddenBody'),
+                    actions: discard,
                 });
                 break;
             case 'notFound':
@@ -183,6 +290,7 @@ export function CourseNotice({
                     key: 'notFound',
                     title: t('blocked.notFoundTitle'),
                     body: t('blocked.notFoundBody'),
+                    actions: discard,
                 });
                 break;
             case 'unreadableItem':
@@ -211,11 +319,9 @@ export function CourseNotice({
         notices.push({
             key: 'report',
             title:
-                report.skipped.length > 0
-                    ? t('report.skippedTitle', { count: report.skipped.length })
-                    : t('report.overwrittenTitle'),
+                report.skipped.length > 0 ? t('report.skippedTitle') : t('report.overwrittenTitle'),
             body: [
-                report.skipped.length > 0 && t('report.skipped'),
+                report.skipped.length > 0 && skippedText(t, report, names),
                 report.overwritten.length > 0 &&
                     t('report.overwritten', { titles: titles(report.overwritten) }),
             ]
@@ -259,13 +365,20 @@ export function CourseNotice({
     if (notices.length === 0) return null;
     return (
         <Stack sx={{ gap: 1.5 }} data-testid='course-notice'>
-            {notices.map((notice) => (
-                <Alert key={notice.key} severity='warning' variant='outlined'>
-                    <AlertTitle>{notice.title}</AlertTitle>
-                    <Typography variant='body2'>{notice.body}</Typography>
-                    {notice.actions}
-                </Alert>
+            {notices.map(({ key, ...notice }) => (
+                <NoticeAlert key={key} {...notice} />
             ))}
         </Stack>
+    );
+}
+
+/** One notice of the page: what happened, and what the member can do about it. */
+export function NoticeAlert({ title, body, actions }: Omit<Notice, 'key'>) {
+    return (
+        <Alert severity='warning' variant='outlined' sx={{ overflowWrap: 'anywhere' }}>
+            <AlertTitle>{title}</AlertTitle>
+            <Typography variant='body2'>{body}</Typography>
+            {actions}
+        </Alert>
     );
 }

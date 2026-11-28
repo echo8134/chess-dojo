@@ -5,43 +5,50 @@ import { useRouter } from '@/hooks/useRouter';
 import { Add, LockOutlined, PublicOutlined, Tune, UploadFile } from '@mui/icons-material';
 import { Button, Card, Divider, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
     canCreateCourse,
     canEditCourse,
     CourseRef,
     CourseSummary,
+    deleteCourse,
     listMyCourses,
     newCourse,
 } from './courseEditor';
+import { DeleteCourseButton } from './manage/DeleteCourseButton';
 import { handOver } from './manage/sessionHandoff';
 
 const readerHref = (ref: CourseRef) => `/study/course/${ref.type}/${ref.id}`;
 
+/** The server refuses a member's new course past this many of their own. Admins have no limit. */
+const MEMBER_COURSE_LIMIT = 20;
+
 /** The member's own courses, with a way to start a new one. */
 export function MyCoursesBlock({ user }: { user: User }) {
+    return <AccountCourses key={user.username} user={user} />;
+}
+
+function AccountCourses({ user }: { user: User }) {
     const t = useTranslations('study.overview');
     const api = useApi();
     const router = useRouter();
     const [courses, setCourses] = useState<CourseSummary[] | 'failed'>();
-    // Read the API and the user through a ref so user updates do not list the courses again.
-    const deps = useRef({ api, user });
-    deps.current = { api, user };
-    const username = user.username;
+    const [listDeps] = useState(() => ({ api, user }));
     const canCreate = canCreateCourse(user, 'personal');
 
     useEffect(() => {
         let cancelled = false;
-        void listMyCourses(deps.current).then((result) => {
+        void listMyCourses(listDeps).then((result) => {
             if (!cancelled) setCourses(result.ok ? result.courses : 'failed');
         });
         return () => {
             cancelled = true;
         };
-    }, [username]);
+    }, [listDeps]);
 
     if (!courses) return null;
     if (courses !== 'failed' && courses.length === 0 && !canCreate) return null;
+    const atLimit = courses !== 'failed' && !user.isAdmin && courses.length >= MEMBER_COURSE_LIMIT;
 
     const startCourse = () => {
         const created = newCourse({ api, user }, { family: 'personal', name: '' });
@@ -55,7 +62,12 @@ export function MyCoursesBlock({ user }: { user: User }) {
             <Stack direction='row' sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
                 <Typography variant='h6'>{t('myCourses')}</Typography>
                 {canCreate && (
-                    <Button size='small' startIcon={<Add />} onClick={startCourse}>
+                    <Button
+                        size='small'
+                        startIcon={<Add />}
+                        onClick={startCourse}
+                        disabled={atLimit}
+                    >
                         {t('newCourse')}
                     </Button>
                 )}
@@ -63,6 +75,15 @@ export function MyCoursesBlock({ user }: { user: User }) {
             <Typography variant='body2' sx={{ color: 'text.secondary', mb: 0.5 }}>
                 {t('myCoursesCaption')}
             </Typography>
+            {canCreate && atLimit && (
+                <Typography
+                    variant='body2'
+                    sx={{ color: 'text.secondary', mb: 0.5 }}
+                    data-testid='reader-course-limit'
+                >
+                    {t('courseLimit', { count: courses.length, limit: MEMBER_COURSE_LIMIT })}
+                </Typography>
+            )}
             {courses === 'failed' ? (
                 <Typography variant='body2' sx={{ color: 'text.secondary', py: 1.5 }}>
                     {t('ownCoursesFailed')}
@@ -115,7 +136,7 @@ export function MyCoursesBlock({ user }: { user: User }) {
                             {canEditCourse(user, {
                                 ...course.ref,
                                 owner: user.username,
-                            }) && (
+                            }) ? (
                                 <Button
                                     size='small'
                                     startIcon={<Tune />}
@@ -124,6 +145,20 @@ export function MyCoursesBlock({ user }: { user: User }) {
                                 >
                                     {t('manage')}
                                 </Button>
+                            ) : (
+                                // Manage offers Delete. An owner who may no longer edit deletes here.
+                                <DeleteCourseButton
+                                    name={course.name}
+                                    label={t('delete')}
+                                    onDelete={() => deleteCourse({ api, user }, course.ref)}
+                                    onDeleted={() =>
+                                        setCourses((list) =>
+                                            Array.isArray(list)
+                                                ? list.filter((c) => c.ref.id !== course.ref.id)
+                                                : list,
+                                        )
+                                    }
+                                />
                             )}
                             <Button
                                 size='small'

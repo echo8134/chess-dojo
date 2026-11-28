@@ -1,18 +1,45 @@
 import { Course, CourseModuleType, CourseStatus, CourseType } from '@/database/course';
 import { SubscriptionStatus, User } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { GridApiPro, gridRowNodeSelector, useGridApiRef } from '@mui/x-data-grid-pro';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { useNavigationGuard } from 'next-navigation-guard';
+import { RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { newCourse, readCourse } from '../courseEditor';
+import { courseStore, deleteCourse, newCourse, openCourse, readCourse } from '../courseEditor';
 import { createFakeCourseServer, FakeCourseServer } from '../courseEditor/testing/fakeCourseServer';
 import { CourseManagePage } from './CourseManagePage';
 import { handOver } from './sessionHandoff';
+
+type GuardOptions = Parameters<typeof useNavigationGuard>[0];
 
 const mocks = vi.hoisted(() => ({
     server: undefined as unknown as FakeCourseServer,
     user: undefined as unknown as User,
     push: vi.fn(),
+    guard: undefined as GuardOptions | undefined,
+    grid: undefined as RefObject<GridApiPro | null> | undefined,
 }));
+
+vi.mock('next-navigation-guard', () => ({
+    useNavigationGuard: (options: GuardOptions) => {
+        mocks.guard = options;
+        return { active: false, accept: vi.fn(), reject: vi.fn() };
+    },
+}));
+// The contents grid's API, to drop rows the way a drag does.
+vi.mock('@mui/x-data-grid-pro', async (importOriginal) => {
+    const real = await importOriginal<{ useGridApiRef: typeof useGridApiRef }>();
+    return {
+        ...real,
+        useGridApiRef: () => {
+            const ref = real.useGridApiRef();
+            mocks.grid = ref;
+            return ref;
+        },
+    };
+});
 
 const api = () => mocks.server.api(() => mocks.user);
 
@@ -102,6 +129,20 @@ function stored() {
     return readCourse(course);
 }
 
+/** The stored course as the server holds it. */
+function serverCourse(ref: { type: string; id: string } = REF): Course {
+    const course = mocks.server.stored(ref.type, ref.id);
+    if (!course) throw new Error('not stored');
+    return course;
+}
+
+/** Another page of the app asks to open, through the page's navigation guard. */
+function otherPage() {
+    const confirm = mocks.guard?.confirm;
+    if (!confirm) throw new Error('no navigation guard');
+    return confirm({ to: '/games', type: 'push' });
+}
+
 function storedItem(title: string) {
     const found = stored()
         .sections.flatMap((s) => s.items)
@@ -121,8 +162,8 @@ function choose(combobox: HTMLElement, option: string) {
     fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
 }
 
-async function openPage() {
-    renderWithIntl(<CourseManagePage courseRef={REF} />);
+async function openPage(ref = REF) {
+    renderWithIntl(<CourseManagePage courseRef={ref} />);
     await screen.findByText('Problem 1');
 }
 
@@ -348,7 +389,7 @@ describe('CourseManagePage', () => {
         const refusal = await within(dialog).findByTestId('add-too-large');
         expect(refusal.textContent).toMatch(/400 KB/);
         expect(refusal.textContent).toMatch(/Long vs Comment/);
-        expect(refusal.textContent).toMatch(/more than one course/);
+        expect(refusal.textContent).toMatch(/another course/);
         expect(screen.queryByText('Long vs Comment')).toBeNull();
     });
 
@@ -397,9 +438,7 @@ describe('CourseManagePage', () => {
             await waitFor(() =>
                 expect(screen.getByTestId('course-save-state').textContent).toBe('Saved'),
             );
-            expect(screen.getByTestId('course-notice').textContent).toMatch(
-                /1 change could not be applied/i,
-            );
+            expect(screen.getByTestId('course-notice').textContent).toMatch(/review the chapters/i);
             expect(screen.getByText('Theirs')).toBeTruthy();
             expect(screen.queryByText('Problem 2')).toBeNull();
         });
@@ -434,5 +473,730 @@ describe('CourseManagePage', () => {
         ).toBe('Untitled course');
         // The reader cannot open a course the server does not hold yet.
         expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+    });
+
+    it('commits the course name on Enter and restores it on Escape', async () => {
+        await openPage();
+        const title = screen.getByRole<HTMLInputElement>('textbox', { name: 'Course name' });
+
+        fireEvent.change(title, { target: { value: 'Not this' } });
+        fireEvent.keyDown(title, { key: 'Escape' });
+        expect(title.value).toBe('Polgar mates');
+        expect(screen.getByTestId('course-save-state').textContent).toBe('Saved');
+
+        title.focus();
+        fireEvent.change(title, { target: { value: 'Polgar endgames' } });
+        fireEvent.keyDown(title, { key: 'Enter' });
+        expect(screen.getByTestId('course-save-state').textContent).toBe('Unsaved changes');
+        await done();
+        expect(stored().settings.name).toBe('Polgar endgames');
+    });
+
+    it('renames the selected chapter', async () => {
+        await openPage();
+        fireEvent.click(rowOf('Problem 3'));
+        const name = within(screen.getByTestId('selected-item')).getByRole('textbox', {
+            name: 'Name',
+        });
+        fireEvent.change(name, { target: { value: 'Back-rank mate' } });
+        fireEvent.blur(name);
+        await done();
+        expect(stored().sections[0].items.map((view) => view.title)).toEqual([
+            'Problem 1',
+            'Problem 2',
+            'Back-rank mate',
+        ]);
+    });
+
+    it('counts a title being typed as unsaved until it is committed', async () => {
+        await openPage();
+        const title = screen.getByRole('textbox', { name: 'Course name' });
+        title.focus();
+        fireEvent.change(title, { target: { value: 'Edited title' } });
+
+        expect(screen.getByTestId('course-save-state').textContent).toBe('Unsaved changes');
+        const unload = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(unload);
+        expect(unload.defaultPrevented).toBe(true);
+        expect(guards()).toBe(true);
+    });
+
+    it('keeps a title typed for a chapter another editor removed off every other chapter', async () => {
+        await openPage();
+        fireEvent.click(rowOf('Problem 2'));
+        const name = within(screen.getByTestId('selected-item')).getByRole<HTMLInputElement>(
+            'textbox',
+            { name: 'Name' },
+        );
+        expect(name.value).toBe('Problem 2');
+        const theirs = serverCourse();
+        theirs.chapters?.[0].modules[0].pgns?.splice(1, 1);
+        expect(mocks.server.put(admin, theirs).status).toBe(200);
+        // An unrelated save meets their version and takes it in while the title is typed.
+        const course = screen.getByRole('textbox', { name: 'Course name' });
+        fireEvent.change(course, { target: { value: 'Other pending change' } });
+        fireEvent.blur(course);
+        name.focus();
+        fireEvent.change(name, { target: { value: 'Meant for Problem 2' } });
+        await waitFor(() => expect(screen.queryByText('Problem 2')).toBeNull(), { timeout: 6000 });
+
+        expect(screen.getByTestId('course-notice').textContent).toMatch(/no longer exists/);
+        fireEvent.blur(
+            within(screen.getByTestId('selected-item')).getByRole('textbox', { name: 'Name' }),
+        );
+        await done();
+        expect(stored().sections[0].items.map((view) => view.title)).toEqual([
+            'Problem 1',
+            'Problem 3',
+        ]);
+    }, 12_000);
+
+    it('tells the author why a chapter title was refused and keeps it for correcting', async () => {
+        await openPage();
+        const name = within(screen.getByTestId('selected-item')).getByRole<HTMLInputElement>(
+            'textbox',
+            { name: 'Name' },
+        );
+        fireEvent.change(name, { target: { value: 'x'.repeat(450_000) } });
+        fireEvent.blur(name);
+
+        expect(screen.getByTestId('course-notice').textContent).toMatch(/400 KB/);
+        expect(name.value).toHaveLength(450_000);
+        fireEvent.keyDown(name, { key: 'Escape' });
+        expect(name.value).toBe('Problem 1');
+    });
+
+    it('saves before Preview and stays on the page while the course cannot be saved', async () => {
+        await openPage();
+        choose(within(rowOf('Problem 2')).getByRole('combobox', { name: 'Mode' }), 'Solve');
+        const field = screen.getByRole('textbox', { name: 'Course name' });
+        fireEvent.change(field, { target: { value: '' } });
+        fireEvent.blur(field);
+
+        fireEvent.click(screen.getByRole('link', { name: 'Preview' }));
+        await waitFor(() =>
+            expect(screen.getByTestId('course-notice').textContent).toMatch(/needs a name/),
+        );
+        expect(mocks.push).not.toHaveBeenCalled();
+        expect(
+            within(rowOf('Problem 2')).getByRole('combobox', { name: 'Mode' }),
+        ).toHaveTextContent('Solve');
+
+        fireEvent.change(field, { target: { value: 'Polgar mates' } });
+        fireEvent.blur(field);
+        fireEvent.click(screen.getByRole('link', { name: 'Preview' }));
+        await waitFor(() =>
+            expect(mocks.push).toHaveBeenCalledWith('/study/course/MEMBER/member.polgar-0001'),
+        );
+        expect(storedItem('Problem 2').settings.mode).toBe('solve');
+    });
+
+    it('saves before Edit moves and comments opens the chapter in the reader', async () => {
+        await openPage();
+        fireEvent.click(rowOf('Problem 2'));
+        choose(within(rowOf('Problem 2')).getByRole('combobox', { name: 'Mode' }), 'Memorize');
+
+        fireEvent.click(screen.getByRole('link', { name: 'Edit moves and comments' }));
+        await waitFor(() => expect(mocks.push).toHaveBeenCalled());
+        const chapter = storedItem('Problem 2');
+        expect(mocks.push).toHaveBeenCalledWith(
+            `/study/course/MEMBER/member.polgar-0001?item=${encodeURIComponent(chapter.key)}&edit=1`,
+        );
+        expect(chapter.settings.mode).toBe('memorize');
+    });
+
+    it('asks before another page replaces changes that cannot be saved', async () => {
+        await openPage();
+        const field = screen.getByRole('textbox', { name: 'Course name' });
+        fireEvent.change(field, { target: { value: '' } });
+        fireEvent.blur(field);
+        expect(guards()).toBe(true);
+
+        let leaving = otherPage();
+        let dialog = await screen.findByRole('dialog');
+        expect(dialog.textContent).toMatch(/not saved/);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }));
+        await expect(leaving).resolves.toBe(false);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+        leaving = otherPage();
+        dialog = await screen.findByRole('dialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Leave without saving' }));
+        await expect(leaving).resolves.toBe(true);
+    });
+
+    it('lets another page open without asking once the changes are saved', async () => {
+        await openPage();
+        choose(within(rowOf('Problem 2')).getByRole('combobox', { name: 'Mode' }), 'Solve');
+
+        await expect(otherPage()).resolves.toBe(true);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(storedItem('Problem 2').settings.mode).toBe('solve');
+    });
+
+    it('reads a course New course created from the server once it is saved and left', async () => {
+        const created = newCourse({ api: api(), user: member }, { family: 'personal', name: '' });
+        if (!created.ok) throw new Error(created.error);
+        const { ref } = created.editor;
+        handOver(created.editor);
+        renderWithIntl(<CourseManagePage courseRef={ref} />);
+        const input = await screen.findByRole('textbox', { name: 'Course name' });
+        fireEvent.change(input, { target: { value: 'First' } });
+        fireEvent.blur(input);
+        await done();
+        cleanup();
+
+        const saved = serverCourse(ref);
+        expect(mocks.server.put(admin, { ...saved, name: 'Changed elsewhere' }).status).toBe(200);
+        renderWithIntl(<CourseManagePage courseRef={ref} />);
+        const field = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Course name' });
+        expect(field.value).toBe('Changed elsewhere');
+    });
+
+    it('retires a directly opened course after another tab deletes it', async () => {
+        const ref = { ...REF, id: 'member.opened-directly' };
+        mocks.server.seed({ ...polgar(), ...ref });
+        await openPage(ref);
+        expect(screen.getByRole('link', { name: 'Preview' })).toBeVisible();
+        await act(async () => {
+            expect(await deleteCourse({ api: api(), user: member }, ref)).toEqual({ ok: true });
+        });
+        expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+        expect(screen.getByTestId('course-save-state')).toBeEmptyDOMElement();
+    });
+
+    it.each([503, 403, 404, 'blocked'] as const)(
+        'checks availability after a direct open when the next read answers %s',
+        async (answer) => {
+            const ref = { ...REF, id: `member.direct-${answer}` };
+            mocks.server.seed({ ...polgar(), ...ref });
+            const opened = mocks.server.get(member, ref.type, ref.id);
+            const get = vi
+                .spyOn(mocks.server, 'get')
+                .mockReturnValueOnce(opened)
+                .mockReturnValueOnce(
+                    answer === 'blocked'
+                        ? { status: 200, body: { course: serverCourse(ref), isBlocked: true } }
+                        : { status: answer, body: {} },
+                );
+            try {
+                await openPage(ref);
+                await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+                if (answer === 503) {
+                    expect(screen.getByRole('link', { name: 'Preview' })).toBeVisible();
+                    expect(screen.getByTestId('course-save-state')).toHaveTextContent('Saved');
+                } else {
+                    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+                    expect(screen.getByTestId('course-save-state')).toBeEmptyDOMElement();
+                }
+            } finally {
+                get.mockRestore();
+            }
+        },
+    );
+
+    it('keeps the draft but retires the reader links and delete action when the store drops its course', async () => {
+        await courseStore.refresh(api(), REF);
+        const page = renderWithIntl(<CourseManagePage courseRef={REF} />);
+        await screen.findByText('Problem 1');
+        fireEvent.change(chapterField(), { target: { value: 'My unfinished name' } });
+        await act(async () => {
+            expect(await deleteCourse({ api: api(), user: member }, REF)).toEqual({ ok: true });
+        });
+        expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Edit moves and comments' })).toBeDisabled();
+        expect(screen.queryByRole('button', { name: 'Delete course' })).toBeNull();
+        expect(chapterField()).toHaveValue('My unfinished name');
+        expect(screen.getByTestId('course-save-state')).toHaveTextContent('Unsaved changes');
+        expect(guards()).toBe(true);
+        mocks.user = lapsed;
+        page.rerender(<CourseManagePage courseRef={REF} />);
+        expect(screen.getByRole('alert')).toHaveTextContent('This course does not exist');
+        expect(screen.queryByText(/no saved version/)).toBeNull();
+    });
+
+    it.each([403, 'blocked'] as const)(
+        'keeps reader actions through transient refresh errors and restores them after another save (%s)',
+        async (denial) => {
+            await courseStore.refresh(api(), REF);
+            const remote = await openCourse({ api: api(), user: member }, REF);
+            if (!remote.ok) throw Error(remote.error);
+            await openPage();
+            mocks.server.schedule({ kind: 'fail', status: 503 }, 'GET');
+            await act(async () => {
+                await expect(courseStore.refresh(api(), REF)).rejects.toBeDefined();
+            });
+            expect(screen.getByRole('link', { name: 'Preview' })).toBeVisible();
+            const get = vi.spyOn(mocks.server, 'get');
+            try {
+                if (denial === 403) {
+                    get.mockReturnValue({ status: 403, body: {} });
+                } else {
+                    get.mockReturnValue({
+                        status: 200,
+                        body: { course: serverCourse(), isBlocked: true },
+                    });
+                }
+                await act(async () => {
+                    const refresh = courseStore.refresh(api(), REF);
+                    if (denial === 403) await expect(refresh).rejects.toBeDefined();
+                    else await refresh;
+                });
+                expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+                expect(screen.getByTestId('course-save-state')).toBeEmptyDOMElement();
+                expect(screen.queryByRole('button', { name: 'Delete course' })).toBeNull();
+                await act(async () => {
+                    remote.editor.apply({
+                        type: 'setCourseSettings',
+                        settings: { name: 'Saved again' },
+                    });
+                    expect((await remote.editor.flush()).status).toBe('saved');
+                });
+                expect(screen.getByRole('link', { name: 'Preview' })).toBeVisible();
+                expect(screen.getByRole('link', { name: 'Edit moves and comments' })).toBeVisible();
+            } finally {
+                get.mockRestore();
+            }
+        },
+    );
+
+    it('offers discard and removes dead reader and delete actions after a remote deletion', async () => {
+        await openPage();
+        expect(mocks.server.delete(member, REF.type, REF.id).status).toBe(200);
+        fireEvent.change(titleField(), { target: { value: 'My pending title' } });
+        fireEvent.blur(titleField());
+        fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+        await screen.findByText('This course no longer exists');
+        expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+        expect(screen.queryByRole('button', { name: 'Delete course' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Discard changes and leave' }));
+        expect(mocks.push).toHaveBeenCalledWith('/study');
+        expect(mocks.server.stored(REF.type, REF.id)).toBeUndefined();
+    });
+
+    it('offers to discard a new course the server refuses at the course limit', async () => {
+        for (let i = 2; i <= 20; i++) {
+            const answer = mocks.server.put(member, {
+                ...polgar(),
+                id: `member.course-${i}`,
+                chapters: [],
+            });
+            expect(answer.status).toBe(200);
+        }
+        const created = newCourse({ api: api(), user: member }, { family: 'personal', name: '' });
+        if (!created.ok) throw new Error(created.error);
+        const { ref } = created.editor;
+        handOver(created.editor);
+        renderWithIntl(<CourseManagePage courseRef={ref} />);
+        const input = await screen.findByRole('textbox', { name: 'Course name' });
+        fireEvent.change(input, { target: { value: 'One too many' } });
+        fireEvent.blur(input);
+        fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+        const notice = await screen.findByTestId('course-notice');
+        await waitFor(() => expect(notice.textContent).toMatch(/at most 20 courses/));
+        expect(mocks.push).not.toHaveBeenCalled();
+        fireEvent.click(within(notice).getByRole('button', { name: 'Discard changes and leave' }));
+        expect(mocks.push).toHaveBeenCalledWith('/study');
+        cleanup();
+
+        renderWithIntl(<CourseManagePage courseRef={ref} />);
+        expect((await screen.findByTestId('course-open-failed')).textContent).toMatch(
+            /does not exist/,
+        );
+    });
+
+    it('deletes the course after confirmation', async () => {
+        await openPage();
+        fireEvent.click(screen.getByRole('button', { name: 'Delete course' }));
+        const dialog = screen.getByRole('dialog');
+        expect(dialog.textContent).toMatch(/Delete Polgar mates\?/);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+
+        await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/study'));
+        expect(mocks.server.stored(REF.type, REF.id)).toBeUndefined();
+    });
+
+    it('keeps the delete dialog open with the reason when deleting fails, and tries again', async () => {
+        await openPage();
+        mocks.server.schedule({ kind: 'fail', status: 500 }, 'DELETE');
+        fireEvent.click(screen.getByRole('button', { name: 'Delete course' }));
+        const dialog = screen.getByRole('dialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+
+        await waitFor(() => expect(dialog.textContent).toMatch(/confirm the deletion/i));
+        expect(mocks.server.stored(REF.type, REF.id)).toBeTruthy();
+        expect(mocks.push).not.toHaveBeenCalled();
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+        await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/study'));
+        expect(mocks.server.stored(REF.type, REF.id)).toBeUndefined();
+    });
+
+    it('stops offering edits when the owner can no longer edit, and still offers Delete', async () => {
+        const page = renderWithIntl(<CourseManagePage courseRef={REF} />);
+        await screen.findByText('Problem 1');
+        mocks.user = { ...member, subscriptionStatus: SubscriptionStatus.Canceled };
+        page.rerender(<CourseManagePage courseRef={REF} />);
+
+        expect(await screen.findByText(/can no longer edit this course/)).toBeTruthy();
+        expect(screen.queryByRole('textbox', { name: 'Course name' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Add chapters' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Delete course' }));
+        fireEvent.click(
+            within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete course' }),
+        );
+        await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/study'));
+        expect(mocks.server.stored(REF.type, REF.id)).toBeUndefined();
+    });
+
+    it('offers a drag handle on each chapter', async () => {
+        await openPage();
+        for (const title of ['Problem 1', 'Problem 2', 'Problem 3', 'Problem 4']) {
+            expect(rowOf(title).querySelector('[data-field="__reorder__"]')).toBeTruthy();
+        }
+    });
+
+    it('drops the checked chapters together before the row the dragged one landed on', async () => {
+        const course = serverCourse();
+        course.chapters?.[0].modules[0].pgns?.push(item('px', 'Fourth'), item('py', 'Fifth'));
+        expect(mocks.server.put(member, course).status).toBe(200);
+        await openPage();
+        for (const title of ['Problem 1', 'Problem 2']) {
+            fireEvent.click(within(rowOf(title)).getByRole('checkbox'));
+        }
+        const ref = mocks.grid;
+        const grid = ref?.current;
+        if (!ref || !grid) throw new Error('no grid');
+        await act(async () => {
+            await grid.setRowPosition('item:p1', 'item:px', 'above');
+            const section = gridRowNodeSelector(ref, 'section:s1');
+            const order = section && 'children' in section ? section.children : [];
+            // The grid has moved only the dragged row.
+            expect(order).toEqual(['item:p2', 'item:p3', 'item:p1', 'item:px', 'item:py']);
+            const row = grid.getRow<object>('item:p1');
+            if (!row) throw new Error('no row');
+            grid.publishEvent('rowOrderChange', {
+                row,
+                oldIndex: 0,
+                targetIndex: order.indexOf('item:p1'),
+                oldParent: 'section:s1',
+                newParent: 'section:s1',
+            });
+        });
+        await done();
+        expect(stored().sections[0].items.map((view) => view.id)).toEqual([
+            'p3',
+            'p1',
+            'p2',
+            'px',
+            'py',
+        ]);
+    });
+
+    const titleField = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Course name' });
+    const chapterField = () =>
+        within(screen.getByTestId('selected-item')).getByRole<HTMLInputElement>('textbox', {
+            name: 'Name',
+        });
+    const lapsed = { ...member, subscriptionStatus: SubscriptionStatus.Canceled };
+
+    function guards(to = '/games', type: 'push' | 'beforeunload' = 'push') {
+        const enabled = mocks.guard?.enabled;
+        return typeof enabled === 'function' ? enabled({ to, type }) : enabled;
+    }
+
+    it('opens only the selected chapter in edit mode', async () => {
+        await openPage();
+        fireEvent.click(rowOf('Problem 2'));
+        expect(screen.getByRole('link', { name: 'Edit moves and comments' })).toHaveAttribute(
+            'href',
+            `/study/course/MEMBER/member.polgar-0001?item=${encodeURIComponent(storedItem('Problem 2').key)}&edit=1`,
+        );
+        expect(screen.getByRole('link', { name: 'Preview' })).toHaveAttribute(
+            'href',
+            '/study/course/MEMBER/member.polgar-0001',
+        );
+    });
+
+    it('allows clean navigation and leaves Ctrl-click and external new tabs to the browser', async () => {
+        await openPage();
+        expect(guards()).toBe(false);
+        fireEvent.change(titleField(), { target: { value: 'Pending title' } });
+        expect(guards()).toBe(true);
+        expect(guards('https://shop.chessdojo.club')).toBe(false);
+        expect(guards('/profile?view=progress')).toBe(false);
+        expect(
+            fireEvent.click(screen.getByRole('link', { name: 'Preview' }), { ctrlKey: true }),
+        ).toBe(true);
+        expect(mocks.push).not.toHaveBeenCalled();
+    });
+
+    it('keeps the remote rename after the author types and erases a typo', async () => {
+        await openPage();
+        const remote = serverCourse();
+        const games = remote.chapters?.[0].modules[0].pgns;
+        if (!games) throw Error('No games in fixture');
+        games[0] = item('p1', 'Remote title');
+        expect(mocks.server.put(admin, remote).status).toBe(200);
+        fireEvent.change(titleField(), { target: { value: 'My course rename' } });
+        fireEvent.blur(titleField());
+        chapterField().focus();
+        fireEvent.change(chapterField(), { target: { value: 'Mistype' } });
+        fireEvent.change(chapterField(), { target: { value: 'Problem 1' } });
+        await screen.findByText('Remote title', {}, { timeout: 6000 });
+        expect(chapterField()).toHaveValue('Remote title');
+        fireEvent.blur(chapterField());
+        await done();
+        expect(stored().sections[0].items[0].title).toBe('Remote title');
+    }, 10000);
+
+    it('retains refused text while editing a different chapter', async () => {
+        await openPage();
+        const huge = 'z'.repeat(450_000);
+        fireEvent.change(chapterField(), { target: { value: huge } });
+        fireEvent.blur(chapterField());
+        fireEvent.click(rowOf('Problem 2'));
+        expect(chapterField()).toHaveValue('Problem 2');
+        expect(screen.getByTestId('course-save-state')).toHaveTextContent('Unsaved changes');
+        fireEvent.click(rowOf('Problem 1'));
+        expect(chapterField().value.length).toBe(huge.length);
+        fireEvent.keyDown(chapterField(), { key: 'Escape' });
+        expect(guards()).toBe(false);
+    });
+
+    it.each(['Add section', 'Chapters open in'])(
+        'explains the size refusal from %s',
+        async (action) => {
+            mocks.server.seed({ ...polgar(), description: 'x'.repeat(410000) });
+            await openPage();
+            if (action === 'Add section')
+                fireEvent.click(screen.getByRole('button', { name: action }));
+            else choose(screen.getByRole('combobox', { name: action }), 'Memorize');
+            expect(screen.queryByTestId('course-notice')).toHaveTextContent(/400 KB/);
+            expect(stored().sections).toHaveLength(2);
+            expect(stored().settings.defaultMode).toBeUndefined();
+        },
+    );
+
+    it('keeps a refused section rename in its dialog and accepts a correction', async () => {
+        await openPage();
+        fireEvent.click(screen.getByRole('button', { name: 'Actions for Mate in one' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+        const dialog = within(screen.getByRole('dialog'));
+        const input = dialog.getByRole<HTMLInputElement>('textbox', { name: 'Section name' });
+        fireEvent.change(input, { target: { value: 'r'.repeat(450000) } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+        expect(screen.queryByRole('dialog')).toBeVisible();
+        expect(input.value.length).toBe(450000);
+        expect(dialog.getByRole('alert')).toHaveTextContent(/400 KB/);
+        expect(dialog.getByRole('alert')).toHaveTextContent(/shorten the section name/i);
+        fireEvent.change(input, { target: { value: 'Mates' } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+        await done();
+        expect(stored().sections[0].name).toBe('Mates');
+    });
+
+    it('protects a changed section name until its dialog is cancelled', async () => {
+        await openPage();
+        fireEvent.click(screen.getByRole('button', { name: 'Actions for Mate in one' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Section name' }), {
+            target: { value: 'New section title' },
+        });
+        expect(guards()).toBe(true);
+        expect(screen.getByTestId('course-save-state')).toHaveTextContent('Unsaved changes');
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(guards()).toBe(false);
+    });
+
+    it.each(['Discard', 'Back'])(
+        'does not create a blocked course when choosing %s with a corrected title still focused',
+        async (action) => {
+            const created = newCourse(
+                { api: api(), user: member },
+                { family: 'personal', name: '' },
+            );
+            if (!created.ok) throw Error('Could not start course');
+            const editor = created.editor;
+            handOver(editor);
+            editor.apply({ type: 'addSection', name: 'My section' });
+            renderWithIntl(<CourseManagePage courseRef={editor.ref} />);
+            const title = await screen.findByRole<HTMLInputElement>('textbox', {
+                name: 'Course name',
+            });
+            fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+            await screen.findByTestId('course-notice');
+            title.focus();
+            fireEvent.change(title, { target: { value: 'Discarded course' } });
+            if (action === 'Discard') {
+                await userEvent.click(
+                    screen.getByRole('button', { name: 'Discard changes and leave' }),
+                );
+                expect(mocks.push).toHaveBeenCalledWith('/study');
+            } else {
+                const leaving = otherPage();
+                const dialog = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+                await userEvent.click(
+                    within(dialog).getByRole('button', { name: 'Leave without saving' }),
+                );
+                await expect(leaving).resolves.toBe(true);
+            }
+            cleanup();
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(mocks.server.stored(editor.ref.type, editor.ref.id)).toBeUndefined();
+        },
+    );
+
+    it('keeps focused text and asks after a flush with no outstanding course writes', async () => {
+        await openPage();
+        titleField().focus();
+        fireEvent.change(titleField(), { target: { value: 'A pending name' } });
+        const leaving = otherPage();
+        const dialog = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+        expect(stored().settings.name).toBe('Polgar mates');
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Stay' }));
+        await expect(leaving).resolves.toBe(false);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(titleField()).toHaveValue('A pending name');
+        expect(guards()).toBe(true);
+    });
+
+    it('keeps the page open while a failed write can still retry', async () => {
+        await openPage();
+        fireEvent.change(titleField(), { target: { value: 'Waiting for network' } });
+        fireEvent.blur(titleField());
+        mocks.server.schedule({ kind: 'fail', status: 500 }, 'PUT');
+        const leaving = otherPage();
+        await screen.findByTestId('course-notice');
+        expect(screen.queryByRole('dialog', { name: 'Leave without saving?' })).toBeNull();
+        await expect(leaving).resolves.toBe(false);
+        expect(stored().settings.name).toBe('Polgar mates');
+    });
+
+    it('preserves a focused draft and the leave decision across a subscription lapse', async () => {
+        const page = renderWithIntl(<CourseManagePage courseRef={REF} />);
+        await screen.findByText('Problem 1');
+        fireEvent.change(chapterField(), { target: { value: 'My unfinished name' } });
+        const leaving = otherPage();
+        await screen.findByRole('dialog', { name: 'Leave without saving?' });
+        mocks.user = lapsed;
+        page.rerender(<CourseManagePage courseRef={REF} />);
+        expect(screen.getByText(/Changes you made after the last save/)).toBeTruthy();
+        expect(guards()).toBe(true);
+        const dialog = screen.getByRole('dialog', { name: 'Leave without saving?' });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }));
+        await expect(leaving).resolves.toBe(false);
+        mocks.user = member;
+        page.rerender(<CourseManagePage courseRef={REF} />);
+        expect(chapterField()).toHaveValue('My unfinished name');
+    });
+
+    it('clears private course details immediately on account change and reopens with the new account', async () => {
+        const page = renderWithIntl(<CourseManagePage courseRef={REF} />);
+        await screen.findByText('Problem 1');
+        mocks.user = { ...member, username: 'other' };
+        page.rerender(<CourseManagePage courseRef={REF} />);
+        expect(screen.queryByText('Problem 1')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Delete course' })).toBeNull();
+        expect(await screen.findByTestId('course-open-failed')).toHaveTextContent(/does not exist/);
+    });
+
+    it.each([true, false])(
+        'deletion stays final after unmount with pending edits, revision present %s',
+        async (revision) => {
+            if (!revision) mocks.server.seed(polgar());
+            await openPage();
+            fireEvent.change(titleField(), { target: { value: 'Pending rename' } });
+            fireEvent.blur(titleField());
+            fireEvent.click(screen.getByRole('button', { name: 'Delete course' }));
+            fireEvent.click(
+                within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete course' }),
+            );
+            await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/study'));
+            cleanup();
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(mocks.server.stored(REF.type, REF.id)).toBeUndefined();
+            expect(mocks.server.requests.at(-1)?.method).toBe('DELETE');
+        },
+    );
+
+    it('defers deletion when the last write can retry and explains how to finish', async () => {
+        await openPage();
+        fireEvent.change(titleField(), { target: { value: 'Pending rename' } });
+        fireEvent.blur(titleField());
+        mocks.server.schedule({ kind: 'fail', status: 500 }, 'PUT');
+        fireEvent.click(screen.getByRole('button', { name: 'Delete course' }));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.click(dialog.getByRole('button', { name: 'Delete course' }));
+        expect(await dialog.findByRole('alert')).toHaveTextContent(/still trying to save/i);
+        expect(mocks.server.requests.filter((r) => r.method === 'DELETE')).toHaveLength(0);
+        fireEvent.click(dialog.getByRole('button', { name: 'Delete course' }));
+        await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/study'));
+        expect(mocks.server.stored(REF.type, REF.id)).toBeUndefined();
+    });
+
+    it('reads the latest stored title after a handed-over session retries an ordinary unmount save', async () => {
+        const created = newCourse({ api: api(), user: member }, { family: 'personal', name: '' });
+        if (!created.ok) throw Error('Could not start course');
+        const editor = created.editor;
+        handOver(editor);
+        const open = () => renderWithIntl(<CourseManagePage courseRef={editor.ref} />);
+        open();
+        await screen.findByRole('textbox', { name: 'Course name' });
+        fireEvent.change(titleField(), { target: { value: 'Saved on retry' } });
+        fireEvent.blur(titleField());
+        mocks.server.schedule({ kind: 'fail', status: 500 }, 'PUT');
+        cleanup();
+        await waitFor(() => expect(serverCourse(editor.ref).name).toBe('Saved on retry'), {
+            timeout: 5000,
+        });
+        expect(
+            mocks.server.put(admin, { ...serverCourse(editor.ref), name: 'Newer remote rename' })
+                .status,
+        ).toBe(200);
+        open();
+        expect(await screen.findByRole('textbox', { name: 'Course name' })).toHaveValue(
+            'Newer remote rename',
+        );
+    }, 10000);
+
+    it('appends checked chapters when dropped on the section itself', async () => {
+        await openPage();
+        for (const name of ['Problem 1', 'Problem 3'])
+            fireEvent.click(within(rowOf(name)).getByRole('checkbox'));
+        const ref = mocks.grid;
+        const grid = ref?.current;
+        if (!ref || !grid) throw Error('No grid');
+        await act(async () => {
+            grid.unstable_applyPipeProcessors('isRowReorderValid', false, {
+                sourceRowId: 'item:p3',
+                targetRowId: 'section:s2',
+                dropPosition: 'inside',
+                dragDirection: 'down',
+            });
+            await grid.setRowPosition('item:p3', 'section:s2', 'inside');
+            const node = gridRowNodeSelector(ref, 'section:s2');
+            if (!node || !('children' in node)) throw Error('No section');
+            const row = grid.getRow<object>('item:p3');
+            if (!row) throw Error('No dragged row');
+            grid.publishEvent('rowOrderChange', {
+                row,
+                oldIndex: 2,
+                targetIndex: node.children.indexOf('item:p3'),
+                oldParent: 'section:s1',
+                newParent: 'section:s2',
+            });
+        });
+        await done();
+        expect(stored().sections[1].items.map((i) => i.title)).toEqual([
+            'Problem 4',
+            'Problem 1',
+            'Problem 3',
+        ]);
     });
 });

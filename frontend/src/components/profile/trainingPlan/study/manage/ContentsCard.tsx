@@ -10,6 +10,7 @@ import {
     UploadFile,
 } from '@mui/icons-material';
 import {
+    Alert,
     Box,
     Button,
     Dialog,
@@ -42,16 +43,17 @@ import {
     useGridApiRef,
 } from '@mui/x-data-grid-pro';
 import { useTranslations } from 'next-intl';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
     CourseEditor,
     CourseOutline,
-    EditOp,
     ItemId,
     ItemView,
     SectionId,
     SectionView,
 } from '../courseEditor';
+import { useDirtyDraft } from './CommitField';
+import { editErrorText, kilobytes } from './CourseNotice';
 import { ModeSelect, SideSelect } from './ItemSelects';
 import { cardColor, ManageCard } from './ManageCard';
 
@@ -93,7 +95,6 @@ function rowsOf(outline: CourseOutline): ContentsRow[] {
 const ROW_HEIGHT = 44;
 
 export interface ContentsCardProps {
-    editor: CourseEditor;
     outline: CourseOutline;
     /** The item the selected item card shows. */
     current?: ItemId;
@@ -102,7 +103,7 @@ export interface ContentsCardProps {
     onCheck: (items: ItemId[]) => void;
     onAddChapters: () => void;
     /** Applies an op and shows a refusal by the contents. */
-    apply: (op: EditOp) => boolean;
+    apply: CourseEditor['apply'];
 }
 
 export function ContentsCard(props: ContentsCardProps) {
@@ -112,7 +113,7 @@ export function ContentsCard(props: ContentsCardProps) {
 
     const addSection = () => {
         const name = t('sectionNumber', { number: outline.sections.length + 1 });
-        const result = props.editor.apply({ type: 'addSection', name });
+        const result = apply({ type: 'addSection', name });
         if (result.ok && result.created.section) {
             const id = result.created.section;
             setRenaming({ id, name, items: [], locked: false });
@@ -177,9 +178,17 @@ export function ContentsCard(props: ContentsCardProps) {
                 <RenameSectionDialog
                     section={renaming}
                     onClose={() => setRenaming(undefined)}
-                    onRename={(name) =>
-                        apply({ type: 'renameSection', section: renaming.id, name })
-                    }
+                    onRename={(name) => {
+                        const result = apply({ type: 'renameSection', section: renaming.id, name });
+                        if (result.ok) return;
+                        if (result.error.kind === 'tooLarge') {
+                            return t('contents.renameTooLarge', {
+                                size: kilobytes(t, result.error.bytes),
+                                limit: kilobytes(t, result.error.limit),
+                            });
+                        }
+                        return editErrorText(t, result.error, outline);
+                    }}
                 />
             )}
         </ManageCard>
@@ -246,7 +255,7 @@ function SelectionBar({ checked, onCheck, apply }: ContentsCardProps) {
                         variant='contained'
                         onClick={() => {
                             setConfirming(false);
-                            if (apply({ type: 'deleteItems', items: checked })) onCheck([]);
+                            if (apply({ type: 'deleteItems', items: checked }).ok) onCheck([]);
                         }}
                     >
                         {t('contents.deleteConfirm')}
@@ -268,6 +277,7 @@ function ContentsGrid({
 }: ContentsCardProps & { onRename: (section: SectionView) => void }) {
     const t = useTranslations('study.manage');
     const apiRef = useGridApiRef();
+    const sectionDrop = useRef<GridRowId | undefined>(undefined);
     const light = useLightMode();
     const narrow = useMediaQuery(useTheme().breakpoints.down('sm'));
     const rows = useMemo(() => rowsOf(outline), [outline]);
@@ -359,9 +369,12 @@ function ContentsGrid({
         // A checked item drags the other checked items with it.
         const items = checked.includes(moved.item.id) ? checked : [moved.item.id];
         // The grid positions only the dragged row. The editor skips any other selected anchor.
-        const before = target.section.items.filter((item) => item.id !== moved.item.id)[targetIndex]
-            ?.id;
-        if (!apply({ type: 'moveItems', items, to: { section: target.section.id, before } })) {
+        const before =
+            sectionDrop.current === newParent
+                ? undefined
+                : target.section.items.filter((item) => item.id !== moved.item.id)[targetIndex]?.id;
+        sectionDrop.current = undefined;
+        if (!apply({ type: 'moveItems', items, to: { section: target.section.id, before } }).ok) {
             apiRef.current?.setRows(rows);
         }
     };
@@ -422,6 +435,8 @@ function ContentsGrid({
                 }
                 isValidRowReorder={({ targetNode, dropPosition }) => {
                     const target = byId.get(targetNode.id);
+                    // rowOrderChange reports index zero for both a header and its first child.
+                    sectionDrop.current = dropPosition === 'inside' ? targetNode.id : undefined;
                     if (!target || target.section.locked) return false;
                     // An item lands between items, or at the end of a section dropped onto.
                     return target.kind === 'item'
@@ -476,7 +491,7 @@ function SectionHeader({
     onToggle: (expanded: boolean) => void;
     section: SectionView;
     outline: CourseOutline;
-    apply: (op: EditOp) => boolean;
+    apply: CourseEditor['apply'];
     onRename: (section: SectionView) => void;
 }) {
     const t = useTranslations('study.manage');
@@ -607,12 +622,20 @@ function RenameSectionDialog({
 }: {
     section: SectionView;
     onClose: () => void;
-    onRename: (name: string) => void;
+    onRename: (name: string) => string | undefined;
 }) {
     const t = useTranslations('study.manage');
     const [name, setName] = useState(section.name);
+    const [failure, setFailure] = useState<string>();
+    useDirtyDraft(name !== section.name);
     const save = () => {
-        if (name.trim() && name !== section.name) onRename(name.trim());
+        if (name.trim() && name.trim() !== section.name) {
+            const error = onRename(name.trim());
+            if (error) {
+                setFailure(error);
+                return;
+            }
+        }
         onClose();
     };
     return (
@@ -624,10 +647,18 @@ function RenameSectionDialog({
                     fullWidth
                     label={t('contents.sectionName')}
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => {
+                        setName(event.target.value);
+                        setFailure(undefined);
+                    }}
                     onKeyDown={(event) => event.key === 'Enter' && save()}
                     sx={{ mt: 1 }}
                 />
+                {failure && (
+                    <Alert severity='warning' variant='outlined' sx={{ mt: 2 }}>
+                        {failure}
+                    </Alert>
+                )}
             </DialogContent>
             <DialogActions>
                 <Button onClick={onClose}>{t('cancel')}</Button>

@@ -9,7 +9,7 @@ import { user } from './overviewFixtures';
 
 const mocks = vi.hoisted(() => ({
     server: undefined as unknown as FakeCourseServer,
-    user: undefined as unknown as User,
+    user: undefined as User | undefined,
     push: vi.fn(),
 }));
 
@@ -95,5 +95,151 @@ describe('MyCoursesBlock', () => {
         expect(within(rows[0]).getByRole('link', { name: 'Read' })).toBeTruthy();
         expect(within(rows[0]).queryByRole('link', { name: 'Manage' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'New course' })).toBeNull();
+    });
+
+    it('lets an owner who may no longer edit delete their course after confirming', async () => {
+        mocks.user = lapsed;
+        renderWithIntl(<MyCoursesBlock user={lapsed} />);
+        const rows = await screen.findAllByTestId('reader-own-course');
+        const endgames = rows.find((row) => row.textContent?.includes('Endgames I teach'));
+        if (!endgames) throw new Error('a course is missing');
+
+        fireEvent.click(within(endgames).getByRole('button', { name: 'Delete' }));
+        const dialog = screen.getByRole('dialog');
+        expect(dialog.textContent).toMatch(/Delete Endgames I teach\?/);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+
+        await waitFor(() => expect(screen.getAllByTestId('reader-own-course')).toHaveLength(1));
+        expect(screen.queryByText('Endgames I teach')).toBeNull();
+        expect(mocks.server.stored(CourseType.Member, 'student.endgames-0001')).toBeUndefined();
+        expect(mocks.server.stored(CourseType.Member, 'student.openings-0001')).toBeTruthy();
+    });
+
+    it('says in the dialog when a deletion failed and deletes on the next try', async () => {
+        mocks.user = lapsed;
+        mocks.server.schedule({ kind: 'fail', status: 500 }, 'DELETE');
+        renderWithIntl(<MyCoursesBlock user={lapsed} />);
+        const rows = await screen.findAllByTestId('reader-own-course');
+
+        fireEvent.click(within(rows[0]).getByRole('button', { name: 'Delete' }));
+        const dialog = screen.getByRole('dialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+        await waitFor(() => expect(dialog.textContent).toMatch(/confirm the deletion/i));
+        expect(screen.getAllByTestId('reader-own-course')).toHaveLength(2);
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+        await waitFor(() => expect(screen.getAllByTestId('reader-own-course')).toHaveLength(1));
+    });
+
+    it('explains the course limit instead of starting a course that cannot be saved', async () => {
+        mocks.user = subscriber;
+        for (let i = 0; i < 18; i++) {
+            seed(`another-${i}`, `Another ${i}`, CourseStatus.Draft);
+        }
+        renderWithIntl(<MyCoursesBlock user={subscriber} />);
+        expect(await screen.findAllByTestId('reader-own-course')).toHaveLength(20);
+
+        expect(screen.getByRole('button', { name: 'New course' })).toBeDisabled();
+        expect(screen.getByTestId('reader-course-limit').textContent).toMatch(
+            /20 courses.*fewer than 20/,
+        );
+        expect(mocks.push).not.toHaveBeenCalled();
+    });
+    async function deleteEndgames() {
+        const row = (await screen.findByText('Endgames I teach')).closest<HTMLElement>(
+            '[data-testid="reader-own-course"]',
+        );
+        if (!row) throw new Error('Missing course row');
+        fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+        const dialog = screen.getByRole('dialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+        return dialog;
+    }
+
+    it('removes a stale row when another author already deleted the course', async () => {
+        mocks.user = lapsed;
+        renderWithIntl(<MyCoursesBlock user={lapsed} />);
+        await screen.findByText('Endgames I teach');
+        expect(mocks.server.delete(lapsed, CourseType.Member, 'student.endgames-0001').status).toBe(
+            200,
+        );
+        await deleteEndgames();
+        await waitFor(() => expect(screen.queryByText('Endgames I teach')).toBeNull());
+        expect(screen.getByText('My openings')).toBeVisible();
+    });
+
+    it('keeps a pending deletion open and prevents a second confirmation', async () => {
+        mocks.user = lapsed;
+        renderWithIntl(<MyCoursesBlock user={lapsed} />);
+        await screen.findByText('Endgames I teach');
+        mocks.user = undefined;
+        mocks.server.schedule({ kind: 'delay', ms: 200 }, 'DELETE');
+        const dialog = await deleteEndgames();
+        const confirm = within(dialog).getByRole('button', { name: 'Delete course' });
+        const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+        expect(confirm).toBeDisabled();
+        expect(cancel).toBeDisabled();
+        fireEvent.click(confirm);
+        fireEvent.click(cancel);
+        fireEvent.keyDown(dialog, { key: 'Escape' });
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent(/owner/i);
+        expect(mocks.server.requests.filter((r) => r.method === 'DELETE')).toHaveLength(1);
+        expect(mocks.server.stored(CourseType.Member, 'student.endgames-0001')).toBeTruthy();
+    });
+
+    it('can confirm a deletion on retry when its first reply was lost', async () => {
+        mocks.user = lapsed;
+        renderWithIntl(<MyCoursesBlock user={lapsed} />);
+        mocks.server.schedule({ kind: 'drop' }, 'DELETE');
+        const dialog = await deleteEndgames();
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent(/confirm the deletion/i);
+        expect(mocks.server.stored(CourseType.Member, 'student.endgames-0001')).toBeUndefined();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete course' }));
+        await waitFor(() => expect(screen.queryByText('Endgames I teach')).toBeNull());
+    });
+
+    it('lets an admin start a course at the member limit', async () => {
+        mocks.user = { ...subscriber, isAdmin: true };
+        for (let i = 0; i < 18; i++) seed(`another-${i}`, `Extra ${i}`, CourseStatus.Draft);
+        renderWithIntl(<MyCoursesBlock user={mocks.user} />);
+        expect(await screen.findAllByTestId('reader-own-course')).toHaveLength(20);
+        fireEvent.click(screen.getByRole('button', { name: 'New course' }));
+        expect(mocks.push).toHaveBeenCalledOnce();
+    });
+
+    it('shows the current count and how far a former admin must go before creating a course', async () => {
+        const admin = { ...subscriber, isAdmin: true };
+        for (let i = 0; i < 19; i++) {
+            expect(
+                mocks.server.put(admin, {
+                    type: CourseType.Member,
+                    id: `student.another-${i}`,
+                    name: `Extra ${i}`,
+                    status: CourseStatus.Draft,
+                    chapters: [],
+                }).status,
+            ).toBe(200);
+        }
+        mocks.user = subscriber;
+        renderWithIntl(<MyCoursesBlock user={subscriber} />);
+        expect(await screen.findAllByTestId('reader-own-course')).toHaveLength(21);
+        expect(screen.getByRole('button', { name: 'New course' })).toBeDisabled();
+        expect(screen.getByTestId('reader-course-limit')).toHaveTextContent(
+            /21 courses.*fewer than 20/,
+        );
+    });
+
+    it('removes the previous account’s private courses while the new list loads', async () => {
+        mocks.user = subscriber;
+        const page = renderWithIntl(<MyCoursesBlock user={subscriber} />);
+        await screen.findByText('My openings');
+        mocks.user = { ...subscriber, username: 'another-member' };
+        mocks.server.schedule({ kind: 'delay', ms: 120 }, 'LIST');
+        page.rerender(<MyCoursesBlock user={mocks.user} />);
+        expect(screen.queryByText('My openings')).toBeNull();
+        await waitFor(() =>
+            expect(screen.getByRole('button', { name: 'New course' })).toBeEnabled(),
+        );
+        expect(screen.queryByTestId('reader-own-course')).toBeNull();
     });
 });

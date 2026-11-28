@@ -1,25 +1,60 @@
 'use client';
 
 import { useApi } from '@/api/Api';
+import { readCourseRequestError } from '@/api/courseApi';
 import { useAuth } from '@/auth/Auth';
+import { isStaticVideoPage } from '@/coep/staticVideoPages';
 import { Link } from '@/components/navigation/Link';
+import { User } from '@/database/user';
 import { useRouter } from '@/hooks/useRouter';
 import LoadingPage from '@/loading/LoadingPage';
 import { ArrowBack, Check, Visibility } from '@mui/icons-material';
-import { Button, Container, Stack, Typography } from '@mui/material';
+import {
+    Alert,
+    Button,
+    Container,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
+    Stack,
+    Typography,
+} from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useEffect, useState } from 'react';
-import { CourseEditor, CourseRef, deleteCourse, EditError, EditOp, ItemId } from '../courseEditor';
+import { useNavigationGuard } from 'next-navigation-guard';
+import {
+    ReactNode,
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from 'react';
+import {
+    canEditCourse,
+    CourseEditor,
+    CourseRef,
+    courseStore,
+    deleteCourse,
+    EditError,
+    EditOp,
+    ItemId,
+} from '../courseEditor';
 import { AddChaptersDialog } from './AddChaptersDialog';
-import { CommitField } from './CommitField';
+import { CommitField, DraftCounter, FieldDraft } from './CommitField';
 import { ContentsCard } from './ContentsCard';
-import { CourseNotice, saveLabel } from './CourseNotice';
+import { Actions, CourseNotice, NoticeAlert, saveLabel } from './CourseNotice';
+import { DeleteCourseButton } from './DeleteCourseButton';
 import { LinkButton } from './LinkButton';
 import { SelectedItemCard } from './SelectedItemCard';
+import { retire } from './sessionHandoff';
 import { SettingsCard } from './SettingsCard';
 import { useCourseSession, useEditorState } from './useCourseSession';
 
 const OVERVIEW = '/study';
+const COURSE_NAME = Symbol('course name');
 
 /** The management page of one course: its contents, its settings and the selected item. */
 export function CourseManagePage({ courseRef }: { courseRef: CourseRef }) {
@@ -55,22 +90,100 @@ function ManageView({ editor }: { editor: CourseEditor }) {
     const [checked, setChecked] = useState<ItemId[]>([]);
     const [adding, setAdding] = useState(false);
     const [refusal, setRefusal] = useState<EditError>();
-    const label = saveLabel(t, save);
-    const readerHref = stored ? `/study/course/${outline.ref.type}/${outline.ref.id}` : undefined;
+    const deleting = useRef<ReturnType<typeof deleteCourse>>(undefined);
+    const [readerFailure, setReaderFailure] = useState<'notFound' | 'blocked' | 'unavailable'>();
+    const checkReader = useEffectEvent(async (opening: boolean) => {
+        if (deleting.current) {
+            const result = await deleting.current;
+            if (result.ok || result.error === 'notFound') return 'notFound';
+        }
+        try {
+            const response = await courseStore.load(api, editor.ref);
+            return response.isBlocked ? 'blocked' : undefined;
+        } catch (error) {
+            const status = readCourseRequestError(error)?.status;
+            if (status === 404) return 'notFound';
+            if (status === 403) return 'blocked';
+            // The editor just opened successfully. A transient first cache read cannot revoke it.
+            return opening ? undefined : 'unavailable';
+        }
+    });
+    useEffect(() => {
+        if (!stored) return;
+        let latest = 0;
+        const check = (opening: boolean) => {
+            const change = ++latest;
+            void checkReader(opening).then((failure) => {
+                if (change === latest) setReaderFailure(failure);
+            });
+        };
+        const unsubscribe = courseStore.subscribe(editor.ref, () => check(false));
+        // Manage can open directly. Only a course held by the Reader store receives drop notices.
+        check(true);
+        return () => {
+            latest++;
+            unsubscribe();
+        };
+    }, [editor, stored]);
+    const gone = save.status === 'blocked' && save.reason.kind === 'notFound';
+    const unavailable = gone ? 'notFound' : readerFailure;
+    const exists = stored && !unavailable;
+    const readerHref = exists ? `/study/course/${outline.ref.type}/${outline.ref.id}` : undefined;
+    // The user's name stands in for the owner's: a member course's id starts with its owner's.
+    const editable = canEditCourse(user, { ...outline.ref, owner: user?.username ?? '' });
 
     const items = outline.sections.flatMap((section) => section.items);
     const currentItem = items.find((view) => view.id === current) ?? items[0];
     const present = new Set(items.map((view) => view.id));
     const checkedHere = checked.filter((id) => present.has(id));
 
+    const [asking, setAsking] = useState(false);
+    const decision = useRef<((leave: boolean) => void) | undefined>(undefined);
+    useEffect(() => () => decision.current?.(false), []);
     const apply = (op: EditOp) => {
         const result = editor.apply(op);
         setRefusal(result.ok ? undefined : result.error);
-        return result.ok;
+        return result;
     };
+    // Moving focus into the leave dialog must not submit the text it offers to discard.
+    const commitTitle = (op: EditOp) => !asking && editable && apply(op).ok;
 
-    // A reload or a closed tab would lose what the session has not saved.
-    const unsaved = save.status !== 'saved';
+    const [titles, setTitles] = useState(new Map<ItemId | typeof COURSE_NAME, string>());
+    const removed = [...titles.keys()].filter(
+        (key): key is ItemId => key !== COURSE_NAME && !present.has(key),
+    );
+    if (removed.length) {
+        const remaining = new Map(titles);
+        for (const id of removed) remaining.delete(id);
+        setTitles(remaining);
+        setRefusal({ kind: 'missingItem', item: removed[0] });
+    }
+    const draftFor = (key: ItemId | typeof COURSE_NAME): FieldDraft => ({
+        text: titles.get(key),
+        change: (text) =>
+            setTitles((old) => {
+                if (old.get(key) === text) return old;
+                const updated = new Map(old);
+                if (text === undefined) updated.delete(key);
+                else updated.set(key, text);
+                return updated;
+            }),
+    });
+    const [dialogDrafts, setDialogDrafts] = useState(0);
+    const countDraft = useCallback(() => {
+        setDialogDrafts((n) => n + 1);
+        return () => setDialogDrafts((n) => n - 1);
+    }, []);
+    const drafts = titles.size + dialogDrafts;
+    const shown = drafts > 0 && save.status === 'saved' ? { status: 'unsaved' as const } : save;
+    const label = saveLabel(t, shown);
+    const unsaved = shown.status !== 'saved';
+    const pendingDrafts = useRef(drafts);
+    useLayoutEffect(() => {
+        pendingDrafts.current = drafts;
+    }, [drafts]);
+
+    // Full document exits have the browser's own confirmation, including links to video pages.
     useEffect(() => {
         if (!unsaved) return;
         const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -78,125 +191,258 @@ function ManageView({ editor }: { editor: CourseEditor }) {
         return () => window.removeEventListener('beforeunload', warn);
     }, [unsaved]);
 
-    const leave = async () => {
+    const confirm = useCallback(async () => {
         const settled = await editor.flush();
-        if (settled.status === 'saved') router.push(OVERVIEW);
+        // A failed request may already be stored and the session will retry it.
+        if (settled.status === 'failed') return false;
+        if (settled.status === 'saved' && pendingDrafts.current === 0) return true;
+        if (decision.current) return false;
+        return new Promise<boolean>((resolve) => {
+            decision.current = resolve;
+            setAsking(true);
+        });
+    }, [editor]);
+    const navigatingAfterDiscard = useRef(false);
+    useNavigationGuard({
+        enabled: ({ to, type }) =>
+            !navigatingAfterDiscard.current &&
+            unsaved &&
+            type !== 'beforeunload' &&
+            (type === 'popstate' ||
+                (to.startsWith('/') && !to.startsWith('//') && !isStaticVideoPage(to))),
+        confirm,
+    });
+    const answer = (leave: boolean) => {
+        if (leave) retire(editor);
+        decision.current?.(leave);
+        decision.current = undefined;
+        setAsking(false);
+    };
+    const leaveDialog = (
+        <Dialog open={asking} onClose={() => answer(false)}>
+            <DialogTitle>{t('leaveUnsaved.title')}</DialogTitle>
+            <DialogContent>
+                <DialogContentText>{t('leaveUnsaved.body')}</DialogContentText>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={() => answer(false)}>{t('leaveUnsaved.stay')}</Button>
+                <Button color='error' onClick={() => answer(true)}>
+                    {t('leaveUnsaved.leave')}
+                </Button>
+            </DialogActions>
+        </Dialog>
+    );
+
+    const leaveTo = async (href: string) => {
+        const settled = await editor.flush();
+        if (settled.status !== 'saved' || pendingDrafts.current > 0) return;
+        retire(editor);
+        router.push(href);
+    };
+    const leave = () => void leaveTo(OVERVIEW);
+    const follow = (href: string) => void leaveTo(href);
+    const discard = () => {
+        retire(editor);
+        navigatingAfterDiscard.current = true;
+        try {
+            router.push(OVERVIEW);
+        } finally {
+            navigatingAfterDiscard.current = false;
+        }
     };
 
-    const remove =
-        outline.family === 'personal' && stored && user
-            ? async () => {
-                  const result = await deleteCourse({ api, user }, outline.ref);
-                  if (result.ok) router.push(OVERVIEW);
-                  return result.ok;
-              }
-            : undefined;
+    const deleteUser = outline.family === 'personal' && exists ? user : undefined;
+    const removeCourse = async (user: User) => {
+        // A write already scheduled for a revisionless course could recreate it after DELETE.
+        const settled = await editor.flush();
+        if (settled.status === 'failed') return { ok: false, error: 'savePending' } as const;
+        const request = deleteCourse({ api, user }, outline.ref);
+        deleting.current = request;
+        try {
+            return await request;
+        } finally {
+            deleting.current = undefined;
+        }
+    };
+
+    const header = (main: ReactNode, actions?: ReactNode) => (
+        <Stack
+            direction='row'
+            sx={{
+                display: { xs: 'grid', md: 'flex' },
+                gridTemplateColumns: 'minmax(0, 1fr) auto auto',
+                alignItems: 'center',
+                gap: { xs: 1, md: 2 },
+                mb: 2,
+            }}
+        >
+            <Button
+                startIcon={<ArrowBack />}
+                onClick={editable ? leave : () => router.push(OVERVIEW)}
+                sx={{ flexShrink: 0, gridColumn: '1 / -1', justifySelf: 'start' }}
+            >
+                {t('back')}
+            </Button>
+            {main}
+            {actions}
+        </Stack>
+    );
+
+    if (!editable) {
+        return (
+            <Container maxWidth='xl' sx={{ py: 3 }} data-testid='course-manage-page'>
+                {header(
+                    <Typography variant='h6' sx={{ flexGrow: 1, minWidth: 0 }} noWrap>
+                        {outline.settings.name || t('untitled')}
+                    </Typography>,
+                )}
+                <NoticeAlert
+                    title={t('readOnly.title')}
+                    body={[
+                        unavailable
+                            ? t(`openFailed.${unavailable}`)
+                            : t(exists ? 'readOnly.body' : 'readOnly.neverSaved'),
+                        unsaved && t('readOnly.unsaved'),
+                    ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    actions={
+                        <Actions>
+                            <LinkButton
+                                href={readerHref}
+                                onFollow={(href) => router.push(href)}
+                                variant='outlined'
+                                startIcon={<Visibility />}
+                            >
+                                {t('readOnly.read')}
+                            </LinkButton>
+                            {deleteUser && (
+                                <DeleteCourseButton
+                                    name={outline.settings.name}
+                                    chapters={items.length}
+                                    label={t('settings.delete')}
+                                    variant='outlined'
+                                    onDelete={() => removeCourse(deleteUser)}
+                                    onDeleted={discard}
+                                />
+                            )}
+                        </Actions>
+                    }
+                />
+                {leaveDialog}
+            </Container>
+        );
+    }
 
     return (
-        <Container maxWidth='xl' sx={{ py: 3 }} data-testid='course-manage-page'>
-            <Stack
-                direction='row'
-                sx={{
-                    display: { xs: 'grid', md: 'flex' },
-                    gridTemplateColumns: 'minmax(0, 1fr) auto auto',
-                    alignItems: 'center',
-                    gap: { xs: 1, md: 2 },
-                    mb: 2,
-                }}
-            >
-                <Button
-                    startIcon={<ArrowBack />}
-                    onClick={() => void leave()}
-                    sx={{ flexShrink: 0, gridColumn: '1 / -1', justifySelf: 'start' }}
-                >
-                    {t('back')}
-                </Button>
-                <CommitField
-                    variant='standard'
-                    value={outline.settings.name}
-                    onCommit={(name) => apply({ type: 'setCourseSettings', settings: { name } })}
-                    placeholder={t('untitled')}
-                    autoFocus={!outline.settings.name}
-                    sx={{ flexGrow: 1, minWidth: 0, gridColumn: '1 / -1' }}
-                    slotProps={{
-                        htmlInput: { 'aria-label': t('courseName') },
-                        input: { sx: { typography: 'h6' } },
-                    }}
-                />
-                <Typography
-                    variant='body2'
-                    sx={{
-                        color: label.warn ? 'warning.main' : 'text.secondary',
-                        flexShrink: 0,
-                        minWidth: { xs: 0, md: 120 },
-                        textAlign: { xs: 'left', md: 'right' },
-                    }}
-                    role='status'
-                    data-testid='course-save-state'
-                >
-                    {/* A new course has nothing saved yet, so Saved would mislead. */}
-                    {stored || save.status !== 'saved' ? label.text : ''}
-                </Typography>
-                <LinkButton
-                    href={readerHref}
-                    variant='outlined'
-                    startIcon={<Visibility />}
-                    sx={{ flexShrink: 0 }}
-                >
-                    {t('preview')}
-                </LinkButton>
-                <Button
-                    variant='contained'
-                    startIcon={<Check />}
-                    onClick={() => void leave()}
-                    sx={{ flexShrink: 0 }}
-                >
-                    {t('done')}
-                </Button>
-            </Stack>
+        <DraftCounter.Provider value={countDraft}>
+            <Container maxWidth='xl' sx={{ py: 3 }} data-testid='course-manage-page'>
+                {header(
+                    <CommitField
+                        variant='standard'
+                        fieldDraft={draftFor(COURSE_NAME)}
+                        value={outline.settings.name}
+                        onCommit={(name) =>
+                            commitTitle({ type: 'setCourseSettings', settings: { name } })
+                        }
+                        placeholder={t('untitled')}
+                        autoFocus={!outline.settings.name}
+                        sx={{ flexGrow: 1, minWidth: 0, gridColumn: '1 / -1' }}
+                        slotProps={{
+                            htmlInput: { 'aria-label': t('courseName') },
+                            input: { sx: { typography: 'h6' } },
+                        }}
+                    />,
+                    <>
+                        <Typography
+                            variant='body2'
+                            sx={{
+                                color: label.warn ? 'warning.main' : 'text.secondary',
+                                flexShrink: 0,
+                                minWidth: { xs: 0, md: 120 },
+                                textAlign: { xs: 'left', md: 'right' },
+                            }}
+                            role='status'
+                            data-testid='course-save-state'
+                        >
+                            {exists || unsaved ? label.text : ''}
+                        </Typography>
+                        <LinkButton
+                            href={readerHref}
+                            onFollow={follow}
+                            variant='outlined'
+                            startIcon={<Visibility />}
+                            sx={{ flexShrink: 0 }}
+                        >
+                            {t('preview')}
+                        </LinkButton>
+                        <Button
+                            variant='contained'
+                            startIcon={<Check />}
+                            onClick={leave}
+                            sx={{ flexShrink: 0 }}
+                        >
+                            {t('done')}
+                        </Button>
+                    </>,
+                )}
 
-            <Stack
-                direction={{ xs: 'column', md: 'row' }}
-                sx={{ gap: 2, alignItems: 'flex-start' }}
-            >
-                <Stack sx={{ gap: 2, flexGrow: 1, minWidth: 0, width: { xs: 1, md: 'auto' } }}>
-                    <CourseNotice
-                        editor={editor}
-                        state={state}
-                        refusal={refusal}
-                        onDismissRefusal={() => setRefusal(undefined)}
-                    />
-                    <ContentsCard
+                <Stack
+                    direction={{ xs: 'column', md: 'row' }}
+                    sx={{ gap: 2, alignItems: 'flex-start' }}
+                >
+                    <Stack sx={{ gap: 2, flexGrow: 1, minWidth: 0, width: { xs: 1, md: 'auto' } }}>
+                        {readerFailure && !gone && (
+                            <Alert severity='warning' variant='outlined'>
+                                {t(`openFailed.${readerFailure}`)}
+                            </Alert>
+                        )}
+                        <CourseNotice
+                            editor={editor}
+                            state={state}
+                            refusal={refusal}
+                            onDismissRefusal={() => setRefusal(undefined)}
+                            onDiscard={discard}
+                        />
+                        <ContentsCard
+                            outline={outline}
+                            current={currentItem?.id}
+                            onSelectItem={setCurrent}
+                            checked={checkedHere}
+                            onCheck={setChecked}
+                            onAddChapters={() => setAdding(true)}
+                            apply={apply}
+                        />
+                    </Stack>
+                    <Stack sx={{ gap: 2, width: { xs: 1, md: 380 }, flexShrink: 0 }}>
+                        <SettingsCard
+                            apply={apply}
+                            outline={outline}
+                            onDelete={deleteUser && (() => removeCourse(deleteUser))}
+                            onDeleted={discard}
+                        />
+                        {currentItem && (
+                            <SelectedItemCard
+                                item={currentItem}
+                                fieldDraft={draftFor(currentItem.id)}
+                                apply={commitTitle}
+                                readerHref={readerHref}
+                                onFollow={follow}
+                            />
+                        )}
+                    </Stack>
+                </Stack>
+
+                {adding && (
+                    <AddChaptersDialog
                         editor={editor}
                         outline={outline}
-                        current={currentItem?.id}
-                        onSelectItem={setCurrent}
-                        checked={checkedHere}
-                        onCheck={setChecked}
-                        onAddChapters={() => setAdding(true)}
-                        apply={apply}
+                        onClose={() => setAdding(false)}
+                        onAdded={(added) => setCurrent(added[0])}
                     />
-                </Stack>
-                <Stack sx={{ gap: 2, width: { xs: 1, md: 380 }, flexShrink: 0 }}>
-                    <SettingsCard editor={editor} outline={outline} onDelete={remove} />
-                    {currentItem && (
-                        <SelectedItemCard
-                            editor={editor}
-                            item={currentItem}
-                            readerHref={readerHref}
-                        />
-                    )}
-                </Stack>
-            </Stack>
-
-            {adding && (
-                <AddChaptersDialog
-                    editor={editor}
-                    outline={outline}
-                    onClose={() => setAdding(false)}
-                    onAdded={(added) => setCurrent(added[0])}
-                />
-            )}
-        </Container>
+                )}
+                {leaveDialog}
+            </Container>
+        </DraftCounter.Provider>
     );
 }
