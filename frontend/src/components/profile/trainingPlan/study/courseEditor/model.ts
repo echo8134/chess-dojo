@@ -222,7 +222,7 @@ export interface RebaseReport {
     /**
      * Ops whose target the other editor deleted, or that no longer name one item for certain.
      * A bulk op whose targets are partly gone applies to the rest and lists the gone ones here.
-     * `sectionChanged`: the section held content the delete did not cover.
+     * `sectionChanged`: the section differs from the one the author chose to delete.
      */
     skipped: {
         op: EditOp | { type: 'boardEdit'; item: ItemId };
