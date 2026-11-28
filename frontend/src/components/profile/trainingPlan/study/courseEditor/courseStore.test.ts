@@ -5,6 +5,8 @@ import { logger } from '@/logging/logger';
 import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { CourseChannel, CourseNotice, createCourseStore, Visibility } from './courseStore';
+import { deleteCourseVia } from './editor';
+import { httpCourseGateway } from './gateway';
 import { createFakeCourseServer } from './testing/fakeCourseServer';
 
 const memberA = {
@@ -519,21 +521,24 @@ describe('a course that is gone (review 6)', () => {
         expect((await store.load(api, ref)).isBlocked).toBe(true);
     });
 
-    it('keeps the copy when a refresh fails for a reason that may pass', async () => {
-        const { api, refuse } = heldReads();
-        const store = createCourseStore({ channel: null, visibility: null });
-        store.put(version('Held', 'r1'), store.mark());
-        const listener = vi.fn();
-        store.subscribe(REF, listener);
-        listener.mockClear();
+    it.each([429, 500, 502, 503])(
+        'keeps the copy when a refresh returns HTTP %i',
+        async (status) => {
+            const { api, refuse } = heldReads();
+            const store = createCourseStore({ channel: null, visibility: null });
+            store.put(version('Held', 'r1'), store.mark());
+            const listener = vi.fn();
+            store.subscribe(REF, listener);
+            listener.mockClear();
 
-        const refreshing = store.refresh(api, REF);
-        refuse(0, 500);
+            const refreshing = store.refresh(api, REF);
+            refuse(0, status);
 
-        await expect(refreshing).rejects.toBeTruthy();
-        expect(listener).not.toHaveBeenCalled();
-        expect((await store.load(api, REF)).course.name).toBe('Held');
-    });
+            await expect(refreshing).rejects.toBeTruthy();
+            expect(listener).not.toHaveBeenCalled();
+            expect((await store.load(api, REF)).course.name).toBe('Held');
+        },
+    );
 
     it('keeps a version put after the refusing request went out', async () => {
         const { api, refuse } = heldReads();
@@ -562,5 +567,146 @@ describe('a course that is gone (review 6)', () => {
         expect(api.getCourse).toHaveBeenCalledTimes(3);
         refuse(2, 404);
         await expect(loading).rejects.toBeTruthy();
+    });
+});
+
+describe('confirmed deletion and overlapping reads', () => {
+    it('rejects a cold load whose answer arrives after a confirmed delete', async () => {
+        const { api, answer } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        const load = store.load(api, REF);
+        store.drop(REF, store.mark());
+        answer(0, version('Deleted', 'r1'));
+        await expect(load).rejects.toBeTruthy();
+    });
+
+    it('returns the newer saved course to a load whose 404 arrives late', async () => {
+        const { api, refuse } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        const load = store.load(api, REF);
+        store.put(version('Recreated', 'r2'), store.mark());
+        refuse(0, 404);
+        expect((await load).course.name).toBe('Recreated');
+    });
+
+    it('a delayed delete acknowledgement preserves a newer successful recreation', async () => {
+        const { api } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        const deletion = store.mark();
+        store.put(version('Recreated', 'r2'), store.mark());
+        store.drop(REF, deletion);
+        expect((await store.load(api, REF)).course.name).toBe('Recreated');
+    });
+
+    it('keeps a later recreation acknowledged after a confirmed delete and before an old GET answers', async () => {
+        const { api, answer } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        const deletion = store.mark();
+        const recreation = store.mark();
+        const read = store.load(api, REF);
+        store.drop(REF, deletion);
+        store.put(version('Recreated', 'r2'), recreation);
+        answer(0, version('Deleted', 'r1'));
+        expect((await read).course.name).toBe('Recreated');
+        expect((await store.load(api, REF)).course.name).toBe('Recreated');
+    });
+
+    it('an explicit delete drops the course from another tab and invalidates its pending read', async () => {
+        const { server, api } = fixture();
+        const hub = channelHub();
+        const editing = createCourseStore({ channel: hub.channel(), visibility: null });
+        const reading = createCourseStore({ channel: hub.channel(), visibility: null });
+        const loading = createCourseStore({ channel: hub.channel(), visibility: null });
+        const delayed = heldReads();
+        const cold = loading.load(delayed.api, REF);
+        await reading.load(api, REF);
+        const changed = vi.fn();
+        reading.subscribe(REF, changed);
+
+        expect(
+            await deleteCourseVia({ store: editing, gateway: httpCourseGateway(api) }, REF),
+        ).toEqual({ ok: true });
+        expect(server.stored(REF.type, REF.id)).toBeUndefined();
+        expect(changed).toHaveBeenCalledTimes(1);
+        await expect(reading.load(api, REF)).rejects.toMatchObject({ response: { status: 404 } });
+        delayed.answer(0, version('Deleted', 'r1'));
+        await expect(cold).rejects.toBeTruthy();
+    });
+
+    it('loads a recreation when an old deletion notice reaches the tab after its successful save', async () => {
+        const { api, server } = fixture();
+        const hub = channelHub();
+        const reading = createCourseStore({ channel: hub.channel(), visibility: null });
+        await reading.load(api, REF);
+        server.delete(memberA, REF.type, REF.id);
+        const recreated = await api.setCourse(course('Recreated'));
+        reading.put(recreated.data, reading.mark());
+        hub.channel().post({ ...REF, deleted: true });
+        expect((await reading.load(api, REF)).course.name).toBe('Recreated');
+    });
+
+    it('keeps the acknowledged revision on an immediate refresh after creation', async () => {
+        const server = createFakeCourseServer();
+        const api = server.api(() => memberA);
+        const store = createCourseStore({ channel: null, visibility: null });
+        const { data: saved } = await api.setCourse(course('Created'));
+        store.put(saved, store.mark());
+        const listener = vi.fn();
+        store.subscribe(REF, listener);
+        await store.refresh(api, REF);
+        const requests = server.requests.length;
+        expect((await store.load(api, REF)).course.revision).toBe(saved.revision);
+        expect(listener).not.toHaveBeenCalled();
+        expect(server.requests).toHaveLength(requests);
+    });
+
+    it('keeps read access failures local to the requesting tab', async () => {
+        const { api } = fixture();
+        const hub = channelHub();
+        const first = createCourseStore({ channel: hub.channel(), visibility: null });
+        const second = createCourseStore({ channel: hub.channel(), visibility: null });
+        await first.load(api, REF);
+        await second.load(api, REF);
+        const changed = vi.fn();
+        second.subscribe(REF, changed);
+        const failed = heldReads();
+        const refresh = first.refresh(failed.api, REF);
+        failed.refuse(0, 403);
+        await expect(refresh).rejects.toBeTruthy();
+        expect(changed).not.toHaveBeenCalled();
+        expect(hub.posted).toEqual([]);
+        expect((await second.load(api, REF)).course.name).toBe('First');
+    });
+
+    it('returns a confirmed delete when posting the notice fails', async () => {
+        const { api } = fixture();
+        const channel = channelHub().channel();
+        const store = createCourseStore({ channel, visibility: null });
+        await store.load(api, REF);
+        vi.spyOn(channel, 'post').mockImplementation(() => {
+            throw new Error('Channel closed');
+        });
+        const logged = vi.spyOn(logger, 'error').mockImplementation(() => null);
+        try {
+            await expect(
+                deleteCourseVia({ store, gateway: httpCourseGateway(api) }, REF),
+            ).resolves.toEqual({ ok: true });
+            await expect(store.load(api, REF)).rejects.toMatchObject({ response: { status: 404 } });
+            expect(logged).toHaveBeenCalledOnce();
+        } finally {
+            logged.mockRestore();
+        }
+    });
+
+    it('rejects a successful GET with no course and preserves the held version', async () => {
+        const store = createCourseStore({ channel: null, visibility: null });
+        const malformed = { getCourse: vi.fn().mockResolvedValue({ data: { isBlocked: false } }) };
+        store.put(version('Held', 'r1'), store.mark());
+        const listener = vi.fn();
+        store.subscribe(REF, listener);
+        await expect(store.refresh(malformed, REF)).rejects.toBeTruthy();
+        expect(listener).not.toHaveBeenCalled();
+        expect((await store.load(malformed, REF)).course.name).toBe('Held');
+        expect(malformed.getCourse).toHaveBeenCalledTimes(1);
     });
 });

@@ -54,18 +54,14 @@ export interface WritableCourseStore extends CourseStore {
 
     /**
      * Forgets the course after the server said it is gone or closed to the caller, and tells its
-     * listeners, unless the store holds what a later request returned. An answer to a request
-     * that went out before the drop does not bring the course back.
+     * listeners, unless a newer save already won. Other tabs receive this confirmation.
+     * Reads started before the confirmation cannot bring the course back.
      */
     drop(ref: CourseRef, mark: number): void;
 }
 
-/** What one tab tells the others after a save. */
-export interface CourseNotice {
-    type: string;
-    id: string;
-    revision?: string;
-}
+/** Existing save notices carry the revision (if available). A delete is explicit. */
+export type CourseNotice = CourseRef & ({ revision?: string; deleted?: never } | { deleted: true });
 
 /** A BroadcastChannel as the store uses it. It never delivers a tab's notice to itself. */
 export interface CourseChannel {
@@ -80,12 +76,18 @@ export interface Visibility {
 /** How old a held course may be before the tab refreshes it on becoming visible. */
 const STALE_MS = 5 * 60_000;
 
-interface Held {
-    course: Course;
-    fetchedAt: number;
-    /** The request sequence when the request that returned `course` went out. */
+interface Entry {
+    held?: { course: Course; fetchedAt: number };
+    /** Start of the request whose result the store accepted. */
     mark: number;
+    /** Reads can overlap a delete. Only a later write can supersede its confirmation. */
+    lastWrite: number;
+    /** A read already in flight when a delete was confirmed may still return the old course. */
+    deletedAt: number;
 }
+
+type Change =
+    { kind: 'read'; course?: Course } | { kind: 'save'; course: Course } | { kind: 'delete' };
 
 /**
  * @param options.channel The channel to other tabs. Undefined opens the browser's
@@ -100,9 +102,7 @@ export function createCourseStore(
     } = {},
 ): WritableCourseStore {
     const now = options.now ?? Date.now;
-    const held = new Map<string, Held>();
-    /** The request sequence at which each course was last dropped. */
-    const dropped = new Map<string, number>();
+    const entries = new Map<string, Entry>();
     const listeners = new Map<string, Set<{ listener: () => void }>>();
     const keyOf = (ref: CourseRef) => `${ref.type}/${ref.id}`;
     let sequence = 0;
@@ -133,49 +133,43 @@ export function createCourseStore(
         }
     }
 
-    /**
-     * Holds `course` unless the store holds what a later request returned, and tells the
-     * listeners when it is another version than the one held.
-     */
-    function accept(course: Course, mark: number, isFirstPut = false): boolean {
-        const key = keyOf(course);
-        const previous = held.get(key);
-        if (previous && previous.mark > mark) return false;
-        if ((dropped.get(key) ?? -1) > mark) return false;
-        dropped.delete(key);
-        held.set(key, { course, fetchedAt: now(), mark });
-        if (previous ? !sameVersion(previous.course, course) : isFirstPut) tell(key);
+    function record(ref: CourseRef, mark: number, change: Change): boolean {
+        const key = keyOf(ref);
+        const previous = entries.get(key);
+        if (previous) {
+            const winner = change.kind === 'delete' ? previous.lastWrite : previous.mark;
+            if (mark < winner || (change.kind === 'read' && mark < previous.deletedAt))
+                return false;
+        }
+        const course = change.kind === 'delete' ? undefined : change.course;
+        entries.set(key, {
+            mark,
+            lastWrite: change.kind === 'read' ? (previous?.lastWrite ?? 0) : mark,
+            deletedAt: change.kind === 'delete' ? ++sequence : (previous?.deletedAt ?? 0),
+            held: course && { course, fetchedAt: now() },
+        });
+        const old = previous?.held?.course;
+        if (old ? !course || !sameVersion(old, course) : change.kind === 'save') tell(key);
         return true;
     }
 
-    function drop(ref: CourseRef, mark: number) {
-        const key = keyOf(ref);
-        const previous = held.get(key);
-        if (previous && previous.mark > mark) return;
-        if ((dropped.get(key) ?? -1) > mark) return;
-        dropped.set(key, mark);
-        if (!previous) return;
-        held.delete(key);
-        tell(key);
-    }
-
-    async function fetchInto(api: CourseReader, ref: CourseRef): Promise<GetCourseResponse> {
+    async function fetchInto(
+        api: CourseReader,
+        ref: CourseRef,
+        mark = ++sequence,
+    ): Promise<GetCourseResponse> {
         reader = api;
-        const mark = ++sequence;
         let data: GetCourseResponse;
         try {
             ({ data } = await api.getCourse(ref.type, ref.id));
         } catch (error) {
             const status = readCourseRequestError(error)?.status;
-            if (status === 404 || status === 403) drop(ref, mark);
+            if (status === 404 || status === 403) record(ref, mark, { kind: 'read' });
             throw error;
         }
-        if (data.isBlocked || !data.course) {
-            drop(ref, mark);
-            return data;
-        }
-        if (accept(data.course, mark)) return data;
-        return { course: held.get(keyOf(ref))?.course ?? data.course, isBlocked: false };
+        if (!data?.course) throw new Error('The course response is missing its course');
+        record(ref, mark, { kind: 'read', course: data.isBlocked ? undefined : data.course });
+        return data;
     }
 
     function refreshQuietly(ref: CourseRef) {
@@ -183,12 +177,16 @@ export function createCourseStore(
             fetchInto(reader, ref).catch(() => undefined);
         } else {
             // Without a way to fetch it, the copy would go stale: the next load reads it.
-            held.delete(keyOf(ref));
+            record(ref, ++sequence, { kind: 'read' });
         }
     }
 
     function onNotice(notice: CourseNotice) {
-        const current = held.get(keyOf(notice));
+        if (notice.deleted) {
+            record(notice, ++sequence, { kind: 'delete' });
+            return;
+        }
+        const current = entries.get(keyOf(notice))?.held;
         if (
             current &&
             (notice.revision === undefined || notice.revision !== current.course.revision)
@@ -198,10 +196,25 @@ export function createCourseStore(
     }
 
     function onVisible() {
-        for (const [key, entry] of held) {
-            if (listeners.get(key)?.size && now() - entry.fetchedAt >= STALE_MS) {
-                refreshQuietly(entry.course);
+        for (const [key, { held }] of entries) {
+            if (held && listeners.get(key)?.size && now() - held.fetchedAt >= STALE_MS) {
+                refreshQuietly(held.course);
             }
+        }
+    }
+
+    function publish(ref: CourseRef, mark: number, change: Exclude<Change, { kind: 'read' }>) {
+        try {
+            if (!record(ref, mark, change)) return;
+            wire();
+            const { type, id } = ref;
+            channel?.post(
+                change.kind === 'delete'
+                    ? { type, id, deleted: true }
+                    : { type, id, revision: change.course.revision },
+            );
+        } catch (error) {
+            logger.error?.('The course store caught an error', error);
         }
     }
 
@@ -209,9 +222,22 @@ export function createCourseStore(
         async load(api, ref) {
             wire();
             reader = api;
-            const hit = held.get(keyOf(ref));
+            const key = keyOf(ref);
+            const hit = entries.get(key)?.held;
             if (hit) return { course: hit.course, isBlocked: false };
-            return fetchInto(api, ref);
+            const mark = ++sequence;
+            let data: GetCourseResponse;
+            try {
+                data = await fetchInto(api, ref, mark);
+            } catch (error) {
+                const latest = entries.get(key)?.held;
+                if (latest) return { course: latest.course, isBlocked: false };
+                throw error;
+            }
+            const entry = entries.get(key);
+            if (entry?.held) return { course: entry.held.course, isBlocked: false };
+            if (entry?.mark === mark && data.isBlocked) return data;
+            throw new Error('The course became unavailable while loading');
         },
 
         async refresh(api, ref) {
@@ -232,16 +258,12 @@ export function createCourseStore(
         mark: () => ++sequence,
 
         put(course, mark) {
-            try {
-                wire();
-                accept(course, mark, true);
-                channel?.post({ type: course.type, id: course.id, revision: course.revision });
-            } catch (error) {
-                logger.error?.('The course store caught an error', error);
-            }
+            publish(course, mark, { kind: 'save', course });
         },
 
-        drop,
+        drop(ref, mark) {
+            publish(ref, mark, { kind: 'delete' });
+        },
     };
     return store;
 }

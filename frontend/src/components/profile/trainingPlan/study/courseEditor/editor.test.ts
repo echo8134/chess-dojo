@@ -1,4 +1,5 @@
 import { prepareCourseForSave } from '@/app/[locale]/(scoreboard)/admin/courses/courseEditor';
+import { restorePgn } from '@/board/pgn/restorePgn';
 import {
     Course,
     CourseModule,
@@ -382,6 +383,352 @@ describe('identity across a save', () => {
     });
 });
 
+describe('board snapshots and waiting saves', () => {
+    it.each([
+        { status: 400, flushAfterCorrection: false },
+        { status: 400, flushAfterCorrection: true },
+        { status: 413, flushAfterCorrection: false },
+        { status: 413, flushAfterCorrection: true },
+    ])(
+        'flush waits for a board correction made before HTTP $status (later flush $flushAfterCorrection)',
+        async ({ status, flushAfterCorrection }) => {
+            const fixture = setup();
+            const api = fixture.server.api(() => memberA);
+            const { editor, writes } = await openOn(fixture, {
+                ...api,
+                async setCourse(course) {
+                    if (itemOf(readCourse(course), 'a').pgn.includes('Too long for this fixture')) {
+                        throw axiosError(status, { message: 'Board comment rejected' });
+                    }
+                    return api.setCourse(course);
+                },
+            });
+            const chess = boardOf(editor, 'a');
+            const handle = editor.bindBoard(id('a'), chess);
+            const states: SaveState['status'][] = [];
+            editor.subscribe(() => states.push(editor.getState().save.status));
+            handle.setTexts(lastMove(chess), { comment: 'Too long for this fixture' });
+            const first = editor.flush();
+            const second = flushAfterCorrection ? undefined : editor.flush();
+            handle.setTexts(lastMove(chess), { comment: 'OK' });
+            const answers = await Promise.all([first, second ?? editor.flush()]);
+            const immediateWrites = writes.slice();
+            await vi.advanceTimersByTimeAsync(120000);
+            expect(writes).toEqual([status === 400 ? 'invalid' : 'tooLarge', 'saved']);
+            expect(states).not.toContain('blocked');
+            expect(itemOf(storedOutline(fixture.server), 'a').pgn).toContain('{ OK }');
+            expect({ answers: answers.map((state) => state.status), immediateWrites }).toEqual({
+                answers: ['saved', 'saved'],
+                immediateWrites: [status === 400 ? 'invalid' : 'tooLarge', 'saved'],
+            });
+        },
+    );
+
+    it('holds four waiters through two delayed writes and board moves between both answers', async () => {
+        const fixture = setup();
+        const { editor, writes } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        for (let i = 0; i < 2; i++) fixture.server.schedule({ kind: 'delay', ms: 1000 }, 'PUT');
+        editor.apply({ type: 'renameItem', item: id('b'), title: 'B2' });
+        const answers: { status: string; moves: string }[] = [];
+        const flush = () =>
+            editor.flush().then((state) => {
+                answers.push({
+                    status: state.status,
+                    moves: movetext(itemOf(storedOutline(fixture.server), 'a').pgn),
+                });
+            });
+        const first = flush();
+        await vi.advanceTimersByTimeAsync(750);
+        chess.move('Nf3');
+        const second = flush();
+        chess.move('Nc6');
+        await vi.advanceTimersByTimeAsync(250);
+        expect(answers).toEqual([]);
+        const third = flush();
+        await vi.advanceTimersByTimeAsync(900);
+        chess.move('Bb5');
+        const fourth = flush();
+        chess.move('a6');
+        await vi.advanceTimersByTimeAsync(100);
+        await Promise.all([first, second, third, fourth]);
+        expect(answers).toEqual(
+            Array(4).fill({ status: 'saved', moves: '1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 *' }),
+        );
+        await vi.advanceTimersByTimeAsync(120000);
+        expect(writes).toEqual(['saved', 'saved', 'saved']);
+        expect(fixture.server.maxInFlight).toBe(1);
+    });
+
+    it('reverting a waiting move to the initial board needs no write', async () => {
+        const fixture = setup();
+        const { editor, states, sent } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        chess.move('Nf3');
+        chess.delete(lastMove(chess));
+        expect(states).toEqual(['unsaved', 'saved']);
+        expect(await editor.flush()).toEqual({ status: 'saved' });
+        await vi.advanceTimersByTimeAsync(120000);
+        expect(sent).toHaveLength(0);
+    });
+
+    it('coalesces a refused request followed by a drained board correction and a new waiter', async () => {
+        const fixture = setup();
+        const api = fixture.server.api(() => memberA);
+        const { editor, writes } = await openOn(fixture, {
+            ...api,
+            async setCourse(course) {
+                if (itemOf(readCourse(course), 'a').pgn.includes('{ Long }')) {
+                    await new Promise((resolve) => setTimeout(resolve, 1000));
+                    throw axiosError(413, { message: 'Refused' });
+                }
+                return api.setCourse(course);
+            },
+        });
+        const chess = boardOf(editor, 'a');
+        const handle = editor.bindBoard(id('a'), chess);
+        handle.setTexts(lastMove(chess), { comment: 'Long' });
+        const first = editor.flush();
+        handle.setTexts(lastMove(chess), { comment: 'OK' });
+        await settleBoard();
+        const second = editor.flush();
+        await vi.advanceTimersByTimeAsync(700);
+        expect(await Promise.all([first, second])).toEqual([
+            { status: 'saved' },
+            { status: 'saved' },
+        ]);
+        expect(writes).toEqual(['tooLarge', 'saved']);
+        expect(itemOf(storedOutline(fixture.server), 'a').pgn).toContain('{ OK }');
+    });
+
+    it('returns a conflict to all waiters and saves the latest board under keepMine', async () => {
+        const fixture = setup();
+        const mine = await fixture.open(memberA, MEMBER_REF, 'mine');
+        const theirs = await fixture.open(admin, MEMBER_REF, 'theirs');
+        const theirsBoard = boardOf(theirs.editor, 'a');
+        theirs.editor.bindBoard(id('a'), theirsBoard);
+        theirsBoard.move('Bc4');
+        await theirs.editor.close();
+        const chess = boardOf(mine.editor, 'a');
+        mine.editor.bindBoard(id('a'), chess);
+        mine.editor.apply({ type: 'renameItem', item: id('b'), title: 'Local' });
+        fixture.server.schedule({ kind: 'delay', ms: 1000 }, 'PUT');
+        const first = mine.editor.flush();
+        await vi.advanceTimersByTimeAsync(900);
+        chess.move('Nf3');
+        chess.move('Nc6');
+        const second = mine.editor.flush();
+        await vi.advanceTimersByTimeAsync(100);
+        const answers = await Promise.all([first, second]);
+        expect(answers.map((value) => value.status)).toEqual(['conflict', 'conflict']);
+        chess.move('Bb5');
+        expect(await mine.editor.resolveConflict('keepMine')).toEqual({ status: 'saved' });
+        expect(movetext(itemOf(storedOutline(fixture.server), 'a').pgn)).toBe(
+            '1. e4 e5 2. Nf3 Nc6 3. Bb5 *',
+        );
+        expect(mine.writes).toEqual(['conflict', 'saved']);
+    });
+
+    it('removes its observer and refuses both text writes on each binding exit', async () => {
+        for (const exit of ['close', 'discard', 'release', 'load', 'replace'] as const) {
+            const fixture = setup();
+            const { editor } = await fixture.open(memberA);
+            const chess = boardOf(editor, 'a');
+            const before = chess.observers.slice();
+            const handle = editor.bindBoard(id('a'), chess);
+            expect(chess.observers).toHaveLength(before.length + 1);
+            switch (exit) {
+                case 'close':
+                    await editor.close();
+                    break;
+                case 'discard':
+                    editor.discardBoardEdits(id('a'));
+                    break;
+                case 'release':
+                    handle.release();
+                    break;
+                case 'load':
+                    chess.loadPgn(itemOf(editor.getState().outline, 'b').pgn);
+                    break;
+                case 'replace':
+                    editor.bindBoard(id('b'), boardOf(editor, 'b'));
+                    break;
+            }
+            expect(chess.observers).toEqual(before);
+            const pgn = chess.renderPgn();
+            expect(handle.setIntro('Stale')).toEqual({ ok: false, error: { kind: 'released' } });
+            expect(handle.setTexts(lastMove(chess), { comment: 'Stale' })).toEqual({
+                ok: false,
+                error: { kind: 'released' },
+            });
+            expect(chess.renderPgn()).toBe(pgn);
+            expect((await editor.flush()).status).toBe('saved');
+            expect(putCount(fixture)).toBe(0);
+        }
+    });
+
+    it('keeps the old handle released after rebinding the same chess and same chapter', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        const old = editor.bindBoard(id('a'), chess);
+        const live = editor.bindBoard(id('a'), chess);
+        expect(old.release()).toBe(true);
+        expect(old.setTexts(lastMove(chess), { comment: 'Old' })).toEqual({
+            ok: false,
+            error: { kind: 'released' },
+        });
+        expect(old.setIntro('Old')).toEqual({ ok: false, error: { kind: 'released' } });
+        expect(live.setIntro('Live')).toEqual({ ok: true });
+        expect((await editor.close()).status).toBe('saved');
+        expect(itemOf(storedOutline(fixture.server), 'a').pgn).toContain('Live');
+        expect(chess.observers).toHaveLength(0);
+    });
+
+    it('flushes the final drawing, removes the observer during the request, and ignores later drawings', async () => {
+        const fixture = setup();
+        const { editor, writes } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        const handle = editor.bindBoard(id('a'), chess);
+        fixture.server.schedule({ kind: 'delay', ms: 1000 }, 'PUT');
+        editor.apply({ type: 'renameItem', item: id('b'), title: 'Changed' });
+        const first = editor.flush();
+        chess.setDrawables(['Ge2e4'], undefined, lastMove(chess));
+        const closed = editor.close();
+        expect(chess.observers).toHaveLength(0);
+        chess.setDrawables(['Rd2d4'], undefined, lastMove(chess));
+        expect(handle.setIntro('Stale')).toEqual({ ok: false, error: { kind: 'released' } });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(await Promise.all([first, closed])).toEqual([
+            { status: 'saved' },
+            { status: 'saved' },
+        ]);
+        const pgn = itemOf(storedOutline(fixture.server), 'a').pgn;
+        expect(pgn).toContain('Ge2e4');
+        expect(pgn).not.toContain('Rd2d4');
+        await vi.advanceTimersByTimeAsync(120000);
+        expect(writes).toEqual(['saved', 'saved']);
+    });
+});
+
+describe('flushing from a subscriber', () => {
+    it('a move scheduled by a save subscriber is stored before flush answers', async () => {
+        const fixture = setup();
+        const { editor, writes } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        editor.apply({ type: 'renameItem', item: id('b'), title: 'B2' });
+        const unsubscribe = editor.subscribe(() => {
+            if (editor.getState().save.status === 'saved') {
+                unsubscribe();
+                chess.move('Nf3');
+            }
+        });
+        const answer = await editor.flush();
+        expect({
+            status: answer.status,
+            moves: movetext(itemOf(storedOutline(fixture.server), 'a').pgn),
+            writes,
+        }).toEqual({ status: 'saved', moves: '1. e4 e5 2. Nf3 *', writes: ['saved', 'saved'] });
+    });
+
+    it('flush called from a draft notification and a concurrent flush wait for the acknowledgement', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        chess.move('Nf3');
+        let inner: Promise<SaveState> | undefined;
+        const unsubscribe = editor.subscribe(() => {
+            if (editor.getState().save.status === 'unsaved') {
+                unsubscribe();
+                inner = editor.flush();
+            }
+        });
+        fixture.server.schedule({ kind: 'delay', ms: 1000 }, 'PUT');
+        const outer = editor.flush();
+        expect(inner).toBeDefined();
+        const answers: string[] = [];
+        if (!inner) throw new Error('subscriber did not flush');
+        for (const waiter of [outer, inner])
+            void waiter.then((state) => answers.push(state.status));
+        await vi.advanceTimersByTimeAsync(10);
+        const early = answers.slice();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect({ early, answers }).toEqual({ early: [], answers: ['saved', 'saved'] });
+    });
+});
+
+describe('board bindings and retries', () => {
+    it('releases the old board, move and intro writers after a conflict remount', async () => {
+        const fixture = setup();
+        const mine = await fixture.open(memberA, MEMBER_REF, 'mine');
+        const theirs = await fixture.open(admin, MEMBER_REF, 'theirs');
+        const chess = boardOf(mine.editor, 'a');
+        const handle = mine.editor.bindBoard(id('a'), chess);
+        const other = boardOf(theirs.editor, 'a');
+        theirs.editor.bindBoard(id('a'), other);
+        other.move('Bc4');
+        expect(await theirs.editor.close()).toEqual({ status: 'saved' });
+        chess.move('Nf3');
+        expect((await mine.editor.flush()).status).toBe('conflict');
+        expect((await mine.editor.resolveConflict('takeTheirs')).status).toBe('saved');
+        expect(chess.observers).toHaveLength(0);
+        expect(handle.setIntro('Wrong')).toEqual({ ok: false, error: { kind: 'released' } });
+        expect(handle.setTexts(lastMove(chess), { comment: 'Wrong' })).toEqual({
+            ok: false,
+            error: { kind: 'released' },
+        });
+        expect(movetext(itemOf(storedOutline(fixture.server), 'a').pgn)).toBe('1. e4 e5 2. Bc4 *');
+    });
+
+    it('stops after a second refused body; closing drains pending comments with a new waiter', async () => {
+        const fixture = setup();
+        const { editor, writes } = await fixture.open(memberA);
+        fixture.server.schedule({ kind: 'fail', status: 413 }, 'PUT');
+        fixture.server.schedule({ kind: 'fail', status: 400 }, 'PUT');
+        const chess = boardOf(editor, 'a');
+        const handle = editor.bindBoard(id('a'), chess);
+        handle.setIntro('First');
+        const first = editor.flush();
+        handle.setIntro('Second');
+        const second = editor.flush();
+        const closing = editor.close();
+        const answers = await Promise.all([first, second, closing]);
+        expect(answers).toEqual(
+            Array(3).fill({
+                status: 'blocked',
+                reason: { kind: 'invalid', message: 'Temporary server error' },
+            }),
+        );
+        expect(itemOf(editor.getState().outline, 'a').pgn).toContain('Second');
+        await vi.advanceTimersByTimeAsync(120000);
+        expect(writes).toEqual(['tooLarge', 'invalid']);
+        expect(chess.observers).toHaveLength(0);
+    });
+
+    it('announces and saves the removal of the final board drawing', async () => {
+        const fixture = setup();
+        const { editor, sent } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        chess.setDrawables(['Ge2e4'], ['Rd4'], lastMove(chess));
+        await vi.advanceTimersByTimeAsync(300 + 2000);
+        const drawn = itemOf(storedOutline(fixture.server), 'a').pgn;
+        expect(drawn).toContain('Ge2e4');
+        expect(drawn).toContain('Rd4');
+        chess.setDrawables([], [], lastMove(chess));
+        expect(editor.getState().save.status).toBe('unsaved');
+        await vi.advanceTimersByTimeAsync(300 + 2000);
+        const clean = itemOf(storedOutline(fixture.server), 'a').pgn;
+        expect(clean).not.toContain('Ge2e4');
+        expect(clean).not.toContain('Rd4');
+        expect(sent).toHaveLength(2);
+    });
+});
+
 describe('the board', () => {
     it('the draft owns the item tags, the board owns the moves (P8)', async () => {
         const fixture = setup();
@@ -597,6 +944,53 @@ function nearLimit(under: number): Course {
 }
 
 describe('the size guard', () => {
+    it('counts a board comment still in the quiet period when deciding whether an import fits', async () => {
+        const { editor } = await setup(nearLimit(2000)).open(memberA);
+        const chess = boardOf(editor, 'small');
+        editor.bindBoard(id('small'), chess);
+        chess.setComment('x'.repeat(1200), CommentType.After, lastMove(chess));
+        const added = editor.apply({
+            type: 'addItems',
+            to: { section: sid('s1') },
+            games: [{ pgn: `1. e4 { ${'y'.repeat(1200)} } *`, settings: {} }],
+            untitled: 'Game',
+        });
+
+        expect(added).toMatchObject({ ok: false, error: { kind: 'tooLarge' } });
+        expect((await editor.flush()).status).toBe('saved');
+    });
+
+    it.each([200, 413])(
+        'shows the size of the completed Dojo body after a blank study is named (HTTP %i)',
+        async (status) => {
+            const fixture = setup();
+            const gateway = httpCourseGateway(fixture.server.api(() => admin));
+            const write = vi.spyOn(gateway, 'write');
+            const result = newCourseVia(
+                { gateway, store: fixture.store, mint: counterMint('size') },
+                { user: admin },
+                { family: 'dojo', name: '' },
+            );
+            if (!result.ok) throw new Error(result.error);
+            const { editor } = result;
+            const name = 'A study of early development';
+            editor.apply({ type: 'setCourseSettings', settings: { name } });
+            const bytes = editor.getState().outline.size.bytes;
+            if (status === 413) fixture.server.schedule({ kind: 'fail', status }, 'PUT');
+            const answer = await editor.flush();
+            if (status === 413) {
+                expect(answer).toMatchObject({
+                    status: 'blocked',
+                    reason: { kind: 'tooLarge', bytes },
+                });
+            } else {
+                expect(answer.status).toBe('saved');
+            }
+            expect(write).toHaveBeenCalledOnce();
+            expect(bytes).toBe(storedBytes(write.mock.calls[0][0]));
+        },
+    );
+
     it('refuses an addition that would pass the limit and names the largest items (S1)', async () => {
         const fixture = setup(nearLimit(1000));
         const { editor } = await fixture.open(memberA);
@@ -1056,6 +1450,7 @@ describe('a refused save (S11)', () => {
         });
 
         expect(run.state).toEqual({ status: 'blocked', reason: { kind: 'notFound' } });
+        expect(run.editor.getState().stored).toBe(false);
         expect(itemOf(run.editor.getState().outline, 'a').title).toBe('Refused');
         expect(run.fixture.server.requests.filter((r) => r.method === 'PUT')).toHaveLength(
             run.puts,
@@ -1535,6 +1930,44 @@ describe('a board that does not read back (F5)', () => {
 });
 
 describe('one Chess reused for the next item (F4)', () => {
+    it('saves a same-chapter Undo even when it is the last edit', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        const original = chess.renderPgn();
+        chess.delete(lastMove(chess));
+        await editor.flush();
+
+        restorePgn(chess, original);
+        expect(editor.getState().save.status).toBe('unsaved');
+        await editor.close();
+        expect(movetext(itemOf(storedOutline(fixture.server), 'a').pgn)).toBe('1. e4 e5 *');
+    });
+
+    it('keeps edits made after undoing a move deletion on the same chapter', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        const handle = editor.bindBoard(id('a'), chess);
+        chess.move('Nf3');
+        chess.move('Nc6');
+        await editor.flush();
+
+        const beforeDelete = chess.renderPgn();
+        chess.delete(lastMove(chess));
+        restorePgn(chess, beforeDelete);
+        chess.seek(lastMove(chess));
+        expect(handle.setTexts(lastMove(chess), { comment: 'Develops the knight.' })).toEqual({
+            ok: true,
+        });
+        chess.move('Bb5');
+        expect(await editor.close()).toEqual({ status: 'saved' });
+        expect(movetext(itemOf(storedOutline(fixture.server), 'a').pgn)).toBe(
+            '1. e4 e5 2. Nf3 Nc6 { Develops the knight. } 3. Bb5 *',
+        );
+    });
+
     it('ends the binding when the board loads another game, keeping the edits made before', async () => {
         const fixture = setup();
         const { editor } = await fixture.open(memberA);
@@ -1955,6 +2388,67 @@ describe('the course store and a conflict (F6)', () => {
         expect(titles(held)).toEqual([['B', 'C'], ['D']]);
     });
 
+    it('GET started while DELETE is pending cannot keep the pre-delete copy after success', async () => {
+        const { server, store } = setup();
+        const api = server.api(() => memberA);
+        const gateway = httpCourseGateway(api);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const delayed = {
+            ...gateway,
+            async remove(ref: CourseRef) {
+                await gate;
+                return gateway.remove(ref);
+            },
+        };
+        const deleting = deleteCourseVia({ store, gateway: delayed }, MEMBER_REF);
+        expect((await store.load(api, MEMBER_REF)).course.name).toBe('Openings');
+        release();
+        expect(await deleting).toEqual({ ok: true });
+        expect(server.stored(MEMBER_REF.type, MEMBER_REF.id)).toBeUndefined();
+        await expect(store.load(api, MEMBER_REF)).rejects.toMatchObject({
+            response: { status: 404 },
+        });
+    });
+    it('a dropped delete response followed by a confirmed absence invalidates the copy', async () => {
+        const { server, store } = setup();
+        const api = server.api(() => memberA);
+        const env = { store, gateway: httpCourseGateway(api) };
+        await store.load(api, MEMBER_REF);
+        server.schedule({ kind: 'drop' }, 'DELETE');
+        expect(await deleteCourseVia(env, MEMBER_REF)).toEqual({ ok: false, error: 'unavailable' });
+        expect((await store.load(api, MEMBER_REF)).course.name).toBe('Openings');
+        expect(await deleteCourseVia(env, MEMBER_REF)).toEqual({ ok: false, error: 'notFound' });
+        expect(server.stored(MEMBER_REF.type, MEMBER_REF.id)).toBeUndefined();
+        await expect(store.load(api, MEMBER_REF)).rejects.toMatchObject({
+            response: { status: 404 },
+        });
+    });
+    it.each(['keepMine', 'takeTheirs'] as const)(
+        'a first-save conflict with %s enables stored-only actions and agrees with the reader',
+        async (choice) => {
+            const { server, store } = setup();
+            const api = server.api(() => memberA);
+            const env = { store, gateway: httpCourseGateway(api), mint: counterMint('first') };
+            const out = newCourseVia(env, { user: memberA }, { family: 'personal', name: 'First' });
+            if (!out.ok) throw Error('fixture');
+            const editor = out.editor,
+                ref = editor.ref;
+            editor.apply({ type: 'setCourseSettings', settings: { name: 'Mine' } });
+            server.schedule({ kind: 'drop' }, 'PUT');
+            expect((await editor.flush()).status).toBe('failed');
+            const saved = server.stored(ref.type, ref.id);
+            expect(server.put(admin, { ...saved, name: 'Theirs' }).status).toBe(200);
+            expect((await editor.flush()).status).toBe('conflict');
+            expect((await editor.resolveConflict(choice)).status).toBe('saved');
+            expect(editor.getState().stored).toBe(true);
+            const wanted = choice === 'keepMine' ? 'Mine' : 'Theirs';
+            expect((await store.load(api, ref)).course.name).toBe(wanted);
+            expect(server.stored(ref.type, ref.id)?.name).toBe(wanted);
+        },
+    );
     it('drops a deleted course from the store and tells its readers', async () => {
         const fixture = setup();
         const api = fixture.server.api(() => memberA);
@@ -2110,5 +2604,425 @@ describe('a new Dojo course', () => {
 
         expect(await created.editor.flush()).toEqual({ status: 'saved' });
         expect(fixture.server.stored('STUDY', created.editor.ref.id)?.name).toBe('New study');
+    });
+});
+
+describe('replaying concurrent course edits', () => {
+    function storedCourse(server: FakeCourseServer, ref: CourseRef) {
+        const course = server.stored(ref.type, ref.id);
+        if (!course) throw new Error('expected a stored course');
+        return course;
+    }
+
+    function chapterOf(course: Course, index = 0) {
+        const chapter = course.chapters?.[index];
+        if (!chapter) throw new Error(`expected chapter ${index}`);
+        return chapter;
+    }
+
+    function gamesOf(course: Course, index = 0) {
+        const games = chapterOf(course, index).modules[0].pgns;
+        if (!games) throw new Error(`expected games in chapter ${index}`);
+        return games;
+    }
+
+    it('keeps the new chapter description in a PGN module across section deletion', async () => {
+        const fixture = setup(legacyStudy(), admin);
+        const local = await fixture.open(admin, STUDY_REF, 'local');
+        local.editor.apply({ type: 'deleteSection', section: sid('g1') });
+
+        const remote = storedCourse(fixture.server, STUDY_REF);
+        chapterOf(remote).modules[0].description = 'New instructions from a second admin';
+        expect(
+            fixture.server.put(admin, prepareCourseForSave(remote, CourseStatus.Published)).status,
+        ).toBe(200);
+        expect(
+            fixture.server.stored(STUDY_REF.type, STUDY_REF.id)?.chapters?.[0].modules[0]
+                .description,
+        ).toBe('New instructions from a second admin');
+
+        const saved = await local.editor.flush();
+        const stored = storedCourse(fixture.server, STUDY_REF);
+        expect.soft(saved).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'sectionChanged' } }] },
+        });
+        expect(
+            stored.chapters?.flatMap((chapter) => chapter.modules.map((mod) => mod.description)),
+        ).toContain('New instructions from a second admin');
+    });
+
+    it('keeps the new section title across section deletion', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({ type: 'deleteSection', section: sid('s1') });
+        remote.editor.apply({
+            type: 'renameSection',
+            section: sid('s1'),
+            name: 'New section title',
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect.soft((await local.editor.flush()).status).toBe('conflict');
+        expect(storedOutline(fixture.server).sections.map((section) => section.name)).toContain(
+            'New section title',
+        );
+    });
+
+    it('asks again before deleting a section whose item moved out', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({ type: 'deleteSection', section: sid('s1') });
+        remote.editor.apply({ type: 'moveItems', items: [id('a')], to: { section: sid('s2') } });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'sectionChanged', section: 's1' } }] },
+        });
+        expect(titles(storedOutline(fixture.server))).toEqual([
+            ['B', 'C'],
+            ['D', 'A'],
+        ]);
+    });
+
+    it('traces a safe delete across two 409 replays and protects a later incoming item', async () => {
+        const fixture = setup();
+        const inner = fixture.server.api(() => memberA);
+        let request = 0;
+        const local = await openOn(fixture, {
+            ...inner,
+            async setCourse(course) {
+                if (++request === 2) {
+                    const latest = storedCourse(fixture.server, MEMBER_REF);
+                    const [incoming] = gamesOf(latest).splice(0, 1);
+                    gamesOf(latest, 1).push(incoming);
+                    expect(fixture.server.put(admin, latest).status).toBe(200);
+                }
+                return inner.setCourse(course);
+            },
+        });
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({ type: 'deleteSection', section: sid('s2') });
+        remote.editor.apply({ type: 'setCourseSettings', settings: { name: 'Unrelated change' } });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'sectionChanged', section: 's2' } }] },
+        });
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([
+            ['B', 'C'],
+            ['D', 'A'],
+        ]);
+        expect(local.writes).toEqual(['conflict', 'conflict']);
+    });
+
+    it.each(['moveItems', 'setItemSettings'] as const)(
+        'retains identifiable survivors in first-edit legacy %s',
+        async (type) => {
+            const fixture = setup(legacyStudy(), admin);
+            const local = await fixture.open(admin, STUDY_REF, 'local');
+            const remote = await fixture.open(admin, STUDY_REF, 'remote');
+            const [lost, survivor] = local.editor.getState().outline.sections[0].items;
+            local.editor.apply(
+                type === 'moveItems'
+                    ? { type, items: [lost.id, survivor.id], to: { section: sid('g2') } }
+                    : { type, items: [lost.id, survivor.id], settings: { mode: 'solve' } },
+            );
+            remote.editor.apply({ type: 'deleteItems', items: [lost.id] });
+            expect((await remote.editor.flush()).status).toBe('saved');
+            const conflict = await local.editor.flush();
+            expect(conflict.status).toBe('conflict');
+            if (conflict.status !== 'conflict') throw new Error('no conflict');
+            expect(conflict.report.skipped).toMatchObject([
+                {
+                    op: { type, items: [lost.id] },
+                    error: { kind: 'unidentifiedItem', item: lost.id },
+                },
+            ]);
+            expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+            const stored = storedOutline(fixture.server, STUDY_REF);
+            if (type === 'moveItems') {
+                expect(stored.sections[1].items.map((item) => item.id)).toContain(survivor.id);
+            } else {
+                expect(itemOf(stored, survivor.id).settings.mode).toBe('solve');
+            }
+        },
+    );
+
+    it('accepts a bulk subset once through a second unrelated 409', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a'), id('b')],
+            settings: { mode: 'solve' },
+        });
+        remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: {
+                skipped: [{ op: { items: ['a'] }, error: { kind: 'missingItem', item: 'a' } }],
+            },
+        });
+        remote.editor.apply({ type: 'renameItem', item: id('d'), title: 'Unrelated change' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        const result = await local.editor.resolveConflict('keepMine');
+        expect.soft(result.status).toBe('saved');
+        expect.soft(itemOf(storedOutline(fixture.server), 'b').settings.mode).toBe('solve');
+    });
+
+    it('keeps a previously accepted bulk survivor when a later admin restores the other item', async () => {
+        const initial = { ...legacyStudy(), itemsKeyed: true, chapters: memberCourse().chapters };
+        const fixture = setup(initial, admin);
+        const local = await fixture.open(admin, STUDY_REF, 'local');
+        const remote = await fixture.open(admin, STUDY_REF, 'remote');
+        const source = storedCourse(fixture.server, STUDY_REF);
+        const archived = gamesOf(source)[0];
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a'), id('b')],
+            settings: { mode: 'solve' },
+        });
+        remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: {
+                skipped: [{ op: { items: ['a'] }, error: { kind: 'missingItem', item: 'a' } }],
+            },
+        });
+        const latest = storedCourse(fixture.server, STUDY_REF);
+        gamesOf(latest).push(archived);
+        expect(
+            fixture.server.put(admin, prepareCourseForSave(latest, CourseStatus.Published)).status,
+        ).toBe(200);
+        const response = await local.editor.resolveConflict('keepMine');
+        expect(response.status).toBe('saved');
+        const stored = storedOutline(fixture.server, STUDY_REF);
+        expect(itemOf(stored, 'a').settings.mode).toBe('inherit');
+        expect(itemOf(stored, 'b').settings.mode).toBe('solve');
+    });
+
+    it('reports a concurrent deletion once and leaves a restored game alone', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        const archived = gamesOf(memberCourse())[0];
+        local.editor.apply({ type: 'deleteItems', items: [id('a'), id('b')] });
+        remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: {
+                skipped: [{ op: { items: ['a'] }, error: { kind: 'missingItem', item: 'a' } }],
+            },
+        });
+        const latest = storedCourse(fixture.server, MEMBER_REF);
+        gamesOf(latest).push(archived);
+        expect(fixture.server.put(admin, latest).status).toBe(200);
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([['C', 'A'], ['D']]);
+    });
+
+    it('preserves reading order when replaying a bulk move whose anchor was selected', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({
+            type: 'moveItems',
+            items: [id('c'), id('a')],
+            to: { section: sid('s1'), before: id('a') },
+        });
+        remote.editor.apply({ type: 'renameItem', item: id('d'), title: 'Remote D' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([['A', 'C', 'B'], ['Remote D']]);
+    });
+
+    it('keeps the selected games in the same destination module after a 409', async () => {
+        const original = memberCourse();
+        chapterOf(original).modules.push(module('extra', gamesOf(original).splice(1)));
+        const fixture = setup(original);
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({
+            type: 'moveItems',
+            items: [id('b'), id('c')],
+            to: { section: sid('s1') },
+        });
+        remote.editor.apply({ type: 'renameItem', item: id('d'), title: 'Remote D' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect((await local.editor.flush()).status).toBe('saved');
+        const modules = fixture.server.stored(MEMBER_REF.type, MEMBER_REF.id)?.chapters?.[0]
+            .modules;
+        expect(modules?.map((mod) => mod.pgns?.length ?? 0)).toEqual([3, 0]);
+    });
+
+    it('keeps a deliberate concurrent unpublication of a Dojo study without status', async () => {
+        const fixture = setup(legacyStudy(), admin);
+        fixture.server.seed({ ...legacyStudy(), status: undefined });
+        const local = await fixture.open(admin, STUDY_REF, 'local');
+        const remote = await fixture.open(admin, STUDY_REF, 'remote');
+        local.editor.apply({ type: 'renameSection', section: sid('g2'), name: 'New title' });
+        remote.editor.apply({ type: 'setCourseSettings', settings: { audience: 'editors' } });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.writes).toEqual(['conflict', 'saved']);
+        expect(fixture.server.stored(STUDY_REF.type, STUDY_REF.id)?.status).toBe('DRAFT');
+        expect(fixture.server.get(memberA, STUDY_REF.type, STUDY_REF.id).status).toBe(404);
+    });
+
+    it('keeps an explicit Dojo description after a rename', async () => {
+        const fixture = setup(legacyStudy(), admin);
+        const local = await fixture.open(admin, STUDY_REF);
+        local.editor.apply({ type: 'setCourseSettings', settings: { name: 'New course name' } });
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(fixture.server.stored(STUDY_REF.type, STUDY_REF.id)?.description).toBe(
+            'Made in the admin form.',
+        );
+    });
+
+    it('asks again before deleting a reordered legacy section', async () => {
+        const original = legacyStudy();
+        chapterOf(original).modules[0].pgns = [
+            '[StudyTitle "First game"]\n\n1. e4 *',
+            '[StudyTitle "Second game"]\n\n1. d4 *',
+        ];
+        const fixture = setup(original, admin);
+        const local = await fixture.open(admin, STUDY_REF, 'local');
+        local.editor.apply({ type: 'deleteSection', section: sid('g1') });
+        const remote = storedCourse(fixture.server, STUDY_REF);
+        gamesOf(remote).reverse();
+        expect(
+            fixture.server.put(admin, prepareCourseForSave(remote, CourseStatus.Published)).status,
+        ).toBe(200);
+        expect(
+            storedOutline(fixture.server, STUDY_REF).sections[0].items.map((view) => view.title),
+        ).toEqual(['Second game', 'First game']);
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'sectionChanged', section: 'g1' } }] },
+        });
+        expect(
+            storedOutline(fixture.server, STUDY_REF).sections.map((section) => section.id),
+        ).toEqual(['g1', 'g2']);
+    });
+
+    it('informs the author of two missing targets and saves the retained keyed one', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({
+            type: 'moveItems',
+            items: [id('a'), id('b'), id('c')],
+            to: { section: sid('s2') },
+        });
+        remote.editor.apply({ type: 'deleteItems', items: [id('a'), id('c')] });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        const conflict = await local.editor.flush();
+        if (conflict.status !== 'conflict') throw new Error(conflict.status);
+        expect(conflict.report.skipped).toMatchObject([
+            { op: { items: ['a'] }, error: { kind: 'missingItem', item: 'a' } },
+            { op: { items: ['c'] }, error: { kind: 'missingItem', item: 'c' } },
+        ]);
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([[], ['D', 'B']]);
+    });
+
+    it('sends a named Dojo as a draft with its name as description, and leaves personal descriptions empty', async () => {
+        const fixture = setup();
+        for (const family of ['dojo', 'personal'] as const) {
+            const created = newCourseVia(
+                {
+                    gateway: httpCourseGateway(fixture.server.api(() => admin)),
+                    store: fixture.store,
+                    mint: counterMint(family),
+                },
+                { user: admin },
+                { family, name: '' },
+            );
+            if (!created.ok) throw new Error(created.error);
+            created.editor.apply({ type: 'setCourseSettings', settings: { name: '' } });
+            expect(await created.editor.flush()).toMatchObject({
+                status: 'blocked',
+                reason: { kind: 'invalid' },
+            });
+            created.editor.apply({ type: 'setCourseSettings', settings: { name: 'Development' } });
+            expect((await created.editor.flush()).status).toBe('saved');
+            const row = fixture.server.stored(created.editor.ref.type, created.editor.ref.id);
+            expect(row).toMatchObject({
+                name: 'Development',
+                status: 'DRAFT',
+                description: family === 'dojo' ? 'Development' : '',
+            });
+        }
+    });
+
+    it('uses the completed Dojo size when accepting a near-limit PGN import', async () => {
+        const fixture = setup();
+        const writer = recording(httpCourseGateway(fixture.server.api(() => admin)));
+        const created = newCourseVia(
+            {
+                gateway: writer.gateway,
+                store: fixture.store,
+                mint: counterMint('size'),
+            },
+            { user: admin },
+            { family: 'dojo', name: '' },
+        );
+        if (!created.ok) throw new Error(created.error);
+        const { editor } = created;
+        editor.apply({
+            type: 'setCourseSettings',
+            settings: { name: 'A study of early development' },
+        });
+        const section = editor.apply({ type: 'addSection', name: 'Chapter one' });
+        if (!section.ok || !section.created.section) throw new Error('section');
+        const added = editor.apply({
+            type: 'addItems',
+            to: { section: section.created.section },
+            untitled: 'Game',
+            games: [
+                {
+                    title: 'Development',
+                    settings: {},
+                    pgn: '1. e4 { ' + 'x'.repeat(399_262) + ' } *',
+                },
+            ],
+        });
+        if (added.ok) throw new Error('accepted over-limit import');
+        expect(added.error).toMatchObject({ kind: 'tooLarge', bytes: 400019 });
+        const displayedBytes = editor.getState().outline.size.bytes;
+        const result = await editor.flush();
+        expect(result.status).toBe('saved');
+        expect(writer.sent).toHaveLength(1);
+        expect(displayedBytes).toBe(storedBytes(writer.sent[0]));
+    });
+});
+
+describe('review of conflict publication', () => {
+    it('publishes the accepted version when Keep mine has more edits that subsequently fail to save', async () => {
+        const fixture = setup();
+        const { server } = fixture;
+        const api = server.api(() => admin);
+        const local = createCourseStore({ channel: null, visibility: null });
+        const env = { store: local, gateway: httpCourseGateway(api), mint: counterMint('local') };
+        await local.load(api, MEMBER_REF);
+        const opened = await openCourseVia(env, { user: admin }, MEMBER_REF);
+        if (!opened.ok) throw Error('setup');
+        const remote = await fixture.open(memberA);
+        remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        await remote.editor.flush();
+        opened.editor.apply({ type: 'renameItem', item: id('a'), title: 'Gone' });
+        opened.editor.apply({ type: 'renameItem', item: id('b'), title: 'New B' });
+        expect((await opened.editor.flush()).status).toBe('conflict');
+        server.schedule({ kind: 'fail', status: 500 }, 'PUT');
+        expect((await opened.editor.resolveConflict('keepMine')).status).toBe('failed');
+        const held = readCourse((await local.load(api, MEMBER_REF)).course);
+        expect(titles(held)).toEqual([['B', 'C'], ['D']]);
     });
 });

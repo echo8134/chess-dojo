@@ -20,6 +20,7 @@ import {
     COURSE_BYTE_LIMIT,
     largestItems,
     LoggedOp,
+    PendingOp,
     readCourse,
     rebase,
     replayOp,
@@ -67,7 +68,7 @@ export interface EditorState {
     save: SaveState;
     /**
      * Whether the server holds the course: it was opened from the server, or a save went
-     * through. A new course is false until its first save, so the reader cannot open it yet.
+     * through. False before the first save and after the server confirms it is gone.
      */
     stored: boolean;
     /**
@@ -123,7 +124,8 @@ export interface CourseEditor {
      * Ties the board of the open item to the draft. While bound, the board's `Chess` owns that
      * item's moves, comments, arrows and lesson texts. The item's title, mode and side stay
      * with the draft. One item is bound at a time. Binding another releases the first. The
-     * binding ends when the `Chess` loads another game.
+     * binding survives a reload of that item's PGN. Loading a game without its StudyKey
+     * ends the binding.
      */
     bindBoard(item: ItemId, chess: Chess): BoundBoard;
 
@@ -220,9 +222,8 @@ export async function deleteCourseVia(
 ): Promise<DeleteResult> {
     const mark = env.store.mark();
     const result = await env.gateway.remove(ref);
-    if (result.kind !== 'deleted') return { ok: false, error: result.kind };
-    env.store.drop(ref, mark);
-    return { ok: true };
+    if (result.kind === 'deleted' || result.kind === 'notFound') env.store.drop(ref, mark);
+    return result.kind === 'deleted' ? { ok: true } : { ok: false, error: result.kind };
 }
 
 /** `openCourse` with its environment passed in. index.ts does not export it. */
@@ -382,7 +383,7 @@ function createSession(
 
     let base = initial;
     let stored = initiallyStored;
-    let pending: LoggedOp[] = [];
+    let pending: PendingOp[] = [];
     let doc: AdoptedCourse = adopt(base);
     let phase: Phase = { kind: 'idle', doubt: false };
     let epoch = 0;
@@ -396,7 +397,7 @@ function createSession(
 
     let outlineOf: { doc: AdoptedCourse; outline: CourseOutline } = {
         doc,
-        outline: readCourse(doc),
+        outline: readCourse(saveBody(doc)),
     };
     let snapshot: EditorState = {
         outline: outlineOf.outline,
@@ -406,8 +407,12 @@ function createSession(
         report,
     };
 
+    function saveBody(course: Course): Course {
+        return { ...rules.completed(course), revision: base.revision };
+    }
+
     function outline(): CourseOutline {
-        if (outlineOf.doc !== doc) outlineOf = { doc, outline: readCourse(doc) };
+        if (outlineOf.doc !== doc) outlineOf = { doc, outline: readCourse(saveBody(doc)) };
         return outlineOf.outline;
     }
 
@@ -586,9 +591,10 @@ function createSession(
 
     /** Takes the bound board's last state into the draft. */
     function pullBoard() {
-        if (!bound) return;
-        takeSnapshot(bound);
-        take(bound);
+        const binding = bound;
+        if (!binding) return;
+        takeSnapshot(binding);
+        take(binding);
     }
 
     /** Stops listening to a board. What it holds that the draft lacks is dropped. */
@@ -619,36 +625,38 @@ function createSession(
      * refused draft goes out again only after an edit, so a timer left from before the refusal
      * sends nothing. A body without an answer goes out again unchanged.
      */
-    function trySave() {
+    function trySave(retryWaiting = false) {
+        pullBoard();
         clearTimeout(autosave);
         switch (phase.kind) {
             case 'sending':
                 return;
             case 'conflict':
+            case 'blocked':
                 settle();
                 return;
             case 'waiting':
+                if (!retryWaiting) {
+                    settle();
+                    return;
+                }
                 clearTimeout(phase.timer);
                 void send(phase.outbox, phase.attempt);
                 return;
-            case 'blocked':
             case 'idle':
                 break;
             default:
                 unreachable(phase);
         }
 
-        pullBoard();
-        if (phase.kind !== 'idle') {
+        if (!pending.length) {
             settle();
             return;
         }
         const doubt = phase.doubt;
-        const refusals = rules.problems(doc);
-        const body = { ...rules.completed(doc), revision: base.revision };
-        if (pending.length === 0) {
-            settle();
-        } else if (refusals.length) {
+        const body = saveBody(doc);
+        const refusals = rules.problems(body);
+        if (refusals.length) {
             block({ kind: 'invalid', message: refusals.join(' ') }, doubt);
         } else if (storedBytes(body) > COURSE_BYTE_LIMIT) {
             block(tooLarge(body), doubt);
@@ -665,32 +673,32 @@ function createSession(
     }
 
     function receive(result: WriteResult, outbox: Outbox, attempt: number) {
+        if (bound) take(bound);
         switch (result.kind) {
             case 'saved': {
                 base = result.course;
                 stored = true;
                 pending = pending.slice(outbox.sent);
                 const replayed = replay(adopt(base), pending);
+                pending = replayed.kept;
                 doc = replayed.course;
                 addReport(replayed.report);
                 phase = { kind: 'idle', doubt: false };
                 env.store.put(base, outbox.mark);
-                // A waiter must not hear `saved` while the board holds a move the draft lacks.
-                if (bound) take(bound);
                 notify();
-                if (pending.length) trySave();
-                else settle();
+                trySave();
                 return;
             }
             case 'conflict':
                 return merge(result.current, outbox);
             case 'tooLarge':
-                return refuse(tooLarge(doc), outbox);
+                return refuse(tooLarge(outbox.body), outbox);
             case 'forbidden':
                 return block({ kind: 'forbidden' }, outbox.doubt);
             case 'invalid':
                 return refuse({ kind: 'invalid', message: result.message }, outbox);
             case 'notFound':
+                stored = false;
                 env.store.drop(ref, outbox.mark);
                 return block({ kind: 'notFound' }, outbox.doubt);
             case 'unavailable': {
@@ -700,10 +708,10 @@ function createSession(
                     outbox: { ...outbox, doubt: true },
                     error: result.error,
                     attempt: attempt + 1,
-                    timer: setTimeout(() => trySave(), wait),
+                    timer: setTimeout(() => trySave(true), wait),
                 };
                 notify();
-                settle();
+                trySave();
                 return;
             }
             default:
@@ -714,7 +722,7 @@ function createSession(
     function block(reason: Extract<Phase, { kind: 'blocked' }>['reason'], doubt: boolean) {
         phase = { kind: 'blocked', reason, doubt };
         notify();
-        settle();
+        trySave();
     }
 
     /**
@@ -749,7 +757,7 @@ function createSession(
                 uncertain: outbox.doubt,
             };
             notify();
-            settle();
+            trySave();
             return;
         }
         base = theirs;
@@ -772,14 +780,16 @@ function createSession(
         },
 
         apply(op) {
+            pullBoard();
             const sealed = sealOp(op, env.mint, doc);
             const result = applyOp(doc, sealed);
             if (!result.ok) return result;
-            const bytes = storedBytes(result.course);
-            if (bytes > COURSE_BYTE_LIMIT && bytes > storedBytes(doc)) {
-                return { ok: false, error: tooLarge(result.course) };
+            const body = saveBody(result.course);
+            const bytes = storedBytes(body);
+            if (bytes > COURSE_BYTE_LIMIT && bytes > outline().size.bytes) {
+                return { ok: false, error: tooLarge(body) };
             }
-            pending.push(sealed);
+            pending.push(...result.effects);
             doc = result.course;
             edited();
             return { ok: true, created: result.created };
@@ -798,9 +808,10 @@ function createSession(
                     types: [...EDIT_EVENTS, EventType.Initialized],
                     handler: (event) => {
                         if (bound !== binding) return;
-                        if (event.type === EventType.Initialized) {
-                            // The board holds another game now. Reading it would put that
-                            // game into this item.
+                        if (
+                            event.type === EventType.Initialized &&
+                            readItemFacts(event.pgn ?? '').id !== item
+                        ) {
                             endBinding(binding, false);
                             notify();
                             return;
@@ -829,7 +840,7 @@ function createSession(
         flush() {
             return new Promise((resolve) => {
                 waiters.push(resolve);
-                trySave();
+                trySave(true);
             });
         },
 
@@ -895,15 +906,17 @@ function addsTo(shown: RebaseReport, next: RebaseReport): boolean {
 /** The ops applied in order. What of an op did not apply is reported, see `replayOp`. */
 function replay(
     course: AdoptedCourse,
-    ops: LoggedOp[],
-): { course: AdoptedCourse; report: RebaseReport } {
+    ops: PendingOp[],
+): { course: AdoptedCourse; kept: PendingOp[]; report: RebaseReport } {
     const report: RebaseReport = { skipped: [], overwritten: [] };
+    const kept: PendingOp[] = [];
     for (const op of ops) {
         const result = replayOp(course, op);
+        kept.push(...result.kept);
         course = result.course;
         report.skipped.push(...result.skipped);
     }
-    return { course, report };
+    return { course, kept, report };
 }
 
 function unreachable(value: never): never {

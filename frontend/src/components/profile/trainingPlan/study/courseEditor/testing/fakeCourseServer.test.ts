@@ -281,6 +281,29 @@ describe('what the server stores (S14)', () => {
         expect(read).toMatchObject({ status: 200, body: { course: { chapters: null } } });
     });
 
+    it('preserves nested list structure in the PUT and normalizes the stored empty leaves', () => {
+        const server = createFakeCourseServer();
+        const chapters = [
+            { name: 'Empty', modules: [] },
+            { name: 'PGNs', modules: [{ id: 'one', pgns: [] }] },
+        ];
+        expect(server.put(memberA, body('memberDraftA', { chapters }))).toMatchObject({
+            status: 200,
+            body: { chapters },
+        });
+        expect(server.get(memberA, 'MEMBER', 'memberA.draft-0001')).toMatchObject({
+            status: 200,
+            body: {
+                course: {
+                    chapters: [
+                        { name: 'Empty', modules: null },
+                        { name: 'PGNs', modules: [{ id: 'one', pgns: null }] },
+                    ],
+                },
+            },
+        });
+    });
+
     it('budgets an empty list as the NULL Go writes for it', () => {
         const sized = (length: number, modules: unknown[] | null) =>
             body('memberDraftA', {
@@ -548,6 +571,33 @@ describe('lists', () => {
         expect(listed).toEqual({ status: 200, body: { courses: [] } });
     });
 
+    it('resumes both the compact and Go-emitted cursors on the same page', () => {
+        const server = createFakeCourseServer({ pageSize: 1 });
+        for (const id of ['memberA.a', 'memberA.b']) server.seed(body('memberDraftA', { id }));
+        const compact = server.list(memberA, { type: 'MEMBER' }).body;
+        expect(compact).toMatchObject({
+            lastEvaluatedKey: '{"id":{"S":"memberA.a"},"type":{"S":"MEMBER"}}',
+        });
+        const field = (S: string) => ({
+            B: null,
+            BOOL: null,
+            BS: null,
+            L: null,
+            M: null,
+            N: null,
+            NS: null,
+            NULL: null,
+            S,
+            SS: null,
+        });
+        expect(
+            server.list(memberA, {
+                type: 'MEMBER',
+                startKey: JSON.stringify({ id: field('memberA.a'), type: field('MEMBER') }),
+            }),
+        ).toMatchObject({ status: 200, body: { courses: [{ id: 'memberA.b' }] } });
+    });
+
     it('refuse a start key that is not the JSON of a key with 400, as the repository does', () => {
         const server = seededAll(1);
         const first = server.list(memberA, { type: 'MEMBER' }).body as { lastEvaluatedKey: string };
@@ -581,11 +631,13 @@ describe('reads', () => {
         for (const [type, courseId] of [
             ['MEMBER', ''],
             ['', 'memberA.draft-0001'],
+            ['', ''],
         ]) {
-            expect(server.get(memberA, type, courseId)).toMatchObject({
-                status: 400,
-                body: { message: 'Invalid request: type and id are required' },
-            });
+            for (const caller of [undefined, memberA])
+                expect(server.get(caller, type, courseId)).toMatchObject({
+                    status: 400,
+                    body: { message: 'Invalid request: type and id are required' },
+                });
         }
     });
 });
