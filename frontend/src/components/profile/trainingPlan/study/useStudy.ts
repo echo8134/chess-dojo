@@ -34,7 +34,7 @@ import {
     StudyItem,
 } from './book';
 import { copyHeaders, exportAllowed, findCopies, studyStamp } from './copies';
-import { courseStore, ItemPlan, resolvePlan } from './courseEditor';
+import { courseStore, ItemPlan, ItemView, resolvePlan } from './courseEditor';
 import {
     bookMapping,
     BookMapping,
@@ -103,6 +103,8 @@ export interface StudyReady {
     select: (item: StudyItem) => boolean;
     /** Overrides the item's preset mode for this session. Returns false while edits are unsaved. */
     setMode: (item: StudyItem, kind: StudyMode['kind']) => boolean;
+    /** Returns from the course editor to the saved chapter in the reader. */
+    showSavedChapter: (item: ItemView) => void;
     workedOn: Set<string>;
     /** True from the first edit of a canonical game until its copy holds every edit. */
     pendingEdits: boolean;
@@ -174,6 +176,7 @@ function emptyProgress(requirementId: string): RequirementProgress {
 
 /** One material entry, loaded. */
 type BookPart =
+    | { kind: 'unavailable'; error: unknown }
     | { kind: 'blocked'; course: Course }
     | { kind: 'course'; book: StudyBook }
     | { kind: 'folder'; book: StudyBook };
@@ -185,7 +188,11 @@ type BookState =
     | { status: 'blocked'; course: Course }
     | { status: 'ready'; book: StudyBook; needsCopies: boolean };
 
-export function useStudy(source: StudySource, urlItemKey: string | null): StudyState {
+export function useStudy(
+    source: StudySource,
+    urlItemKey: string | null,
+    editorDirty = false,
+): StudyState {
     const api = useApi();
     const { user, status: authStatus, updateUser } = useAuth();
     const { requirements, request: requirementsRequest } = useRequirements(ALL_COHORTS, false);
@@ -218,6 +225,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
     const hasSource = source.kind === 'course' || !!task;
 
     const [bookState, setBookState] = useState<BookState>({ status: 'loading' });
+    const [refreshedBook, setRefreshedBook] = useState<BookState>();
     // Counts the newer course versions the store reported, so the book is built again.
     const [courseVersion, setCourseVersion] = useState(0);
     const [copies, setCopies] = useState<Map<string, GameKey>>();
@@ -241,9 +249,12 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
     pendingEditsRef.current = pendingEdits;
     // Edits the board holds for a saved game, pending its auto-save or left over from a failed one.
     const boardUnsavedRef = useRef(false);
+    const [boardUnsaved, setBoardUnsaved] = useState(false);
     const onBoardUnsaved = useCallback((unsaved: boolean) => {
         boardUnsavedRef.current = unsaved;
+        setBoardUnsaved(unsaved);
     }, []);
+    const hasLocalWork = pendingEdits || boardUnsaved || editorDirty;
     // Timer and progress updates rebuild the API object. Read it through a ref so those
     // updates do not reload the book.
     const apiRef = useRef(api);
@@ -287,8 +298,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
     }, [materials]);
 
     // Load and combine material entries in their configured order. A newer course version
-    // builds the book again in place: the old book stays on screen until the new one is ready,
-    // and stays when the new one fails.
+    // builds the book in place. A transient rebuild failure keeps the last readable book.
     const bookInputs = `${materialKey}|${bookTitle}|${username}`;
     const builtFor = useRef<string | undefined>(undefined);
     useEffect(() => {
@@ -302,19 +312,29 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         let cancelled = false;
         const rebuild = builtFor.current === bookInputs;
         builtFor.current = bookInputs;
-        if (!rebuild) setBookState({ status: 'loading' });
+        const receive = rebuild ? setRefreshedBook : setBookState;
+        if (!rebuild) {
+            setRefreshedBook(undefined);
+            setBookState({ status: 'loading' });
+        }
         const load = async () => {
             const parts = await Promise.all(
                 materials.map(async (material): Promise<BookPart> => {
                     if (material.kind === 'COURSE') {
-                        const data = await courseStore.load(apiRef.current, {
-                            type: material.courseType,
-                            id: material.courseId,
-                        });
-                        if (data.isBlocked || !data.course) {
-                            return { kind: 'blocked', course: data.course };
+                        try {
+                            const data = await courseStore.load(apiRef.current, {
+                                type: material.courseType,
+                                id: material.courseId,
+                            });
+                            if (data.isBlocked || !data.course) {
+                                return { kind: 'blocked', course: data.course };
+                            }
+                            return { kind: 'course', book: courseBook(data.course) };
+                        } catch (error) {
+                            // A held course loads from the store. A failed load after a drop cannot
+                            // fall back to a book built from the evicted course.
+                            return { kind: 'unavailable', error };
                         }
-                        return { kind: 'course', book: courseBook(data.course) };
                     }
                     const resp = await apiRef.current.getDirectory(
                         material.owner,
@@ -329,13 +349,17 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
             if (cancelled) return;
             const books: StudyBook[] = [];
             for (const part of parts) {
+                if (part.kind === 'unavailable') {
+                    receive({ status: 'error', error: part.error });
+                    return;
+                }
                 if (part.kind === 'blocked') {
-                    setBookState({ status: 'blocked', course: part.course });
+                    receive({ status: 'blocked', course: part.course });
                     return;
                 }
                 books.push(part.book);
             }
-            setBookState({
+            receive({
                 status: 'ready',
                 book: concatBooks(bookTitle ?? books[0].title, books),
                 needsCopies: parts.some((part) => part.kind === 'course'),
@@ -351,6 +375,22 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
             cancelled = true;
         };
     }, [hasSource, materials, bookTitle, username, bookInputs, courseVersion]);
+
+    if (refreshedBook) {
+        // The book supplies the editor's course identity. Removing its chapter unmounts the draft.
+        let canReplaceBook = !hasLocalWork || !current;
+        if (!canReplaceBook && refreshedBook.status === 'ready') {
+            const all = itemsOf(refreshedBook.book);
+            const visible = task
+                ? cohortSlice(all, task, cohort, bookMapping(task, all.length))
+                : all;
+            canReplaceBook = visible.some((item) => item.key === current?.key);
+        }
+        if (canReplaceBook) {
+            setBookState(refreshedBook);
+            setRefreshedBook(undefined);
+        }
+    }
 
     // Search all pages of the student's games for working copies. A rebuilt book has the same
     // keys, so it keeps the copies already found.
@@ -453,13 +493,6 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         initialKeyRef.current = chosen?.key;
         setCurrent(chosen);
     }, [current, items, copies, urlItemKey, done, sessionTaskId, historyComplete]);
-
-    // A rebuilt book holds a new object for the open item. Take it, so the board shows the
-    // course as it is now, unless the board holds edits the old one started.
-    useEffect(() => {
-        if (pendingEditsRef.current || boardUnsavedRef.current) return;
-        setCurrent((open) => (open && allItems.find((item) => item.key === open.key)) ?? open);
-    }, [allItems]);
 
     // The saved game behind an own item or a canonical item with a copy.
     const savedKey = useMemo(() => {
@@ -628,6 +661,14 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         setCurrent(item);
     }, []);
 
+    useEffect(() => {
+        const open = currentRef.current;
+        if (hasLocalWork || !open || !items.length) return;
+        const refreshed = items.find((item) => item.key === open.key);
+        if (refreshed) setCurrent(refreshed);
+        else applySelection(items[0]);
+    }, [items, hasLocalWork, applySelection]);
+
     const select = useCallback(
         (item: StudyItem) => {
             if (item.key === currentRef.current?.key) {
@@ -655,13 +696,14 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
             !targetKey ||
             targetKey === current.key ||
             pendingEditsRef.current ||
-            boardUnsavedRef.current
+            boardUnsavedRef.current ||
+            editorDirty
         ) {
             return;
         }
         const item = items.find((i) => i.key === targetKey);
         if (item) applySelection(item);
-    }, [urlItemKey, current, items, applySelection]);
+    }, [urlItemKey, current, items, applySelection, editorDirty]);
 
     const totalCount = task ? (task.counts[cohort] ?? task.counts[ALL_COHORTS] ?? 0) : 0;
     // Refresh the count because the progress endpoint writes an absolute value.
@@ -784,6 +826,14 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         setOverrides((prev) => new Map(prev).set(item.key, kind));
         return true;
     }, []);
+
+    const showSavedChapter = (item: ItemView) => {
+        if (current?.kind !== 'canonical' || current.key !== item.key) return;
+        // A personal copy keeps its own annotations across an editor visit.
+        if (!copyGame && !savedKey) chessRef.current = null;
+        setCurrent({ ...current, name: item.title, pgn: item.pgn, plan: item.plan });
+        setMode(current, 'read');
+    };
 
     const workedOn = useMemo(() => new Set(copies?.keys() ?? []), [copies]);
 
@@ -915,6 +965,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
         current,
         select,
         setMode,
+        showSavedChapter,
         workedOn,
         pendingEdits,
         onBoardUnsaved,

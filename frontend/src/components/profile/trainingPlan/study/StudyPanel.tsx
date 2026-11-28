@@ -39,6 +39,8 @@ export interface StudyPanelProps {
     session?: StudySessionState;
     /** The board shows the student's copy of a course game. */
     hasCopy: boolean;
+    /** The author is previewing the stored chapter and has a separate working copy. */
+    onOpenCopy?: () => void;
     isDone: boolean;
     status?: PracticeStatus;
     isLesson?: boolean;
@@ -59,6 +61,7 @@ export function StudyPanel({
     current,
     session,
     hasCopy,
+    onOpenCopy,
     isDone,
     status,
     isLesson,
@@ -88,6 +91,16 @@ export function StudyPanel({
                 <Typography variant='body2' sx={{ color: 'text.secondary' }} noWrap>
                     {chapter && chapter.name !== current.name ? chapter.name : book.title}
                 </Typography>
+                {onOpenCopy && (
+                    <Stack direction='row' sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                        <Typography variant='caption' color='text.secondary'>
+                            {t('edit.savedPreview')}
+                        </Typography>
+                        <Button size='small' onClick={onOpenCopy}>
+                            {t('edit.openCopy')}
+                        </Button>
+                    </Stack>
+                )}
                 {hasCopy && (
                     <Typography
                         variant='caption'

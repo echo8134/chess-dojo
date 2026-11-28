@@ -13,6 +13,7 @@ import DeleteGameButton from './DeleteGameButton';
 interface PgnErrorBoundaryProps {
     pgn?: string;
     getCurrentPgn?: () => string | undefined;
+    fallbackActions?: React.ReactNode;
     game?: Game;
 }
 
@@ -70,6 +71,7 @@ class PgnErrorBoundary extends Component<
                 <Stack spacing={4}>
                     <Typography variant='h5'>{t('invalidPgn')}</Typography>
                     <Typography variant='body1'>{t('invalidPgnDescription')}</Typography>
+                    {this.props.fallbackActions}
 
                     <Button
                         variant='contained'

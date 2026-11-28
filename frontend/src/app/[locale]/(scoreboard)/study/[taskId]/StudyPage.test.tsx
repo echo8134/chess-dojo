@@ -1,30 +1,52 @@
 import { Request, RequestStatus } from '@/api/Request';
-import { CanonicalItem, StudyItem } from '@/components/profile/trainingPlan/study/book';
-import { ItemId } from '@/components/profile/trainingPlan/study/courseEditor';
+import { Link } from '@/components/navigation/Link';
+import { CanonicalItem, courseBook, StudyItem } from '@/components/profile/trainingPlan/study/book';
+import {
+    courseStore,
+    ItemId,
+    ItemView,
+    readCourse,
+} from '@/components/profile/trainingPlan/study/courseEditor';
+import { polgarPart1 } from '@/components/profile/trainingPlan/study/overviewFixtures';
 import { BookMapping } from '@/components/profile/trainingPlan/study/selectors';
 import { StudyMode, StudySessionState } from '@/components/profile/trainingPlan/study/useStudy';
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
+import { Course, CourseType } from '@/database/course';
+import { SubscriptionStatus } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
+import { Chess } from '@jackstenglein/chess';
 import { Chessground } from '@lichess-org/chessground';
 import { Key } from '@lichess-org/chessground/types';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StudyPage } from './StudyPage';
 
 const mocks = vi.hoisted(() => ({
     searchParams: new URLSearchParams(),
     useStudy: vi.fn(),
+    user: {
+        username: 'student',
+        dojoCohort: '1500-1600',
+        isAdmin: false,
+        subscriptionStatus: 'SUBSCRIBED',
+    },
     board: vi.fn(),
     boardPgn: vi.fn(),
     solvePgn: vi.fn(),
+    getCourse: vi.fn(),
+    setCourse: vi.fn<(course: Course) => Promise<{ data: Course }>>(),
+    guard: vi.fn(),
+    router: { push: vi.fn() },
+    showSavedChapter: vi.fn<(item: ItemView) => void>(),
 }));
 
 vi.mock('@lichess-org/chessground', { spy: true });
 
 vi.mock('@/auth/Auth', () => ({
-    useAuth: () => ({ user: { username: 'student', dojoCohort: '1500-1600' } }),
+    AuthStatus: { Loading: 'Loading', Authenticated: 'Authenticated' },
+    useAuth: () => ({ user: mocks.user, status: 'Authenticated' }),
     useFreeTier: () => false,
 }));
 vi.mock('@/hooks/useNextSearchParams', () => ({
@@ -32,6 +54,23 @@ vi.mock('@/hooks/useNextSearchParams', () => ({
 }));
 vi.mock('@/components/profile/trainingPlan/study/useStudy', () => ({
     useStudy: mocks.useStudy,
+}));
+vi.mock('@/api/Api', () => ({
+    useApi: () => ({
+        getCourse: mocks.getCourse,
+        setCourse: mocks.setCourse,
+        listGamesByOwner: () => Promise.resolve({ data: { games: [] } }),
+    }),
+}));
+vi.mock('@/i18n/navigation', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/i18n/navigation')>()),
+    usePathname: () => '/study',
+}));
+vi.mock('@/api/cache/requirements', () => ({
+    useRequirements: () => ({
+        requirements: [],
+        request: { isSent: () => true, isLoading: () => false },
+    }),
 }));
 vi.mock('@/loading/LoadingPage', () => ({ default: () => <div data-testid='loading' /> }));
 // The panel is the board's only right tab and the actions are its slot. Render both so the
@@ -48,15 +87,22 @@ vi.mock('@/board/pgn/PgnBoard', async () => {
         rightTabs,
         slots,
         disableEngine,
+        onInitialize,
     }: {
         pgn: string;
         rightTabs: { element: ReactNode }[];
         slots?: { boardButtons?: ReactNode };
         disableEngine?: boolean;
+        onInitialize?: (board: unknown, chess: Chess) => void;
     }) {
         mocks.board({ enabled: useContext(EngineControlContext)?.enabled, disableEngine });
         mocks.boardPgn(pgn);
-        new Chess().loadPgn(pgn);
+        const [initialize] = useState(() => {
+            const game = new Chess({ pgn });
+            return () => onInitialize?.({}, game);
+        });
+        useEffect(initialize, [initialize]);
+
         return (
             <>
                 {slots?.boardButtons}
@@ -65,7 +111,12 @@ vi.mock('@/board/pgn/PgnBoard', async () => {
         );
     }
     const ChessContext = createContext({ chess });
-    return { ChessContext, useChess: () => useContext(ChessContext), default: PgnBoardMock };
+    return {
+        BlockBoardKeyboardShortcuts: 'blockBoardKeyboardShortcuts',
+        ChessContext,
+        useChess: () => useContext(ChessContext),
+        default: PgnBoardMock,
+    };
 });
 vi.mock('@/components/profile/trainingPlan/study/SolveBoard', () => ({
     SolveBoard: ({ pgn }: { pgn: string }) => {
@@ -80,8 +131,15 @@ vi.mock(
     '@/app/[locale]/(scoreboard)/courses/[type]/[id]/[chapter]/[module]/PurchaseCoursePage',
     () => ({ default: () => null }),
 );
+vi.mock('next/navigation', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('next/navigation')>()),
+    useRouter: () => mocks.router,
+}));
 vi.mock('next-navigation-guard', () => ({
-    useNavigationGuard: () => ({ active: false, accept: vi.fn(), reject: vi.fn() }),
+    useNavigationGuard: ({ enabled }: { enabled: boolean }) => {
+        mocks.guard(enabled);
+        return { active: false, accept: vi.fn(), reject: vi.fn() };
+    },
 }));
 
 const TASK = { kind: 'task', taskId: 'task-1' } as const;
@@ -100,14 +158,14 @@ describe('StudyPage: the cohort param', () => {
         mocks.searchParams = new URLSearchParams({ cohort: '1500-1600', item: 'k1' });
         renderWithIntl(<StudyPage source={TASK} />);
         await screen.findByTestId('loading');
-        expect(mocks.useStudy).toHaveBeenCalledWith(TASK, 'k1');
+        expect(mocks.useStudy).toHaveBeenCalledWith(TASK, 'k1', false);
     });
 
     it("browses another cohort's share when the cohort param differs", async () => {
         mocks.searchParams = new URLSearchParams({ cohort: '1000-1100' });
         renderWithIntl(<StudyPage source={TASK} />);
         await screen.findByTestId('loading');
-        expect(mocks.useStudy).toHaveBeenCalledWith({ ...TASK, cohort: '1000-1100' }, null);
+        expect(mocks.useStudy).toHaveBeenCalledWith({ ...TASK, cohort: '1000-1100' }, null, false);
     });
 });
 
@@ -143,7 +201,22 @@ const timer = {
 const theme = createTheme({ cssVariables: true, colorSchemes: { light: true, dark: true } });
 
 /** A ready study on the first of two items in read mode, with a session mapped as given. */
-function readyOn(mapping: BookMapping, lesson?: { pgn: string; side: 'white' | 'black' }) {
+function readyOn(
+    mapping: BookMapping,
+    options: {
+        course?: Course;
+        copyPgn?: string;
+        lesson?: { pgn: string; side: 'white' | 'black' };
+    } = {},
+) {
+    const { course, copyPgn, lesson } = options;
+    const book = course
+        ? courseBook(course)
+        : {
+              title: 'Polgar',
+              chapters: [{ name: 'Problems', items: [first, second] }],
+              skipped: 0,
+          };
     const session = {
         task: { id: 'task-1', name: 'Polgar', counts: { '1500-1600': 10 }, startCount: 0 },
         cohort: '1500-1600',
@@ -156,28 +229,35 @@ function readyOn(mapping: BookMapping, lesson?: { pgn: string; side: 'white' | '
         undoMark: vi.fn().mockResolvedValue(undefined),
         canUndo: false,
     } as unknown as StudySessionState;
-    mocks.useStudy.mockReturnValue({
-        status: 'ready',
-        session,
-        book: { title: 'Polgar', chapters: [{ name: 'Problems', items: [first, second] }] },
-        current: first,
-        select: vi.fn(() => true),
-        setMode: vi.fn(() => true),
-        workedOn: new Set(),
-        pendingEdits: false,
-        onBoardUnsaved: vi.fn(),
-        copyRequest: idle,
-        board: {
-            key: lesson ? 'k1:lesson' : 'k1:read',
-            pgn: lesson?.pgn ?? '',
-            latestPgn: () => lesson?.pgn ?? '',
-            mode: { kind: lesson ? 'lesson' : 'read' },
-            isLesson: Boolean(lesson),
-            orientation: lesson?.side ?? 'white',
-            context: {},
-            disableExport: true,
-        },
-        onBoardInitialize: vi.fn(),
+    mocks.useStudy.mockImplementation(() => {
+        const [current, setCurrent] = useState(book.chapters[0].items[0]);
+        return {
+            status: 'ready',
+            session,
+            book,
+            current,
+            select: (item: StudyItem) => {
+                setCurrent(item);
+                return true;
+            },
+            showSavedChapter: mocks.showSavedChapter,
+            setMode: () => true,
+            workedOn: new Set(),
+            pendingEdits: false,
+            onBoardUnsaved: vi.fn(),
+            copyRequest: idle,
+            board: {
+                key: `${current.key}:${lesson ? 'lesson' : 'read'}`,
+                pgn: lesson?.pgn ?? copyPgn ?? '',
+                latestPgn: () => lesson?.pgn ?? copyPgn ?? '',
+                mode: { kind: lesson ? 'lesson' : 'read' },
+                isLesson: Boolean(lesson),
+                orientation: lesson?.side ?? 'white',
+                context: copyPgn ? { game: { id: 'personal-copy' } } : {},
+                disableExport: true,
+            },
+            onBoardInitialize: vi.fn(),
+        };
     });
     renderWithIntl(
         <ThemeProvider theme={theme}>
@@ -188,6 +268,205 @@ function readyOn(mapping: BookMapping, lesson?: { pgn: string; side: 'white' | '
     );
     return session;
 }
+
+describe('StudyPage: editing a chapter', () => {
+    const [section] = polgarPart1.chapters ?? [];
+    const dojoCourse = {
+        ...polgarPart1,
+        owner: 'staff',
+        chapters: [{ ...section, modules: section.modules.slice(0, 2) }],
+    };
+    const memberCourse = {
+        ...dojoCourse,
+        type: CourseType.Member,
+        owner: 'student',
+        id: 'student.games',
+    };
+    const mapping = { mapped: false, startCount: 0, unit: '' };
+    const titleField = () => screen.findByRole('textbox', { name: 'Chapter name' });
+    const pencil = () => screen.getByRole('button', { name: 'Edit chapter' });
+    const done = () => screen.getByRole('button', { name: 'Done' });
+
+    beforeEach(() => {
+        mocks.searchParams = new URLSearchParams();
+        mocks.user.isAdmin = false;
+        mocks.user.subscriptionStatus = SubscriptionStatus.Subscribed;
+        mocks.getCourse.mockReset().mockResolvedValue({ data: { course: memberCourse } });
+        mocks.setCourse.mockReset().mockImplementation((body) => Promise.resolve({ data: body }));
+        mocks.showSavedChapter.mockClear();
+        mocks.guard.mockClear();
+        mocks.router.push.mockClear();
+    });
+    afterEach(cleanup);
+
+    it('toggles in place for an owner without posting progress or navigating', async () => {
+        const location = window.location.href;
+        const session = readyOn(mapping, { course: memberCourse });
+        fireEvent.click(pencil());
+        expect(await titleField()).toHaveValue('Problem 307');
+        fireEvent.click(done());
+        await screen.findByRole('button', { name: 'Edit chapter' });
+        expect(window.location.href).toBe(location);
+        expect(session.markItemDone).not.toHaveBeenCalled();
+    });
+
+    it('shows the saved chapter before reopening a reader’s existing annotated copy', async () => {
+        const copyPgn = '1. d4 { My personal note } *';
+        readyOn(mapping, { course: memberCourse, copyPgn });
+        expect(mocks.boardPgn).toHaveBeenLastCalledWith(copyPgn);
+        fireEvent.click(pencil());
+        await titleField();
+        fireEvent.click(done());
+        await screen.findByRole('button', { name: 'Open your copy' });
+        const saved = mocks.showSavedChapter.mock.lastCall?.[0];
+        expect(saved?.key).toBe(courseBook(memberCourse).chapters[0].items[0].key);
+        expect(mocks.boardPgn).toHaveBeenLastCalledWith(saved?.pgn);
+        expect(screen.queryByTestId('study-your-copy')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Open your copy' }));
+        expect(mocks.boardPgn).toHaveBeenLastCalledWith(copyPgn);
+    });
+
+    it('waits for the previous chapter to save before editing the chosen chapter', async () => {
+        let acknowledge: () => void = () => {
+            throw new Error('Save never started');
+        };
+        mocks.setCourse.mockImplementationOnce(
+            (body: Course) =>
+                new Promise((resolve) => {
+                    acknowledge = () => resolve({ data: body });
+                }),
+        );
+        readyOn(mapping, { course: memberCourse });
+        fireEvent.click(pencil());
+        const title = await titleField();
+        fireEvent.change(title, { target: { value: 'Development' } });
+        fireEvent.blur(title);
+        fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        await waitFor(() => expect(mocks.setCourse).toHaveBeenCalledTimes(1));
+        expect(readCourse(mocks.setCourse.mock.calls[0][0]).sections[0].items[0].title).toBe(
+            'Development',
+        );
+        expect(title).toHaveValue('Development');
+        act(() => {
+            acknowledge();
+        });
+        await waitFor(() =>
+            expect(screen.getByRole('textbox', { name: 'Chapter name' })).toHaveValue(
+                'Problem 308',
+            ),
+        );
+        expect(mocks.guard).toHaveBeenLastCalledWith(false);
+    });
+
+    async function openMemberReader(id: string) {
+        const course = { ...memberCourse, id };
+        mocks.getCourse.mockResolvedValue({ data: { course } });
+        const { useStudy } = await vi.importActual<
+            typeof import('@/components/profile/trainingPlan/study/useStudy')
+        >('@/components/profile/trainingPlan/study/useStudy');
+        mocks.useStudy.mockImplementation(useStudy);
+        renderWithIntl(
+            <ThemeProvider theme={theme}>
+                <TimerContext.Provider value={timer}>
+                    <Link href='/games'>My games</Link>
+                    <StudyPage
+                        source={{ kind: 'course', courseType: course.type, courseId: course.id }}
+                    />
+                </TimerContext.Provider>
+            </ThemeProvider>,
+        );
+        await screen.findByRole('button', { name: 'Edit chapter' });
+        expect(await screen.findByTestId('study-panel')).toBeVisible();
+        return course;
+    }
+
+    it('leaves the reader when the store drops its course', async () => {
+        const course = await openMemberReader('student.drop-clean');
+        const missing = Object.assign(new Error('Course not found'), {
+            isAxiosError: true,
+            response: { status: 404 },
+        });
+        mocks.getCourse.mockRejectedValue(missing);
+        await act(async () => {
+            await expect(courseStore.refresh({ getCourse: mocks.getCourse }, course)).rejects.toBe(
+                missing,
+            );
+        });
+        expect(await screen.findByText('Error: Course not found')).toBeVisible();
+        expect(screen.queryByTestId('study-catalog')).toBeNull();
+    });
+
+    it('guards in-app exits and holds the author’s work when a save reports a deleted course', async () => {
+        window.history.replaceState(null, '', '/study/course/MEMBER/student.drop-dirty');
+        await openMemberReader('student.drop-dirty');
+        fireEvent.click(pencil());
+        const title = await titleField();
+        const missing = { isAxiosError: true, response: { status: 404 } };
+        mocks.getCourse.mockRejectedValue(missing);
+        mocks.setCourse.mockRejectedValue(missing);
+        fireEvent.change(title, { target: { value: 'Local name' } });
+        fireEvent.blur(title);
+        fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        expect(await screen.findByText('This course no longer exists')).toBeVisible();
+        expect(title).toHaveValue('Local name');
+        expect(screen.getAllByTestId('study-item')[0]).toHaveClass('Mui-selected');
+        expect(mocks.guard).toHaveBeenLastCalledWith(true);
+        const gamesLink = screen.getByRole('link', { name: 'My games' });
+        const nativeClick = vi.fn((event: MouseEvent) => event.preventDefault());
+        gamesLink.addEventListener('click', nativeClick);
+        fireEvent.click(gamesLink, { ctrlKey: true });
+        fireEvent.click(gamesLink, { button: 1 });
+        expect(nativeClick).toHaveBeenCalledTimes(2);
+        expect(mocks.router.push).not.toHaveBeenCalled();
+        expect(fireEvent.click(gamesLink)).toBe(false);
+        expect(mocks.router.push).toHaveBeenCalledWith('/games');
+    });
+
+    it('selects the requested chapter while the course is still opening', async () => {
+        mocks.getCourse.mockReturnValue(new Promise(() => undefined));
+        readyOn(mapping, { course: memberCourse });
+        fireEvent.click(pencil());
+        expect(screen.getByTestId('loading')).toBeVisible();
+        fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        await waitFor(() =>
+            expect(screen.getAllByTestId('study-item')[1]).toHaveClass('Mui-selected'),
+        );
+    });
+
+    it('opens a management link directly for a Dojo admin', async () => {
+        mocks.user.isAdmin = true;
+        mocks.getCourse.mockResolvedValue({ data: { course: dojoCourse } });
+        const key = courseBook(dojoCourse).chapters[0].items[0].key;
+        mocks.searchParams = new URLSearchParams({ item: key, edit: '1' });
+        readyOn(mapping, { course: dojoCourse });
+        expect(await titleField()).toHaveValue('Problem 307');
+    });
+
+    it('can enter the editor from a running lesson', async () => {
+        readyOn(mapping, {
+            course: memberCourse,
+            lesson: { side: 'white', pgn: '{Start here.} 1. e4 e5 *' },
+        });
+        fireEvent.click(await screen.findByRole('button', { name: 'Start lesson' }));
+        fireEvent.click(pencil());
+        expect(await titleField()).toHaveValue('Problem 307');
+    });
+
+    it('leaves other readers in reading mode even with an edit link', () => {
+        const key = courseBook(dojoCourse).chapters[0].items[0].key;
+        mocks.searchParams = new URLSearchParams({ item: key, edit: '1' });
+        readyOn(mapping, { course: dojoCourse });
+        expect(screen.getByTestId('study-panel')).toBeVisible();
+        expect(screen.queryByRole('button', { name: /edit/i })).toBeNull();
+    });
+
+    it('does not edit a fallback chapter for an obsolete management link', () => {
+        mocks.searchParams = new URLSearchParams({ item: 'removed', edit: '1' });
+        readyOn(mapping, { course: memberCourse });
+        expect(screen.getByTestId('study-panel')).toBeVisible();
+        expect(pencil()).toBeVisible();
+    });
+});
 
 describe('StudyPage: a malformed PGN', () => {
     beforeEach(() => {
@@ -480,8 +759,10 @@ describe('StudyPage: playing a lesson', () => {
 
     it('plays the annotated line, takes back an alternative and records one mark across replays', async () => {
         const session = readyOn(mapping, {
-            side: 'white',
-            pgn: '[Event "Training"]\n\n{Start here.} 1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 {Now develop.} 2. Nf3 *',
+            lesson: {
+                side: 'white',
+                pgn: '[Event "Training"]\n\n{Start here.} 1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 {Now develop.} 2. Nf3 *',
+            },
         });
         expect(await screen.findByText('Start here.')).toBeVisible();
         expect(screen.getByTestId('study-mark-done')).toBeDisabled();
@@ -525,7 +806,7 @@ describe('StudyPage: playing a lesson', () => {
     });
 
     it('faces Black, plays White automatically and restores an unannotated wrong move', async () => {
-        readyOn(mapping, { side: 'black', pgn: '1. e4 e5 *' });
+        readyOn(mapping, { lesson: { side: 'black', pgn: '1. e4 e5 *' } });
         expect(await screen.findByText('Black to move')).toBeVisible();
         expect(ground().orientation).toBe('black');
         expect(ground().pieces.has('e4')).toBe(true);

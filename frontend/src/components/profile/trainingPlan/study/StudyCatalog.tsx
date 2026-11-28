@@ -1,14 +1,22 @@
-import { CheckCircle, ExpandMore, KeyboardDoubleArrowLeft } from '@mui/icons-material';
+import {
+    Check,
+    CheckCircle,
+    EditOutlined,
+    ExpandMore,
+    KeyboardDoubleArrowLeft,
+} from '@mui/icons-material';
 import {
     Accordion,
     AccordionDetails,
     AccordionSummary,
     Box,
+    Button,
     IconButton,
     List,
     ListItemButton,
     ListItemText,
     Stack,
+    Tooltip,
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
@@ -30,6 +38,8 @@ export interface StudyCatalogProps {
     targetReached?: number;
     onSelect: (item: StudyItem) => void;
     onCollapse?: () => void;
+    onEditChapter?: () => void;
+    onFinishEditing?: () => void;
 }
 
 /**
@@ -47,6 +57,8 @@ export function StudyCatalog({
     targetReached,
     onSelect,
     onCollapse,
+    onEditChapter,
+    onFinishEditing,
 }: StudyCatalogProps) {
     const t = useTranslations('study');
     const total = book.chapters.reduce((n, chapter) => n + chapter.items.length, 0);
@@ -227,17 +239,42 @@ export function StudyCatalog({
                         </IconButton>
                     )}
                 </Stack>
-                <Typography
-                    variant='body2'
-                    sx={{ color: 'text.secondary' }}
-                    data-testid='study-catalog-progress'
-                >
-                    {browsing
-                        ? t('catalog.browsing', { total })
-                        : unit
-                          ? t('catalog.studiedUnit', { done: doneCount, total, unit })
-                          : t('catalog.studied', { done: doneCount, total })}
-                </Typography>
+                <Stack direction='row' sx={{ alignItems: 'center', gap: 1 }}>
+                    <Typography
+                        variant='body2'
+                        sx={{ color: 'text.secondary', flexGrow: 1 }}
+                        data-testid='study-catalog-progress'
+                    >
+                        {browsing
+                            ? t('catalog.browsing', { total })
+                            : unit
+                              ? t('catalog.studiedUnit', { done: doneCount, total, unit })
+                              : t('catalog.studied', { done: doneCount, total })}
+                    </Typography>
+                    {onFinishEditing && (
+                        <Button
+                            size='small'
+                            variant='contained'
+                            startIcon={<Check />}
+                            onClick={onFinishEditing}
+                            sx={{ mr: -0.5 }}
+                        >
+                            {t('manage.done')}
+                        </Button>
+                    )}
+                    {onEditChapter && (
+                        <Tooltip title={t('edit.start')}>
+                            <IconButton
+                                size='small'
+                                aria-label={t('edit.start')}
+                                onClick={onEditChapter}
+                                sx={{ my: -0.875, mr: -1 }}
+                            >
+                                <EditOutlined fontSize='small' />
+                            </IconButton>
+                        </Tooltip>
+                    )}
+                </Stack>
                 {!historyComplete && (
                     <Typography variant='caption' sx={{ color: 'text.secondary' }}>
                         {t('catalog.historyLoading')}

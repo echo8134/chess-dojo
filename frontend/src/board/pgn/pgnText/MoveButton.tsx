@@ -24,7 +24,7 @@ import {
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import React, { forwardRef, useCallback, useEffect, useRef, useState, type JSX } from 'react';
+import React, { forwardRef, use, useCallback, useEffect, useRef, useState, type JSX } from 'react';
 import { LongPressEventType, LongPressReactEvents, useLongPress } from 'use-long-press';
 import { useLocalStorage } from 'usehooks-ts';
 import { formatTime } from '../boardTools/underboard/clock/ClockUsage';
@@ -39,6 +39,7 @@ import { MergeLineDialog } from '../boardTools/underboard/share/MergeLineDialog'
 import { compareNags, getStandardNag, nags } from '../Nag';
 import { nagIcons } from '../NagIcon';
 import { useChess } from '../PgnBoard';
+import { MoveTextSlot } from './MoveTextSlot';
 
 export function getTextColor(move: Move, inline?: boolean, highlightEngineLines?: boolean): string {
     if (highlightEngineLines && move.commentDiag?.dojoEngine) {
@@ -397,6 +398,7 @@ const MoveButton: React.FC<MoveButtonProps> = ({
     const reconcile = useReconcile();
     const ref = useRef<HTMLButtonElement>(null);
     const [isCurrentMove, setIsCurrentMove] = useState(chess?.currentMove() === move);
+    const editingText = Boolean(use(MoveTextSlot));
     const [menuAnchorEl, setMenuAnchorEl] = useState<HTMLElement>();
     const [, setForceRender] = useState(0);
 
@@ -447,7 +449,12 @@ const MoveButton: React.FC<MoveButtonProps> = ({
                         setForceRender((v) => v + 1);
                     }
 
-                    if (event.move === move || (firstMove && event.move === null)) {
+                    // A lesson prompt emits a command on each keystroke. Keep the caret in view.
+                    const typing =
+                        editingText &&
+                        event.type === EventType.UpdateCommand &&
+                        document.activeElement instanceof HTMLTextAreaElement;
+                    if (!typing && (event.move === move || (firstMove && event.move === null))) {
                         handleScroll(ref.current);
                     }
                 },
@@ -456,7 +463,16 @@ const MoveButton: React.FC<MoveButtonProps> = ({
             chess.addObserver(observer);
             return () => chess.removeObserver(observer);
         }
-    }, [chess, move, firstMove, handleScroll, setIsCurrentMove, setForceRender, showMoveTimes]);
+    }, [
+        chess,
+        move,
+        firstMove,
+        handleScroll,
+        setIsCurrentMove,
+        setForceRender,
+        showMoveTimes,
+        editingText,
+    ]);
 
     useEffect(() => {
         setIsCurrentMove(chess?.currentMove() === move);

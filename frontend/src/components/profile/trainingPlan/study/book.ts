@@ -30,6 +30,8 @@ export interface OwnItem {
 export type StudyItem = CanonicalItem | OwnItem;
 
 export interface StudyChapter {
+    /** Absent for chapters assembled from a directory. */
+    course?: Pick<Course, 'type' | 'id' | 'owner'>;
     name: string;
     items: StudyItem[];
 }
@@ -51,11 +53,13 @@ async function gameItemKey(game: GameKey): Promise<string> {
 
 export function courseBook(course: Course): StudyBook {
     const outline = readCourse(course);
+    const source = { type: course.type, id: course.id, owner: course.owner };
     const chapters = outline.sections.flatMap((section): StudyChapter[] =>
         section.items.length > 0
             ? [
                   {
                       name: section.name,
+                      course: source,
                       items: section.items.map((item) => ({
                           kind: 'canonical',
                           key: item.key,

@@ -112,6 +112,17 @@ describe('courseBook', () => {
         ]);
     });
 
+    it('keeps the source course and owner on chapters of a combined book', () => {
+        const personal = { ...course, type: CourseType.Member, id: 'owner.games', owner: 'owner' };
+        const combined = concatBooks('Two courses', [book, courseBook(personal)]);
+        const selected = combined.chapters[book.chapters.length].items[0];
+        expect(chapterOf(combined, selected)?.course).toEqual({
+            type: CourseType.Member,
+            id: 'owner.games',
+            owner: 'owner',
+        });
+    });
+
     it('keys items by module id and falls back to position without one', () => {
         expect(itemsOf(book).map((i) => i.key)).toEqual([
             'course:STUDY/study-master-games-1500-1600/m1/0',

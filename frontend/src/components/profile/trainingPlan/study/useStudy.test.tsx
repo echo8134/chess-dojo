@@ -16,7 +16,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { ReactNode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { itemsOf } from './book';
-import { courseStore } from './courseEditor';
+import { courseStore, readCourse } from './courseEditor';
 import { resetCourseStore } from './testCourseStore';
 import { StudyReady, StudySource, useStudy } from './useStudy';
 
@@ -1124,6 +1124,83 @@ describe('useStudy: a newer version of an open course', () => {
         ],
     } as unknown as Course;
 
+    async function removeSecondChapter() {
+        const remaining = { ...course, revision: 'r2', chapters: course.chapters?.slice(0, 1) };
+        mocks.api.getCourse.mockResolvedValue({ data: { course: remaining, isBlocked: false } });
+        await act(() => courseStore.refresh(mocks.api, REF));
+    }
+
+    it.each([403, 404])('leaves the open course after a confirmed %i', async (status) => {
+        const { result } = await ready(KEY_B);
+        const error = { isAxiosError: true, response: { status } };
+        mocks.api.getCourse.mockRejectedValue(error);
+        await act(async () => {
+            await expect(courseStore.refresh(mocks.api, REF)).rejects.toBe(error);
+        });
+        await waitFor(() => expect(result.current).toEqual({ status: 'error', error }));
+    });
+
+    it('does not reopen a dropped course from the old book when the next request is offline', async () => {
+        const { result } = await ready(KEY_B);
+        const gone = { isAxiosError: true, response: { status: 404 } };
+        const offline = new Error('offline');
+        mocks.api.getCourse.mockRejectedValueOnce(gone).mockRejectedValue(offline);
+        await act(async () => {
+            await expect(courseStore.refresh(mocks.api, REF)).rejects.toBe(gone);
+        });
+        await waitFor(() => expect(result.current).toEqual({ status: 'error', error: offline }));
+    });
+
+    it('selects a surviving chapter with its own board when the open chapter is removed', async () => {
+        const { study } = await ready(KEY_B);
+        attachBoard(study(), PGN_B);
+        await removeSecondChapter();
+        await waitFor(() => expect(study().current.key).toBe(KEY_A));
+        expect(itemsOf(study().book).map((item) => item.key)).toEqual([KEY_A]);
+        expect(study().board?.latestPgn()).toBe(PGN_A);
+    });
+
+    it('keeps the removed chapter until the personal board finishes saving', async () => {
+        const { study } = await ready(KEY_B);
+        act(() => study().onBoardUnsaved(true));
+        await removeSecondChapter();
+        expect(study().current.key).toBe(KEY_B);
+        act(() => study().onBoardUnsaved(false));
+        await waitFor(() => expect(study().current.key).toBe(KEY_A));
+    });
+
+    it('keeps the active chapter and course for a dirty editor until its work is saved', async () => {
+        const { result, rerender } = renderHook(
+            (dirty: boolean) => useStudy(COURSE_SOURCE, KEY_B, dirty),
+            { wrapper, initialProps: false },
+        );
+        await waitFor(() => expect(result.current.status).toBe('ready'));
+        rerender(true);
+        await removeSecondChapter();
+        expect(result.current).toMatchObject({ status: 'ready', current: { key: KEY_B } });
+        if (result.current.status !== 'ready') throw new Error('Expected open editor');
+        expect(itemsOf(result.current.book).map((item) => item.key)).toContain(KEY_B);
+        rerender(false);
+        await waitFor(() => expect(result.current).toMatchObject({ current: { key: KEY_A } }));
+    });
+
+    it('keeps the editor open after a course drop until the author releases the draft', async () => {
+        const { result, rerender } = renderHook(
+            (dirty: boolean) => useStudy(COURSE_SOURCE, KEY_B, dirty),
+            { wrapper, initialProps: false },
+        );
+        await waitFor(() => expect(result.current.status).toBe('ready'));
+        rerender(true);
+        const error = { isAxiosError: true, response: { status: 404 } };
+        mocks.api.getCourse.mockRejectedValue(error);
+        await act(async () => {
+            await expect(courseStore.refresh(mocks.api, REF)).rejects.toBe(error);
+        });
+        expect(result.current).toMatchObject({ status: 'ready', current: { key: KEY_B } });
+        rerender(false);
+        await waitFor(() => expect(result.current).toEqual({ status: 'error', error }));
+    });
+
     it('rebuilds the book and keeps the open item, the marks and the copies', async () => {
         const mark = {
             requirementId: 'task-1',
@@ -1204,6 +1281,18 @@ describe('useStudy: the mode switch and unsaved edits', () => {
 });
 
 describe('useStudy: the PGN a remounted board loads', () => {
+    it('opens the stored chapter after editing even when the previous read board is still cached', async () => {
+        const { study } = await ready(KEY_A);
+        await waitFor(() => expect(study().board).toBeDefined());
+        const old = attachBoard(study(), PGN_A);
+        const saved = readCourse(course).sections[0].items[0];
+        act(() => study().showSavedChapter({ ...saved, title: 'Changed', pgn: PGN_B }));
+        expect(study().current.name).toBe('Changed');
+        expect(study().board?.latestPgn()).toBe(PGN_B);
+        expect(old.renderPgn()).not.toContain('Tal');
+        expect(mocks.api.createGame).not.toHaveBeenCalled();
+    });
+
     it('carries the edits and headers of a first-edit copy through a mode round trip', async () => {
         mocks.api.createGame.mockImplementation((req: { pgnText: string }) =>
             Promise.resolve({ data: copyOf('copy-a', KEY_A, req.pgnText) }),

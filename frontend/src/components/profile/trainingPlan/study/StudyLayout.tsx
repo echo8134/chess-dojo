@@ -31,30 +31,28 @@ export function StudyLayout({ catalog, catalogOpen, onToggleCatalog, children }:
         window.dispatchEvent(new Event('resize'));
     }, [catalogOpen]);
 
-    if (!wide) {
-        return (
-            <Box sx={{ px: 1, py: 2 }}>
-                <Stack direction='row' sx={{ mb: 1 }}>
-                    <IconButton onClick={() => setDrawerOpen(true)} aria-label='catalog'>
-                        <MenuOpen />
-                    </IconButton>
-                </Stack>
-                <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)}>
-                    <Stack
-                        sx={{ width: CATALOG_WIDTH, height: 1 }}
-                        onClick={() => setDrawerOpen(false)}
-                    >
-                        {catalog()}
-                    </Stack>
-                </Drawer>
-                {children}
-            </Box>
-        );
-    }
-
     return (
-        <Stack direction='row' sx={{ p: 2, gap: 2, alignItems: 'stretch' }}>
-            {catalogOpen ? (
+        <Stack
+            direction={{ xs: 'column', md: 'row' }}
+            sx={{ py: 2, px: { xs: 1, md: 2 }, gap: { md: 2 }, alignItems: 'stretch' }}
+        >
+            {!wide ? (
+                <>
+                    <Stack direction='row' sx={{ mb: 1 }}>
+                        <IconButton onClick={() => setDrawerOpen(true)} aria-label='catalog'>
+                            <MenuOpen />
+                        </IconButton>
+                    </Stack>
+                    <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)}>
+                        <Stack
+                            sx={{ width: CATALOG_WIDTH, height: 1 }}
+                            onClick={() => setDrawerOpen(false)}
+                        >
+                            {catalog()}
+                        </Stack>
+                    </Drawer>
+                </>
+            ) : catalogOpen ? (
                 // The card is absolutely positioned inside a stretched column. As a flex item, a
                 // long catalog would grow the row past the board instead of scrolling.
                 <Box sx={{ width: CATALOG_WIDTH, flexShrink: 0, position: 'relative' }}>

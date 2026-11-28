@@ -4555,6 +4555,21 @@
             "private": "Private",
             "visibleToMembers": "Visible to other members"
         },
+        "edit": {
+            "savedPreview": "Saved chapter preview",
+            "openCopy": "Open your copy",
+            "start": "Edit chapter",
+            "chapterName": "Chapter name",
+            "boardLoading": "Opening board…",
+            "boardUnreadable": "Board changes could not be read",
+            "boardStranded": "A previous board has changes that could not be saved",
+            "intro": "Chapter intro",
+            "comment": "Comment",
+            "hint": "Hint",
+            "wrong": "If the student plays anything else",
+            "variation": "Why this move is wrong",
+            "unsafeText": "PGN cannot store {token} in this field."
+        },
         "manage": {
             "back": "Back to overview",
             "courseName": "Course name",

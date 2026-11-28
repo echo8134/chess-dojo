@@ -7,6 +7,7 @@ import { toColor } from '@/board/Board';
 import PgnBoard, { PgnBoardSlots } from '@/board/pgn/PgnBoard';
 import { CustomUnderboardTab } from '@/board/pgn/boardTools/underboard/underboardTabs';
 import { EngineControlContext } from '@/board/pgn/pgnText/engine/EngineControl';
+import { isStaticVideoPage } from '@/coep/staticVideoPages';
 import { Link } from '@/components/navigation/Link';
 import { LessonBoard } from '@/components/profile/trainingPlan/study/LessonBoard';
 import { PracticeLayout } from '@/components/profile/trainingPlan/study/PracticeLayout';
@@ -15,7 +16,12 @@ import { StudyBoardActions } from '@/components/profile/trainingPlan/study/Study
 import { StudyCatalog } from '@/components/profile/trainingPlan/study/StudyCatalog';
 import { StudyLayout } from '@/components/profile/trainingPlan/study/StudyLayout';
 import { PracticeStatus, StudyPanel } from '@/components/profile/trainingPlan/study/StudyPanel';
-import { StudyItem } from '@/components/profile/trainingPlan/study/book';
+import { chapterOf, StudyItem } from '@/components/profile/trainingPlan/study/book';
+import { canEditCourse, ItemView } from '@/components/profile/trainingPlan/study/courseEditor';
+import {
+    ChapterEditorHandle,
+    ChapterEditorPane,
+} from '@/components/profile/trainingPlan/study/edit/ChapterEditorPane';
 import { taskTitle } from '@/components/profile/trainingPlan/study/selectors';
 import {
     StudyBoard,
@@ -38,10 +44,13 @@ import {
     DialogContent,
     DialogTitle,
     Stack,
+    Theme,
     Typography,
+    useMediaQuery,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useNavigationGuard } from 'next-navigation-guard';
+import { useRouter } from 'next/navigation';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalStorage } from 'usehooks-ts';
 
@@ -69,7 +78,8 @@ function StudyContent({ source }: { source: StudySource }) {
     const t = useTranslations('study');
     const { searchParams } = useNextSearchParams();
     const { user } = useAuth();
-    const study = useStudy(source, searchParams.get('item'));
+    const [editorDirty, setEditorDirty] = useState(false);
+    const study = useStudy(source, searchParams.get('item'), editorDirty);
     const isFreeTier = useFreeTier();
 
     if (study.status === 'loading') {
@@ -110,19 +120,78 @@ function StudyContent({ source }: { source: StudySource }) {
             </Container>
         );
     }
-    return <StudyReadyView study={study} />;
+    return (
+        <StudyReadyView
+            study={study}
+            editorDirty={editorDirty}
+            onDirtyChange={setEditorDirty}
+            startEditing={
+                searchParams.get('edit') === '1' && searchParams.get('item') === study.current.key
+            }
+        />
+    );
 }
 
-function StudyReadyView({ study }: { study: StudyReady }) {
+function StudyReadyView({
+    study,
+    startEditing,
+    editorDirty,
+    onDirtyChange,
+}: {
+    study: StudyReady;
+    startEditing: boolean;
+    editorDirty: boolean;
+    onDirtyChange: (dirty: boolean) => void;
+}) {
+    const { user } = useAuth();
+    const course = chapterOf(study.book, study.current)?.course;
+    const editable = course && canEditCourse(user, course);
+    const [editing, setEditing] = useState(startEditing && !!editable);
+    const [savedPreview, setSavedPreview] = useState<ItemView>();
+    const editorPane = useRef<ChapterEditorHandle>(null);
     const t = useTranslations('study');
     const tGuard = useTranslations('games.unsavedNavigationGuard');
     const tNav = useTranslations('navbar');
     const [blockedSelect, setBlockedSelect] = useState(false);
     const [catalogOpen, setCatalogOpen] = useLocalStorage('study.catalogOpen', true);
+    const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up('md'));
     const markRequest = useRequest();
 
     // The board's own guard only covers a saved game; until the copy exists, this page holds the edits.
-    const guard = useNavigationGuard({ enabled: study.pendingEdits });
+    const guard = useNavigationGuard({ enabled: study.pendingEdits || editorDirty });
+    const router = useRouter();
+    useEffect(() => {
+        if (!editorDirty) return;
+        // Next's Link dispatches directly, bypassing the guarded router's push method.
+        const guardLink = (event: MouseEvent) => {
+            if (
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.shiftKey ||
+                !(event.target instanceof Element)
+            )
+                return;
+            const link = event.target.closest<HTMLAnchorElement>('a[href]');
+            if (!link || (link.target && link.target !== '_self') || link.hasAttribute('download'))
+                return;
+            const url = new URL(link.href);
+            if (
+                url.origin !== window.location.origin ||
+                (url.pathname === window.location.pathname &&
+                    url.search === window.location.search) ||
+                isStaticVideoPage(url.pathname) !== isStaticVideoPage(window.location.pathname)
+            )
+                return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            router.push(url.pathname + url.search + url.hash);
+        };
+        document.addEventListener('click', guardLink, true);
+        return () => document.removeEventListener('click', guardLink, true);
+    }, [editorDirty, router]);
     useEffect(() => {
         if (!study.pendingEdits) return;
         const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -133,16 +202,45 @@ function StudyReadyView({ study }: { study: StudyReady }) {
     const { session, book, current, board, select } = study;
     const isDone = session?.done.has(current.key) ?? false;
     const hasCopy = Boolean(board?.context.game) && current.kind === 'canonical';
+    const preview = savedPreview?.key === current.key && hasCopy ? savedPreview : undefined;
     const targetReached =
         session?.mapping.unit && session.currentCount >= session.totalCount
             ? session.totalCount - (session.task.startCount ?? 0)
             : undefined;
 
-    const onSelect = (item: StudyItem) => {
-        if (!select(item)) setBlockedSelect(true);
+    const onSelect = async (item: StudyItem) => {
+        if (item.key === current.key) return;
+        if (editorPane.current && !(await editorPane.current.flush())) return;
+        if (!select(item)) {
+            setBlockedSelect(true);
+        } else {
+            setSavedPreview(undefined);
+            if (editing) {
+                const target = chapterOf(book, item)?.course;
+                if (!target || !canEditCourse(user, target)) setEditing(false);
+            }
+        }
+    };
+    const startEdit = () => {
+        if (study.setMode(current, 'read')) setEditing(true);
+        else setBlockedSelect(true);
+    };
+    const finishEdit = (item?: ItemView) => {
+        if (item) {
+            study.showSavedChapter(item);
+            setSavedPreview(hasCopy ? item : undefined);
+        }
+        setEditing(false);
+        onDirtyChange(false);
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('edit')) {
+            url.searchParams.delete('edit');
+            window.history.replaceState(window.history.state, '', url);
+        }
     };
     const onSetMode = (kind: StudyMode['kind']) => {
-        if (!study.setMode(current, kind)) setBlockedSelect(true);
+        if (study.setMode(current, kind)) setSavedPreview(undefined);
+        else setBlockedSelect(true);
     };
     // The hook marks the item as it was when Done was pressed, even if the member moves on
     // while the post or the count refresh is pending.
@@ -169,7 +267,8 @@ function StudyReadyView({ study }: { study: StudyReady }) {
             book={book}
             current={current}
             session={session}
-            hasCopy={hasCopy}
+            hasCopy={hasCopy && !preview}
+            onOpenCopy={preview ? () => setSavedPreview(undefined) : undefined}
             isDone={isDone}
             status={status}
             isLesson={board?.isLesson}
@@ -209,6 +308,15 @@ function StudyReadyView({ study }: { study: StudyReady }) {
                         browsing={!session}
                         unit={session?.mapping.mapped ? session.mapping.unit : undefined}
                         targetReached={targetReached}
+                        onEditChapter={editable && !editing ? startEdit : undefined}
+                        onFinishEditing={
+                            editing && editable && onCollapse
+                                ? () => {
+                                      if (editorPane.current) void editorPane.current.finish();
+                                      else finishEdit();
+                                  }
+                                : undefined
+                        }
                         onSelect={onSelect}
                         onCollapse={onCollapse}
                     />
@@ -216,10 +324,23 @@ function StudyReadyView({ study }: { study: StudyReady }) {
                 catalogOpen={catalogOpen}
                 onToggleCatalog={() => setCatalogOpen(!catalogOpen)}
             >
-                {!board ? (
+                {editing && editable ? (
+                    <ChapterEditorPane
+                        key={`${course.type}/${course.id}`}
+                        ref={editorPane}
+                        courseRef={course}
+                        itemKey={current.key}
+                        onClose={finishEdit}
+                        onDirtyChange={onDirtyChange}
+                        showDone={!wide || !catalogOpen}
+                    />
+                ) : !board ? (
                     <LoadingPage />
                 ) : (
-                    <PgnErrorBoundary key={board.key} pgn={board.pgn}>
+                    <PgnErrorBoundary
+                        key={preview ? `${board.key}:course-preview` : board.key}
+                        pgn={preview?.pgn ?? board.pgn}
+                    >
                         {board.mode.kind === 'lesson' ? (
                             <LessonBoard
                                 board={board}
@@ -236,6 +357,7 @@ function StudyReadyView({ study }: { study: StudyReady }) {
                         ) : (
                             <ReadPane
                                 board={board}
+                                preview={preview}
                                 rightTabs={rightTabs}
                                 onInitialize={study.onBoardInitialize}
                             />
@@ -284,14 +406,16 @@ const READ_SLOTS: PgnBoardSlots = { boardButtons: <StudyBoardActions /> };
  */
 function ReadPane({
     board,
+    preview,
     rightTabs,
     onInitialize,
 }: {
     board: StudyBoard;
+    preview?: ItemView;
     rightTabs: CustomUnderboardTab[];
     onInitialize: StudyReady['onBoardInitialize'];
 }) {
-    const [pgn] = useState(board.latestPgn);
+    const [pgn] = useState(() => preview?.pgn ?? board.latestPgn());
     const [engineOn, setEngineOn] = useState(false);
     const engineControl = useMemo(
         () => ({ enabled: engineOn, setEnabled: setEngineOn }),
@@ -299,19 +423,19 @@ function ReadPane({
     );
 
     return (
-        <GameContext.Provider value={board.context}>
+        <GameContext.Provider value={preview ? {} : board.context}>
             <EngineControlContext.Provider value={engineControl}>
                 <PgnBoard
                     pgn={pgn}
-                    startOrientation={board.orientation}
-                    onInitialize={onInitialize}
+                    startOrientation={preview?.plan.side ?? board.orientation}
+                    onInitialize={preview ? undefined : onInitialize}
                     disableExport={board.disableExport}
                     showPlayerHeaders={false}
                     underboardTabs={[]}
                     rightTabs={rightTabs}
                     initialRightTab={READER_TAB}
-                    allowMoveDeletion
-                    allowDeleteBefore
+                    allowMoveDeletion={!preview}
+                    allowDeleteBefore={!preview}
                     slots={READ_SLOTS}
                 />
             </EngineControlContext.Provider>

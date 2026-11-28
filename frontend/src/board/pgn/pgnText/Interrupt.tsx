@@ -2,6 +2,7 @@ import { useAuth } from '@/auth/Auth';
 import useGame from '@/context/useGame';
 import { Move } from '@jackstenglein/chess';
 import { Box, Divider, Grid, Paper } from '@mui/material';
+import { use } from 'react';
 import { useLocalStorage } from 'usehooks-ts';
 import { getInlineCommentsForMove } from '../boardTools/underboard/comments/positionComments';
 import {
@@ -16,6 +17,7 @@ import { useChess } from '../PgnBoard';
 import { Comments } from './Comments';
 import { Ellipsis } from './Ellipsis';
 import Lines from './Lines';
+import { MoveTextSlot } from './MoveTextSlot';
 
 export function hasInterrupt(
     move: Move,
@@ -58,7 +60,11 @@ const Interrupt: React.FC<InterruptProps> = ({ move, handleScroll, forceInline }
         ? getInlineCommentsForMove(game, chess, move)
         : [];
 
-    if (!hasInterrupt(move, showSuggestedVariations, user?.username, inlineComments.length > 0)) {
+    const slot = use(MoveTextSlot);
+    if (
+        slot?.move !== move &&
+        !hasInterrupt(move, showSuggestedVariations, user?.username, inlineComments.length > 0)
+    ) {
         return null;
     }
 
