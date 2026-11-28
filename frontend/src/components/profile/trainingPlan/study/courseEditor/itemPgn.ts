@@ -266,6 +266,11 @@ export function readItemFacts(pgn: string): ItemFacts {
     return facts;
 }
 
+function startsFromPosition(tags: ReadonlyMap<string, string>): boolean {
+    const fen = tags.get('FEN');
+    return fen ? !fen.startsWith(START_POSITION) : tags.get('SetUp') === '1';
+}
+
 /**
  * What the reader does with an item. This replaces `presetMode` in selectors.ts and the
  * module orientation in `courseBook`, and it returns the same answers for a PGN without tags.
@@ -284,7 +289,7 @@ export function resolvePlan(pgn: string, defaults: PlanDefaults): ItemPlan {
     const facts = readItemFacts(pgn);
     const tags = readTags(pgn);
     const fen = tags.get('FEN') ?? '';
-    const positionStart = fen ? !fen.startsWith(START_POSITION) : tags.get('SetUp') === '1';
+    const positionStart = startsFromPosition(tags);
     const mode =
         facts.mode !== 'inherit'
             ? facts.mode
@@ -491,17 +496,22 @@ function isKnownName(name: string | undefined): name is string {
 export function readPgnImport(pgn: string): PgnImport {
     const games: NewGame[] = [];
     const problems: ImportProblem[] = [];
+    const sections: NonNullable<PgnImport['sections']> = [];
+    const studyNames = new Set<string>();
     for (const [index, source] of splitGames(pgn).entries()) {
         const game = index + 1;
-        let seen: number;
+        const tags = readTags(source);
+        studyNames.add(decodeTagValue(tags.get('StudyName') ?? '').trim());
+        let parsed: ReturnType<typeof parseGame>;
         let kept: number;
         try {
-            seen = countMoves(parseGame(source).moves);
+            parsed = parseGame(source);
             kept = countMoves(new Chess({ pgn: source }).history());
         } catch (error) {
             problems.push({ game, kind: 'unreadable', detail: messageOf(error) });
             continue;
         }
+        const seen = countMoves(parsed.moves);
         if (kept < seen) {
             problems.push({
                 game,
@@ -511,13 +521,37 @@ export function readPgnImport(pgn: string): PgnImport {
             });
             continue;
         }
-        games.push(newGame(source));
+        const item = newGame(source, tags);
+        // A set-up position without moves is a chapter to solve or discuss, not a heading.
+        if (seen === 0 && !startsFromPosition(tags)) {
+            const event = tags.get('Event');
+            const heading =
+                !item.title && isKnownName(event)
+                    ? { ...item, title: decodeTagValue(event) }
+                    : item;
+            if (!sections.length && games.length) sections.push({ games: [...games] });
+            const comment = parsed.gameComment;
+            const keep =
+                comment &&
+                Object.entries(comment).some(
+                    ([key, value]) => key !== 'comment' || text(value).trim().length > 0,
+                );
+            sections.push({ heading, games: keep ? [heading] : [] });
+        } else {
+            sections.at(-1)?.games.push(item);
+        }
+        games.push(item);
     }
-    return { games, problems };
+    const [studyName] = studyNames;
+    return {
+        games,
+        problems,
+        ...(studyNames.size === 1 && studyName ? { studyName } : {}),
+        ...(sections.length ? { sections } : {}),
+    };
 }
 
-function newGame(pgn: string): NewGame {
-    const tags = readTags(pgn);
+function newGame(pgn: string, tags: ReadonlyMap<string, string>): NewGame {
     const foreign: Partial<ItemFacts> = {};
     for (const [name, translate] of Object.entries(FOREIGN_TAGS)) {
         const value = tags.get(name);

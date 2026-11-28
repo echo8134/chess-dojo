@@ -228,6 +228,111 @@ describe('CourseManagePage', () => {
         ).toEqual(['Problem 4', 'Anand vs Carlsen', 'Polgar vs Kasparov']);
     });
 
+    async function upload(name: string, content: string) {
+        fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.click(dialog.getByRole('tab', { name: 'Upload file' }));
+        fireEvent.change(dialog.getByTestId('add-file'), {
+            target: { files: [new File([content], name)] },
+        });
+        await dialog.findByText(/games? read\./);
+        return dialog;
+    }
+
+    const study = [
+        '[ChapterName "Opening game"]\n\n1. e4 *',
+        '[ChapterName "Endgames"]\n\n{ Start here. } *',
+        '[ChapterName "Example"]\n\n1. d4 *',
+        '[ChapterName "Exercises"]\n\n*',
+    ]
+        .map((pgn) => '[StudyName "My study"]\n' + pgn)
+        .join('\n\n');
+    const splitLabel = 'Start a new section at each game without moves';
+
+    it('adds the preface, a commented heading and a trailing empty section from a file', async () => {
+        await openPage();
+        const dialog = await upload('example.pgn', study);
+        expect(dialog.getByRole('checkbox', { name: splitLabel })).toBeChecked();
+        expect(dialog.getByRole('textbox', { name: 'Section name' })).toHaveValue('My study');
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 3 chapters' }));
+        await done();
+        const added = stored().sections.slice(2);
+        expect(added.map((s) => [s.name, s.items.map((i) => i.title)])).toEqual([
+            ['My study', ['Opening game']],
+            ['Endgames', ['Endgames', 'Example']],
+            ['Exercises', []],
+        ]);
+        expect(added[1].items[0].pgn).toContain('{ Start here. }');
+    });
+
+    it('keeps all games together when grouping is unchecked', async () => {
+        await openPage();
+        const dialog = await upload('fallback.PGN', study.replace('[StudyName "My study"]', ''));
+        fireEvent.click(dialog.getByRole('checkbox', { name: splitLabel }));
+        choose(dialog.getByRole('combobox', { name: 'Add to' }), 'A new section');
+        expect(dialog.getByRole('textbox', { name: 'Section name' })).toHaveValue('fallback');
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 4 chapters' }));
+        await done();
+        expect(
+            stored()
+                .sections.at(-1)
+                ?.items.map((i) => i.title),
+        ).toEqual(['Opening game', 'Endgames', 'Example', 'Exercises']);
+    });
+
+    it('offers no heading option for games with moves and imports a heading-only file', async () => {
+        await openPage();
+        const dialog = await upload('games.pgn', '1. e4 *');
+        expect(dialog.queryByRole('checkbox', { name: splitLabel })).toBeNull();
+        fireEvent.change(dialog.getByTestId('add-file'), {
+            target: { files: [new File(['[ChapterName "Only heading"]\n\n*'], 'other.pgn')] },
+        });
+        expect(await dialog.findByRole('checkbox', { name: splitLabel })).toBeChecked();
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 1 section' }));
+        await done();
+        expect(stored().sections.at(-1)).toMatchObject({ name: 'Only heading', items: [] });
+    });
+
+    it('refuses the whole grouped file, names its largest chapters and leaves the original sections intact', async () => {
+        await openPage();
+        const content = [1, 2, 3, 4]
+            .map(
+                (i) =>
+                    `[ChapterName "Heading ${i}"]\n\n*\n\n[ChapterName "Large ${i}"]\n\n1. e4 { ${'x'.repeat(i * 90_000)} } *`,
+            )
+            .join('\n\n');
+        const dialog = await upload('large.pgn', content);
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 4 chapters' }));
+        const notice = await dialog.findByTestId('add-too-large');
+        expect(notice.textContent).toContain(`${Math.ceil(new Blob([content]).size / 1000)} KB`);
+        expect(notice.textContent).toMatch(/Large 4.*Large 3.*Large 2/);
+        fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+        await done();
+        expect(stored().sections.map((s) => s.name)).toEqual(['Mate in one', 'Mate in two']);
+    });
+
+    it('still identifies the whole upload when even its section names exceed the course limit', async () => {
+        await openPage();
+        const content = `[ChapterName "${'h'.repeat(401_000)}"]\n\n*\n\n[ChapterName "Endgame example"]\n\n1. e4 e5 *`;
+        const dialog = await upload('long-heading.pgn', content);
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 1 chapter' }));
+        const refusal = await dialog.findByTestId('add-too-large');
+        expect(refusal).toHaveTextContent('Endgame example');
+        expect(refusal).toHaveTextContent('402 KB');
+    });
+
+    it('shows the automatic mode and lets the author restore it after choosing a fixed mode', async () => {
+        await openPage();
+        const field = screen.getByRole('combobox', { name: 'Chapters open in' });
+        expect(field).toHaveTextContent('Automatic');
+        expect(screen.getByText(/Read for games and Solve for positions/)).toBeTruthy();
+        choose(field, 'Lesson');
+        expect(field).toHaveTextContent('Lesson');
+        choose(field, 'Automatic');
+        await done();
+        expect(stored().settings.defaultMode).toBeUndefined();
+    });
+
     it('refuses chapters that would take the course over the size limit', async () => {
         await openPage();
 

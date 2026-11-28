@@ -94,11 +94,20 @@ function ManageView({ editor }: { editor: CourseEditor }) {
 
     return (
         <Container maxWidth='xl' sx={{ py: 3 }} data-testid='course-manage-page'>
-            <Stack direction='row' sx={{ alignItems: 'center', gap: 2, mb: 2 }}>
+            <Stack
+                direction='row'
+                sx={{
+                    display: { xs: 'grid', md: 'flex' },
+                    gridTemplateColumns: 'minmax(0, 1fr) auto auto',
+                    alignItems: 'center',
+                    gap: { xs: 1, md: 2 },
+                    mb: 2,
+                }}
+            >
                 <Button
                     startIcon={<ArrowBack />}
                     onClick={() => void leave()}
-                    sx={{ flexShrink: 0 }}
+                    sx={{ flexShrink: 0, gridColumn: '1 / -1', justifySelf: 'start' }}
                 >
                     {t('back')}
                 </Button>
@@ -108,7 +117,7 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                     onCommit={(name) => apply({ type: 'setCourseSettings', settings: { name } })}
                     placeholder={t('untitled')}
                     autoFocus={!outline.settings.name}
-                    sx={{ flexGrow: 1, minWidth: 0 }}
+                    sx={{ flexGrow: 1, minWidth: 0, gridColumn: '1 / -1' }}
                     slotProps={{
                         htmlInput: { 'aria-label': t('courseName') },
                         input: { sx: { typography: 'h6' } },
@@ -119,8 +128,8 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                     sx={{
                         color: label.warn ? 'warning.main' : 'text.secondary',
                         flexShrink: 0,
-                        minWidth: 120,
-                        textAlign: 'right',
+                        minWidth: { xs: 0, md: 120 },
+                        textAlign: { xs: 'left', md: 'right' },
                     }}
                     role='status'
                     data-testid='course-save-state'

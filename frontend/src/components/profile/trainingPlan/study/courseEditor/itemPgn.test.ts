@@ -677,6 +677,62 @@ describe('P11 foreign tags are translated and gone', () => {
         expect(sans(chess)).toEqual(['e4', 'e5']);
     });
 
+    it('groups games at each heading, keeping introductory text and diagram comments', () => {
+        const input = [
+            ['First game', '1. e4 e5 *'],
+            ['Heading', '{ A note. } *'],
+            ['Game two', '1. d4 *'],
+            ['Empty', '{ } *'],
+            ['Diagram', '{ [%cal Ga1a2] } *'],
+            ['Last', '*'],
+        ].map(([name, moves]) => `[ChapterName "${name}"]\n[StudyName "Example"]\n\n${moves}`);
+        const read = readPgnImport(input.join('\n\n'));
+        expect(read.studyName).toBe('Example');
+        expect(read.games).toHaveLength(6);
+        expect(
+            read.sections?.map(({ heading, games }) => [heading?.title, games.map((g) => g.title)]),
+        ).toEqual([
+            [undefined, ['First game']],
+            ['Heading', ['Heading', 'Game two']],
+            ['Empty', []],
+            ['Diagram', ['Diagram']],
+            ['Last', []],
+        ]);
+        expect(read.sections?.[1].games[0].pgn).toContain('{ A note. }');
+    });
+
+    it('reads a set-up position without moves as a chapter, not as a heading', () => {
+        const position =
+            '[ChapterName "Mate in one"]\n[SetUp "1"]\n[FEN "7k/6pp/8/8/8/8/6PP/4R1K1 w - - 0 1"]\n\n*';
+        const game = '[ChapterName "Game"]\n\n1. e4 *';
+        expect(readPgnImport([game, position].join('\n\n')).sections).toBeUndefined();
+
+        const heading = '[ChapterName "Mates"]\n\n*';
+        const grouped = readPgnImport([heading, position, game].join('\n\n')).sections;
+        expect(grouped?.map(({ games }) => games.map((g) => g.title))).toEqual([
+            ['Mate in one', 'Game'],
+        ]);
+    });
+
+    it('uses the event as a heading title while preserving the ordinary flat import', () => {
+        const read = readPgnImport('[Event "Endings"]\n\n; Opening note\n*');
+        expect(read.sections?.[0].heading?.title).toBe('Endings');
+        expect(read.sections?.[0].games[0]).toBe(read.sections?.[0].heading);
+        expect(read.games[0].title).toBeUndefined();
+    });
+
+    it('uses a common study name only when every input game supplies it', () => {
+        const first = '[StudyName "Test"]\n\n1. e4 *';
+        for (const other of [
+            '[Event "X"]\n\n*',
+            '[StudyName "Other"]\n\n*',
+            '[StudyName "Other"]\n\n1. e4 e5 2. Ke3 *',
+        ]) {
+            expect(readPgnImport([first, other].join('\n\n')).studyName).toBeUndefined();
+        }
+        expect(readPgnImport(first).sections).toBeUndefined();
+    });
+
     it('stores the movetext as pasted', () => {
         const [game] = readPgnImport(lichess).games;
         expect(

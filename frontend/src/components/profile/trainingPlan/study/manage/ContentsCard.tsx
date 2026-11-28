@@ -25,6 +25,8 @@ import {
     TextField,
     Tooltip,
     Typography,
+    useMediaQuery,
+    useTheme,
 } from '@mui/material';
 import {
     DataGridPro,
@@ -192,14 +194,22 @@ function SelectionBar({ checked, onCheck, apply }: ContentsCardProps) {
     return (
         <Stack
             direction='row'
-            sx={{ alignItems: 'center', gap: 1.5, px: 2, py: 1, bgcolor: 'action.hover' }}
+            sx={{
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 1.5,
+                px: 2,
+                py: 1,
+                bgcolor: 'action.hover',
+            }}
             data-testid='contents-selection'
         >
-            <Typography variant='body2' sx={{ mr: 0.5 }}>
+            <Typography variant='body2' sx={{ mr: 0.5, width: { xs: 1, sm: 'auto' } }}>
                 {t('contents.selected', { count: checked.length })}
             </Typography>
             <ModeSelect
                 look='action'
+                sx={{ minWidth: { xs: 0, sm: 132 }, flexGrow: { xs: 1, sm: 0 } }}
                 label={t('contents.setMode')}
                 value=''
                 onChange={(mode) =>
@@ -208,13 +218,14 @@ function SelectionBar({ checked, onCheck, apply }: ContentsCardProps) {
             />
             <SideSelect
                 look='action'
+                sx={{ minWidth: { xs: 0, sm: 132 }, flexGrow: { xs: 1, sm: 0 } }}
                 label={t('contents.setSide')}
                 value=''
                 onChange={(side) =>
                     apply({ type: 'setItemSettings', items: checked, settings: { side } })
                 }
             />
-            <Box sx={{ flexGrow: 1 }} />
+            <Box sx={{ flexGrow: 1, display: { xs: 'none', sm: 'block' } }} />
             <Button
                 color='error'
                 size='small'
@@ -258,6 +269,7 @@ function ContentsGrid({
     const t = useTranslations('study.manage');
     const apiRef = useGridApiRef();
     const light = useLightMode();
+    const narrow = useMediaQuery(useTheme().breakpoints.down('sm'));
     const rows = useMemo(() => rowsOf(outline), [outline]);
     const byId = useMemo(() => new Map(rows.map((row) => [row.id as GridRowId, row])), [rows]);
 
@@ -346,8 +358,9 @@ function ContentsGrid({
         }
         // A checked item drags the other checked items with it.
         const items = checked.includes(moved.item.id) ? checked : [moved.item.id];
-        const staying = target.section.items.filter((item) => !items.includes(item.id));
-        const before = staying[targetIndex]?.id;
+        // The grid positions only the dragged row. The editor skips any other selected anchor.
+        const before = target.section.items.filter((item) => item.id !== moved.item.id)[targetIndex]
+            ?.id;
         if (!apply({ type: 'moveItems', items, to: { section: target.section.id, before } })) {
             apiRef.current?.setRows(rows);
         }
@@ -360,11 +373,14 @@ function ContentsGrid({
                 treeData
                 rows={rows}
                 columns={columns}
+                columnVisibilityModel={narrow ? { mode: false, side: false, number: false } : {}}
                 getTreeDataPath={(row) => row.path}
                 setTreeDataPath={(path, row) => ({ ...row, path })}
                 defaultGroupingExpansionDepth={-1}
                 groupingColDef={{
                     headerName: t('contents.chapter'),
+                    flex: 1,
+                    minWidth: 210,
                     sortable: false,
                     colSpan: (_value, row) => (row.kind === 'section' ? 3 : 1),
                     renderCell: (params) =>

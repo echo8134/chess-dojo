@@ -61,6 +61,10 @@ export interface PgnImport {
     /** Only games the chess library reads completely. */
     games: NewGame[];
     problems: ImportProblem[];
+    /** Present when every game in the source supplies the same nonempty study name. */
+    studyName?: string;
+    /** Available when a game has no moves. Only the group preceding the first heading has no heading. */
+    sections?: { heading?: NewGame; games: NewGame[] }[];
 }
 
 /**

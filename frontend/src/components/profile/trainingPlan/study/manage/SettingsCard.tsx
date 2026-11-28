@@ -53,16 +53,24 @@ export function SettingsCard({ editor, outline, onDelete }: SettingsCardProps) {
                     }
                 />
                 <Stack sx={{ gap: 0.5 }}>
-                    <FieldSelect<ItemMode>
+                    <FieldSelect<ItemMode | 'auto'>
                         label={t('settings.defaultMode')}
-                        value={settings.defaultMode ?? ''}
-                        choices={[...ITEM_MODES]}
-                        labelOf={(mode) => t(`modes.${mode}`)}
+                        value={settings.defaultMode ?? 'auto'}
+                        choices={['auto', ...ITEM_MODES]}
+                        labelOf={(mode) =>
+                            mode === 'auto' ? t('settings.automatic') : t(`modes.${mode}`)
+                        }
                         onChange={(defaultMode) =>
-                            editor.apply({ type: 'setCourseSettings', settings: { defaultMode } })
+                            editor.apply({
+                                type: 'setCourseSettings',
+                                settings: {
+                                    defaultMode: defaultMode === 'auto' ? undefined : defaultMode,
+                                },
+                            })
                         }
                     />
                     <Typography variant='caption' sx={{ color: 'text.secondary', px: 1.75 }}>
+                        {!settings.defaultMode && t('settings.automaticHelper') + ' '}
                         {t('settings.defaultModeHelper')}
                     </Typography>
                 </Stack>
