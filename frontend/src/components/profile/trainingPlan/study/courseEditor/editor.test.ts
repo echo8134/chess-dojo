@@ -227,6 +227,15 @@ function itemOf(outline: ReturnType<typeof readCourse>, itemId: string) {
     return found;
 }
 
+function move(editor: CourseEditor, item: string, section: string, before?: string) {
+    const result = editor.apply({
+        type: 'moveItems',
+        items: [id(item)],
+        to: { section: sid(section), before: before ? id(before) : undefined },
+    });
+    expect(result.ok).toBe(true);
+}
+
 /** The PGN after its header: what the board owns. */
 function movetext(pgn: string): string {
     return pgn.replace(/^(\s*\[[^\]]*\]\s*)*/, '').trim();
@@ -384,6 +393,62 @@ describe('identity across a save', () => {
 });
 
 describe('board snapshots and waiting saves', () => {
+    it('replays two renames and two moves of one chapter across an unrelated save', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        remote.editor.apply({ type: 'setCourseSettings', settings: { name: 'New course name' } });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        local.editor.apply({ type: 'renameItem', item: id('a'), title: 'A1' });
+        move(local.editor, 'a', 's1');
+        fixture.server.schedule({ kind: 'delay', ms: 1000 }, 'PUT');
+        const flush = local.editor.flush();
+        local.editor.apply({ type: 'renameItem', item: id('a'), title: 'A2' });
+        move(local.editor, 'a', 's2');
+        local.editor.apply({ type: 'deleteItems', items: [id('b')] });
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect((await flush).status).toBe('saved');
+        expect(local.editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+        expect(local.writes).toEqual(['conflict', 'saved']);
+        expect(titles(storedOutline(fixture.server))).toEqual([['C'], ['D', 'A2']]);
+    });
+
+    it.each([
+        { response: 'saved', rename: 'b', remove: ['a', 'b'], remaining: ['C'] },
+        { response: 'conflict', rename: 'a', remove: ['a'], remaining: ['B', 'C'] },
+    ])(
+        'deletes locally edited chapters while their save is awaiting a $response response',
+        async ({ response, rename, remove, remaining }) => {
+            const fixture = setup();
+            const { editor, writes } = await fixture.open(memberA);
+            if (response === 'conflict') {
+                const remote = await fixture.open(admin);
+                remote.editor.apply({
+                    type: 'setCourseSettings',
+                    settings: { name: 'New course name' },
+                });
+                expect((await remote.editor.flush()).status).toBe('saved');
+            }
+            const board = boardOf(editor, 'a');
+            editor.bindBoard(id('a'), board);
+            board.move('Nf3');
+            board.setComment('Develop the knight');
+            await settleBoard();
+            editor.apply({ type: 'renameItem', item: id(rename), title: 'Renamed' });
+            fixture.server.schedule({ kind: 'delay', ms: 1000 }, 'PUT');
+            const flush = editor.flush();
+            editor.apply({ type: 'deleteItems', items: remove.map(id) });
+            await vi.advanceTimersByTimeAsync(1000);
+
+            expect((await flush).status).toBe('saved');
+            expect(writes).toEqual([response, 'saved']);
+            expect(editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+            expect(titles(storedOutline(fixture.server))).toEqual([remaining, ['D']]);
+        },
+    );
+
     it.each([
         { status: 400, flushAfterCorrection: false },
         { status: 400, flushAfterCorrection: true },
@@ -1042,7 +1107,183 @@ describe('the size guard', () => {
     });
 });
 
+describe('replaying chapter order', () => {
+    function moveB(editor: CourseEditor, before?: ItemId, section = sid('s1')) {
+        editor.apply({ type: 'moveItems', items: [id('b')], to: { section, before } });
+    }
+
+    it('asks before replacing a saved reorder with a different order', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        moveB(local.editor);
+        moveB(remote.editor, id('a'));
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'b', field: 'placement', title: 'B' }] },
+        });
+        expect(titles(storedOutline(fixture.server))[0]).toEqual(['B', 'A', 'C']);
+        expect((await local.editor.resolveConflict('takeTheirs')).status).toBe('saved');
+        expect(titles(local.editor.getState().outline)[0]).toEqual(['B', 'A', 'C']);
+    });
+
+    it.each([
+        { section: 's1', before: 'a', expected: [['B', 'A', 'C'], ['D']] },
+        {
+            section: 's2',
+            before: 'd',
+            expected: [
+                ['A', 'C'],
+                ['B', 'D'],
+            ],
+        },
+    ])(
+        'saves without asking when both authors finish before $before in $section',
+        async ({ section, before, expected }) => {
+            const fixture = setup();
+            const local = await fixture.open(memberA);
+            const remote = await fixture.open(admin);
+            moveB(local.editor);
+            moveB(local.editor, id(before), sid(section));
+            moveB(remote.editor, id(before), sid(section));
+            expect((await remote.editor.flush()).status).toBe('saved');
+
+            expect((await local.editor.flush()).status).toBe('saved');
+            expect(titles(storedOutline(fixture.server))).toEqual(expected);
+        },
+    );
+
+    it('merges my move to another section with their move of a different chapter', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        move(remote.editor, 'c', 's1', 'a');
+        expect((await remote.editor.flush()).status).toBe('saved');
+        move(local.editor, 'b', 's2');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([
+            ['C', 'A'],
+            ['D', 'B'],
+        ]);
+    });
+
+    it('merges my reorder with their reorder of a different chapter', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        move(remote.editor, 'c', 's1', 'a');
+        expect((await remote.editor.flush()).status).toBe('saved');
+        move(local.editor, 'a', 's1');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))[0]).toEqual(['C', 'B', 'A']);
+    });
+
+    it('asks when both authors moved the same chapter within its section', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        move(remote.editor, 'c', 's1', 'b');
+        expect((await remote.editor.flush()).status).toBe('saved');
+        move(local.editor, 'c', 's1', 'a');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'c', field: 'placement' }] },
+        });
+    });
+
+    it('merges my move of a chapter whose neighbour they moved to another section', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        move(remote.editor, 'a', 's2');
+        expect((await remote.editor.flush()).status).toBe('saved');
+        move(local.editor, 'c', 's1', 'b');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([
+            ['C', 'B'],
+            ['D', 'A'],
+        ]);
+    });
+
+    it('merges a move after the preceding chapter was deleted and another was inserted', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        moveB(local.editor);
+        remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        remote.editor.apply({
+            type: 'addItems',
+            to: { section: sid('s1'), before: id('c') },
+            games: [{ pgn: '1. g3 *', title: 'X', settings: {} }],
+            untitled: 'Chapter',
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))[0]).toEqual(['X', 'C', 'B']);
+    });
+});
+
 describe('two editors', () => {
+    it('replays later edits after an acknowledged move and an unrelated save', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(admin, MEMBER_REF, 'remote');
+        local.editor.apply({ type: 'renameItem', item: id('a'), title: 'A1' });
+        move(local.editor, 'a', 's2');
+        expect((await local.editor.flush()).status).toBe('saved');
+        remote.editor.apply({ type: 'renameItem', item: id('d'), title: 'D1' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        local.editor.apply({ type: 'renameItem', item: id('a'), title: 'A2' });
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a')],
+            settings: { mode: 'lesson' },
+        });
+        move(local.editor, 'a', 's1');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+        local.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+        expect(titles(storedOutline(fixture.server))).toEqual([['B', 'C'], ['D1']]);
+    });
+
+    it('merges edits to different fields and chapters from two tabs of the same user', async () => {
+        const fixture = setup();
+        const tab1 = await fixture.open(memberA, MEMBER_REF, 'one');
+        const tab2 = await fixture.open(memberA, MEMBER_REF, 'two');
+        tab1.editor.apply({ type: 'renameItem', item: id('a'), title: 'A1' });
+        move(tab1.editor, 'c', 's1', 'a');
+        expect((await tab1.editor.flush()).status).toBe('saved');
+        tab2.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a')],
+            settings: { mode: 'lesson' },
+        });
+        tab2.editor.apply({ type: 'deleteItems', items: [id('b')] });
+        move(tab2.editor, 'd', 's1');
+        expect((await tab2.editor.flush()).status).toBe('saved');
+        expect(tab2.editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+        expect(titles(storedOutline(fixture.server))).toEqual([['C', 'A1', 'D'], []]);
+    });
+
+    it('asks before deleting a chapter renamed in another tab of the same user', async () => {
+        const fixture = setup();
+        const tab1 = await fixture.open(memberA, MEMBER_REF, 'one');
+        const tab2 = await fixture.open(memberA, MEMBER_REF, 'two');
+        tab1.editor.apply({ type: 'renameItem', item: id('a'), title: 'A1' });
+        expect((await tab1.editor.flush()).status).toBe('saved');
+        tab2.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect(await tab2.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'itemChanged', item: 'a', title: 'A1' } }] },
+        });
+        expect(itemOf(storedOutline(fixture.server), 'a').title).toBe('A1');
+    });
+
     it('edits of different items merge without a prompt (S4)', async () => {
         const fixture = setup();
         const a = await fixture.open(memberA, MEMBER_REF, 'a');
@@ -1144,6 +1385,113 @@ describe('two editors', () => {
         const stored = storedOutline(fixture.server);
         expect(stored.sections[0].items.map((view) => view.id)).toEqual(['b', 'c']);
         expect(itemOf(stored, 'b').settings.side).toBe('black');
+    });
+
+    it('keeps a chapter with a saved board annotation when replaying its deletion', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        const board = boardOf(remote.editor, 'a');
+        remote.editor.bindBoard(id('a'), board);
+        board.move('Nf3');
+        board.setComment('Play for the center');
+        await settleBoard();
+        expect((await remote.editor.flush()).status).toBe('saved');
+        const annotated = itemOf(storedOutline(fixture.server), 'a').pgn;
+        expect(annotated).toContain('Play for the center');
+
+        local.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect.soft(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: {
+                skipped: [
+                    {
+                        op: { type: 'deleteItems', items: ['a'] },
+                        error: { kind: 'itemChanged', item: 'a' },
+                    },
+                ],
+            },
+        });
+        expect(titles(storedOutline(fixture.server))).toEqual([['A', 'B', 'C'], ['D']]);
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(itemOf(storedOutline(fixture.server), 'a').pgn).toBe(annotated);
+        expect(local.writes).toEqual(['conflict']);
+    });
+
+    it('deletes only unchanged chapters when a selected chapter was renamed', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        remote.editor.apply({ type: 'renameItem', item: id('b'), title: 'Renamed and kept' });
+        remote.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { mode: 'lesson' },
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        const renamed = itemOf(storedOutline(fixture.server), 'b').pgn;
+
+        local.editor.apply({ type: 'deleteItems', items: [id('a'), id('b')] });
+        expect.soft(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: {
+                skipped: [
+                    {
+                        op: { type: 'deleteItems', items: ['b'] },
+                        error: { kind: 'itemChanged', item: 'b', title: 'Renamed and kept' },
+                    },
+                ],
+            },
+        });
+        expect(titles(storedOutline(fixture.server))).toEqual([
+            ['A', 'Renamed and kept', 'C'],
+            ['D'],
+        ]);
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        const stored = storedOutline(fixture.server);
+        expect(titles(stored)).toEqual([['Renamed and kept', 'C'], ['D']]);
+        expect(itemOf(stored, 'b').pgn).toBe(renamed);
+
+        local.editor.apply({ type: 'deleteItems', items: [id('b')] });
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([['C'], ['D']]);
+    });
+
+    it('requires a fresh delete even if an earlier local edit masks the saved change', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        local.editor.apply({ type: 'renameItem', item: id('a'), title: 'Local A' });
+        local.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        remote.editor.apply({ type: 'renameItem', item: id('a'), title: 'Remote A' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'itemChanged', item: 'a', title: 'Remote A' } }] },
+        });
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(storedOutline(fixture.server).sections[0].items.map((item) => item.id)).toContain(
+            'a',
+        );
+    });
+
+    it('keeps a section with a saved board edit when replaying its deletion', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
+        const board = boardOf(remote.editor, 'a');
+        remote.editor.bindBoard(id('a'), board);
+        board.move('Nf3');
+        await settleBoard();
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        local.editor.apply({ type: 'deleteSection', section: sid('s1') });
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'sectionChanged', section: 's1' } }] },
+        });
+        expect(movetext(itemOf(storedOutline(fixture.server), 'a').pgn)).toBe('1. e4 e5 2. Nf3 *');
     });
 
     it('does not replay a section delete over a chapter moved into the section since', async () => {
@@ -1713,6 +2061,33 @@ describe('a request without an answer is repeated with the same body (F1)', () =
 });
 
 describe('a 409 after a repeated request (F2)', () => {
+    it('keeps a new chapter renamed after its first save response was lost', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        fixture.server.schedule({ kind: 'drop' }, 'PUT');
+        const added = editor.apply({
+            type: 'addItems',
+            to: { section: sid('s2') },
+            games: [{ pgn: '1. b3 *', settings: {}, title: 'New chapter' }],
+            untitled: 'Chapter',
+        });
+        if (!added.ok) throw new Error(added.error.kind);
+        expect((await editor.flush()).status).toBe('failed');
+        const [item] = added.created.items;
+        const remote = await fixture.open(admin);
+        remote.editor.apply({ type: 'renameItem', item, title: 'Saved title' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        editor.apply({ type: 'deleteItems', items: [item] });
+
+        expect(await editor.flush()).toMatchObject({
+            status: 'conflict',
+            uncertain: true,
+            report: { skipped: [{ error: { kind: 'itemChanged', item, title: 'Saved title' } }] },
+        });
+        expect((await editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))[1]).toEqual(['D', 'Saved title']);
+    });
+
     async function lostThenDeleted() {
         const fixture = setup();
         const a = await fixture.open(memberA, MEMBER_REF, 'a');
@@ -2363,6 +2738,25 @@ describe('the course store and a conflict (F6)', () => {
         expect(titles(held)).toEqual([['B', 'C'], ['D']]);
     });
 
+    it('updates the reader when every chapter in a stale delete is already gone', async () => {
+        const fixture = setup();
+        const api = fixture.server.api(() => memberA);
+        const store = createCourseStore({ channel: null, visibility: null });
+        await store.load(api, MEMBER_REF);
+        const local = await openOn({ ...fixture, store }, api);
+        const remote = await fixture.open(admin);
+        remote.editor.apply({ type: 'renameItem', item: id('b'), title: 'Remote B' });
+        remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        local.editor.apply({ type: 'deleteItems', items: [id('a')] });
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.writes).toEqual(['conflict']);
+        expect(local.editor.getState().report.skipped).toEqual([]);
+        const held = readCourse((await store.load(api, MEMBER_REF)).course);
+        expect(titles(held)).toEqual([['Remote B', 'C'], ['D']]);
+    });
+
     it('puts the other version into the store when keepMine leaves nothing to send', async () => {
         const fixture = setup();
         const readerApi = fixture.server.api(() => admin);
@@ -2807,24 +3201,30 @@ describe('replaying concurrent course edits', () => {
         expect(itemOf(stored, 'b').settings.mode).toBe('solve');
     });
 
-    it('reports a concurrent deletion once and leaves a restored game alone', async () => {
+    it('silently drops an already deleted chapter and leaves it alone if restored on retry', async () => {
         const fixture = setup();
-        const local = await fixture.open(memberA, MEMBER_REF, 'local');
-        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
         const archived = gamesOf(memberCourse())[0];
+        const inner = fixture.server.api(() => memberA);
+        let request = 0;
+        const local = await openOn(fixture, {
+            ...inner,
+            async setCourse(course) {
+                if (++request === 2) {
+                    const latest = storedCourse(fixture.server, MEMBER_REF);
+                    gamesOf(latest).push(archived);
+                    expect(fixture.server.put(admin, latest).status).toBe(200);
+                }
+                return inner.setCourse(course);
+            },
+        });
+        const remote = await fixture.open(memberA, MEMBER_REF, 'remote');
         local.editor.apply({ type: 'deleteItems', items: [id('a'), id('b')] });
         remote.editor.apply({ type: 'deleteItems', items: [id('a')] });
         expect((await remote.editor.flush()).status).toBe('saved');
-        expect(await local.editor.flush()).toMatchObject({
-            status: 'conflict',
-            report: {
-                skipped: [{ op: { items: ['a'] }, error: { kind: 'missingItem', item: 'a' } }],
-            },
-        });
-        const latest = storedCourse(fixture.server, MEMBER_REF);
-        gamesOf(latest).push(archived);
-        expect(fixture.server.put(admin, latest).status).toBe(200);
-        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.writes).toEqual(['conflict', 'conflict', 'saved']);
+        expect(local.editor.getState().report.skipped).toEqual([]);
         expect(titles(storedOutline(fixture.server))).toEqual([['C', 'A'], ['D']]);
     });
 
@@ -2884,6 +3284,34 @@ describe('replaying concurrent course edits', () => {
         expect(fixture.server.stored(STUDY_REF.type, STUDY_REF.id)?.description).toBe(
             'Made in the admin form.',
         );
+    });
+
+    it('keeps the saved title of a legacy chapter when deleting the rest of a selection', async () => {
+        const fixture = setup(legacyStudy(), admin);
+        const local = await fixture.open(admin, STUDY_REF, 'local');
+        const remote = await fixture.open(admin, STUDY_REF, 'remote');
+        const ids = local.editor.getState().outline.sections[0].items.map((view) => view.id);
+        remote.editor.apply({ type: 'renameItem', item: ids[1], title: 'Saved B' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        local.editor.apply({ type: 'deleteItems', items: [ids[0], ids[1]] });
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { skipped: [{ error: { kind: 'itemChanged', title: 'Saved B' } }] },
+        });
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server, STUDY_REF))[0]).toEqual(['Saved B', 'Games 3']);
+    });
+
+    it('deletes unchanged legacy chapters when another chapter was renamed', async () => {
+        const fixture = setup(legacyStudy(), admin);
+        const local = await fixture.open(admin, STUDY_REF, 'local');
+        const remote = await fixture.open(admin, STUDY_REF, 'remote');
+        const ids = local.editor.getState().outline.sections[0].items.map((view) => view.id);
+        remote.editor.apply({ type: 'renameItem', item: ids[2], title: 'Saved C' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        local.editor.apply({ type: 'deleteItems', items: [ids[0], ids[1]] });
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server, STUDY_REF))[0]).toEqual(['Saved C']);
     });
 
     it('asks again before deleting a reordered legacy section', async () => {
@@ -3024,5 +3452,311 @@ describe('review of conflict publication', () => {
         expect((await opened.editor.resolveConflict('keepMine')).status).toBe('failed');
         const held = readCourse((await local.load(api, MEMBER_REF)).course);
         expect(titles(held)).toEqual([['B', 'C'], ['D']]);
+    });
+});
+
+describe('concurrent edits to a chapter', () => {
+    it('deletes a local addition when a concurrent insert changes its automatic title', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA, MEMBER_REF, 'local');
+        const remote = await fixture.open(admin, MEMBER_REF, 'remote');
+        const add = {
+            type: 'addItems',
+            to: { section: sid('s2') },
+            untitled: 'Chapter',
+        } as const;
+        const added = local.editor.apply({ ...add, games: [{ pgn: '1. b3 *', settings: {} }] });
+        if (!added.ok) throw new Error(added.error.kind);
+        local.editor.apply({ type: 'deleteItems', items: added.created.items });
+        remote.editor.apply({
+            ...add,
+            games: [{ pgn: '1. c4 *', title: 'English', settings: {} }],
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+        expect(titles(storedOutline(fixture.server))[1]).toEqual(['D', 'English']);
+        expect(local.writes[0]).toBe('conflict');
+    });
+
+    it('moves the saved PGN when the other author edited a selected chapter', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({
+            type: 'moveItems',
+            items: [id('a'), id('b')],
+            to: { section: sid('s2') },
+        });
+        const board = boardOf(remote.editor, 'b');
+        remote.editor.bindBoard(id('b'), board);
+        board.move('c4');
+        board.setComment('Queen’s Gambit');
+        expect((await remote.editor.flush()).status).toBe('saved');
+        const savedPgn = itemOf(storedOutline(fixture.server), 'b').pgn;
+
+        expect((await local.editor.flush()).status).toBe('saved');
+        const stored = storedOutline(fixture.server);
+        expect(titles(stored)).toEqual([['C'], ['D', 'A', 'B']]);
+        expect(itemOf(stored, 'b').pgn).toBe(savedPgn);
+        expect(savedPgn).toContain('Queen’s Gambit');
+    });
+
+    it('bulk mode changes preserve the side the other author saved', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a'), id('b')],
+            settings: { mode: 'lesson' },
+        });
+        remote.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { side: 'black' },
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect((await local.editor.flush()).status).toBe('saved');
+        const stored = storedOutline(fixture.server);
+        expect(itemOf(stored, 'a').settings.mode).toBe('lesson');
+        expect(itemOf(stored, 'b').settings).toEqual({ mode: 'lesson', side: 'black' });
+    });
+
+    it('a rename preserves a chapter setting the other author saved', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({ type: 'renameItem', item: id('a'), title: 'New title' });
+        remote.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a')],
+            settings: { mode: 'solve' },
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(itemOf(storedOutline(fixture.server), 'a')).toMatchObject({
+            title: 'New title',
+            settings: { mode: 'solve' },
+        });
+    });
+});
+
+describe('competing edits to a chapter field', () => {
+    it('asks before replacing the saved title and lets the author take it', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({ type: 'renameItem', item: id('b'), title: 'Local title' });
+        remote.editor.apply({ type: 'renameItem', item: id('b'), title: 'Remote title' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'b', field: 'title', title: 'Remote title' }] },
+        });
+        expect(itemOf(storedOutline(fixture.server), 'b').title).toBe('Remote title');
+        expect((await local.editor.resolveConflict('takeTheirs')).status).toBe('saved');
+        expect(itemOf(local.editor.getState().outline, 'b').title).toBe('Remote title');
+        expect(local.writes).toEqual(['conflict']);
+    });
+
+    it('names the one chapter whose mode a bulk edit would replace before keeping mine', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('a'), id('b')],
+            settings: { mode: 'lesson' },
+        });
+        remote.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { mode: 'solve', side: 'black' },
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'b', field: 'mode', title: 'B' }] },
+        });
+        const held = storedOutline(fixture.server);
+        expect(itemOf(held, 'a').settings.mode).toBe('inherit');
+        expect(itemOf(held, 'b').settings.mode).toBe('solve');
+
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        const stored = storedOutline(fixture.server);
+        expect(itemOf(stored, 'a').settings.mode).toBe('lesson');
+        expect(itemOf(stored, 'b').settings).toEqual({ mode: 'lesson', side: 'black' });
+    });
+
+    it('asks before moving a chapter that the other author moved to a different section', async () => {
+        const initial = memberCourse();
+        initial.chapters?.push({ name: 'Three', modules: [module('s3', [])] });
+        const fixture = setup(initial);
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({ type: 'moveItems', items: [id('a')], to: { section: sid('s2') } });
+        remote.editor.apply({ type: 'moveItems', items: [id('a')], to: { section: sid('s3') } });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'a', field: 'placement', title: 'A' }] },
+        });
+        expect(titles(storedOutline(fixture.server))).toEqual([['B', 'C'], ['D'], ['A']]);
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(titles(storedOutline(fixture.server))).toEqual([['B', 'C'], ['D', 'A'], []]);
+    });
+
+    it('names a competing side separately from an agreed mode on the same chapter', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { mode: 'lesson', side: 'white' },
+        });
+        remote.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { mode: 'lesson', side: 'black' },
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'b', field: 'side', title: 'B' }] },
+        });
+        expect(itemOf(storedOutline(fixture.server), 'b').settings.side).toBe('black');
+    });
+
+    it.each(['keepMine', 'takeTheirs'] as const)(
+        'settles a field conflict and a skipped delete after %s without another write',
+        async (choice) => {
+            const fixture = setup();
+            const local = await fixture.open(memberA, MEMBER_REF, 'local');
+            const remote = await fixture.open(admin, MEMBER_REF, 'remote');
+            remote.editor.apply({ type: 'renameItem', item: id('a'), title: 'RA' });
+            remote.editor.apply({
+                type: 'setItemSettings',
+                items: [id('b')],
+                settings: { side: 'black' },
+            });
+            move(remote.editor, 'c', 's2');
+            expect((await remote.editor.flush()).status).toBe('saved');
+            local.editor.apply({ type: 'renameItem', item: id('a'), title: 'LA' });
+            local.editor.apply({
+                type: 'setItemSettings',
+                items: [id('b'), id('d')],
+                settings: { side: 'white' },
+            });
+            move(local.editor, 'c', 's1', 'a');
+            local.editor.apply({ type: 'deleteItems', items: [id('a')] });
+            const conflict = await local.editor.flush();
+            expect(conflict).toMatchObject({
+                status: 'conflict',
+                report: {
+                    skipped: [{ error: { kind: 'itemChanged', item: 'a', title: 'RA' } }],
+                    overwrittenFields: [
+                        { item: 'a', field: 'title' },
+                        { item: 'b', field: 'side' },
+                        { item: 'c', field: 'placement' },
+                    ],
+                },
+            });
+            expect((await local.editor.resolveConflict(choice)).status).toBe('saved');
+            const writes = local.writes.length;
+            expect((await local.editor.flush()).status).toBe('saved');
+            expect(local.writes.length).toBe(writes);
+            expect(local.writes.filter((kind) => kind === 'conflict')).toEqual(['conflict']);
+            const stored = storedOutline(fixture.server);
+            expect(titles(stored)).toEqual(
+                choice === 'keepMine'
+                    ? [['C', 'LA', 'B'], ['D']]
+                    : [
+                          ['RA', 'B'],
+                          ['D', 'C'],
+                      ],
+            );
+            expect(itemOf(stored, 'b').settings.side).toBe(
+                choice === 'keepMine' ? 'white' : 'black',
+            );
+            expect(itemOf(stored, 'd').settings.side).toBe(
+                choice === 'keepMine' ? 'white' : 'auto',
+            );
+        },
+    );
+
+    it('asks again when keeping mine would replace a second field on the same chapter', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        local.editor.apply({ type: 'renameItem', item: id('b'), title: 'Local title' });
+        remote.editor.apply({ type: 'renameItem', item: id('b'), title: 'Remote title' });
+        remote.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { mode: 'solve' },
+        });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect(await local.editor.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenFields: [{ item: 'b', field: 'title' }] },
+        });
+
+        local.editor.apply({
+            type: 'setItemSettings',
+            items: [id('b')],
+            settings: { mode: 'lesson' },
+        });
+        const next = await local.editor.resolveConflict('keepMine');
+        expect(next.status).toBe('conflict');
+        if (next.status !== 'conflict') return;
+        expect(next.report.overwrittenFields?.map(({ field }) => field).sort()).toEqual([
+            'mode',
+            'title',
+        ]);
+        expect(itemOf(storedOutline(fixture.server), 'b')).toMatchObject({
+            title: 'Remote title',
+            settings: { mode: 'solve' },
+        });
+
+        expect((await local.editor.resolveConflict('keepMine')).status).toBe('saved');
+        expect(itemOf(storedOutline(fixture.server), 'b')).toMatchObject({
+            title: 'Local title',
+            settings: { mode: 'lesson' },
+        });
+        expect(local.editor.getState().report).toEqual(next.report);
+        local.editor.dismissReport();
+        expect(local.editor.getState().report).toEqual({ skipped: [], overwritten: [] });
+    });
+
+    it('merges matching titles and settings without asking the author', async () => {
+        const fixture = setup();
+        const local = await fixture.open(memberA);
+        const remote = await fixture.open(admin);
+        for (const { editor } of [local, remote]) {
+            editor.apply({ type: 'renameItem', item: id('b'), title: 'Agreed title' });
+            editor.apply({
+                type: 'setItemSettings',
+                items: [id('b')],
+                settings: { mode: 'lesson', side: 'black' },
+            });
+        }
+        remote.editor.apply({ type: 'renameItem', item: id('a'), title: 'Remote only' });
+        expect((await remote.editor.flush()).status).toBe('saved');
+        expect((await local.editor.flush()).status).toBe('saved');
+        expect(local.writes[0]).toBe('conflict');
+        expect(local.states).not.toContain('conflict');
+        expect(itemOf(storedOutline(fixture.server), 'b')).toMatchObject({
+            title: 'Agreed title',
+            settings: { mode: 'lesson', side: 'black' },
+        });
     });
 });

@@ -134,8 +134,8 @@ export interface CourseEditor {
 
     /**
      * Ends a `conflict`. `keepMine` saves my edits on top of the other editor's version, and
-     * mine win for the items the report lists as overwritten. When edits made since the
-     * conflict would skip an op or overwrite an item the report did not name, it stays a
+     * mine win for the boards and chapter fields the report lists as overwritten. When edits
+     * made since the conflict would skip an op or overwrite more than it named, it stays a
      * conflict with the new report. `takeTheirs` drops my unsaved edits.
      */
     resolveConflict(choice: 'keepMine' | 'takeTheirs'): Promise<SaveState>;
@@ -460,14 +460,19 @@ function createSession(
 
     /** Adds what a rebase or a replay skipped or overwrote to what the caller has not dismissed. */
     function addReport(next: RebaseReport) {
-        const seen = new Set(report.skipped.map((entry) => JSON.stringify(entry)));
-        const skipped = next.skipped.filter((entry) => !seen.has(JSON.stringify(entry)));
-        const overwritten = next.overwritten.filter((item) => !report.overwritten.includes(item));
-        if (!skipped.length && !overwritten.length) return;
+        const added = reportDifference(next, report);
+        if (!hasEntries(added)) return;
         report = {
-            skipped: [...report.skipped, ...skipped],
-            overwritten: [...report.overwritten, ...overwritten],
+            ...report,
+            skipped: [...report.skipped, ...added.skipped],
+            overwritten: [...report.overwritten, ...added.overwritten],
         };
+        if (added.overwrittenFields?.length) {
+            report.overwrittenFields = [
+                ...(report.overwrittenFields ?? []),
+                ...added.overwrittenFields,
+            ];
+        }
     }
 
     function tooLarge(course: Course): TooLarge {
@@ -748,7 +753,7 @@ function createSession(
         pullBoard();
         const before = boundBody();
         const merged = rebase(base, theirs, pending);
-        if (outbox.doubt || merged.report.skipped.length || merged.report.overwritten.length) {
+        if (outbox.doubt || hasEntries(merged.report)) {
             phase = {
                 kind: 'conflict',
                 theirs,
@@ -763,6 +768,10 @@ function createSession(
         base = theirs;
         pending = merged.kept;
         doc = merged.course;
+        if (!pending.length) {
+            stored = true;
+            env.store.put(theirs, outbox.mark);
+        }
         remountIfChanged(before);
         phase = { kind: 'idle', doubt: false };
         notify();
@@ -851,7 +860,7 @@ function createSession(
             const before = boundBody();
             if (choice === 'keepMine') {
                 const merged = rebase(base, conflict.theirs, pending);
-                if (addsTo(conflict.report, merged.report)) {
+                if (hasEntries(reportDifference(merged.report, conflict.report))) {
                     phase = { ...conflict, report: merged.report };
                     notify();
                     return editor.flush();
@@ -894,13 +903,24 @@ function createSession(
     return editor;
 }
 
-/** Whether `next` skips an op or overwrites an item that `shown` does not name. */
-function addsTo(shown: RebaseReport, next: RebaseReport): boolean {
-    const seen = new Set(shown.skipped.map((entry) => JSON.stringify(entry)));
-    return (
-        next.skipped.some((entry) => !seen.has(JSON.stringify(entry))) ||
-        next.overwritten.some((item) => !shown.overwritten.includes(item))
+function hasEntries(report: RebaseReport): boolean {
+    return !!(
+        report.skipped.length ||
+        report.overwritten.length ||
+        report.overwrittenFields?.length
     );
+}
+
+function reportDifference(next: RebaseReport, shown: RebaseReport): RebaseReport {
+    function added<T>(entries: T[], previous: T[]) {
+        const seen = new Set(previous.map((entry) => JSON.stringify(entry)));
+        return entries.filter((entry) => !seen.has(JSON.stringify(entry)));
+    }
+    return {
+        skipped: added(next.skipped, shown.skipped),
+        overwritten: next.overwritten.filter((item) => !shown.overwritten.includes(item)),
+        overwrittenFields: added(next.overwrittenFields ?? [], shown.overwrittenFields ?? []),
+    };
 }
 
 /** The ops applied in order. What of an op did not apply is reported, see `replayOp`. */
