@@ -236,6 +236,20 @@ type CourseGetter interface {
 
 	// GetCourse returns the course with the provided type and id.
 	GetCourse(courseType, id string) (*Course, error)
+
+	// GetCourseForWrite reads the current row from the base table.
+	GetCourseForWrite(courseType, id string) (*Course, error)
+}
+
+// GetCourseOrConfirmMissing keeps ordinary reads eventual. A missing row must
+// be confirmed before an editor or reader can discard its copy.
+func GetCourseOrConfirmMissing(repo CourseGetter, courseType, id string) (*Course, error) {
+	course, err := repo.GetCourse(courseType, id)
+	var aerr *errors.Error
+	if errors.As(err, &aerr) && aerr.Code == 404 {
+		return repo.GetCourseForWrite(courseType, id)
+	}
+	return course, err
 }
 
 // GetCourse returns the course with the provided type and id.

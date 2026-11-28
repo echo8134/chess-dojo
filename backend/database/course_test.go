@@ -381,3 +381,25 @@ func TestScanAllCoursesInputExcludesMemberCourses(t *testing.T) {
 		t.Errorf("table = %q, want %q", got, courseTable)
 	}
 }
+
+func TestEmptyNestedCourseListsRoundTripAsNil(t *testing.T) {
+	c := Course{Chapters: []*Chapter{
+		{Name: "Empty", Modules: []*CourseModule{}},
+		{Name: "PGNs", Modules: []*CourseModule{{Id: "one", Pgns: []string{}}}},
+	}}
+	item, err := dynamodbattribute.MarshalMap(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Course
+	if err := dynamodbattribute.UnmarshalMap(item, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := Course{Chapters: []*Chapter{
+		{Name: "Empty"},
+		{Name: "PGNs", Modules: []*CourseModule{{Id: "one"}}},
+	}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("course after storage (-want +got):\n%s", diff)
+	}
+}

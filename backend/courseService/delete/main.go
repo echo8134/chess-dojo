@@ -36,7 +36,7 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 		return api.Failure(err), nil
 	}
 
-	stored, err := repository.GetCourse(courseType, id)
+	stored, err := database.GetCourseOrConfirmMissing(repository, courseType, id)
 	var aerr *errors.Error
 	if errors.As(err, &aerr) && aerr.Code == 404 {
 		stored, err = nil, nil

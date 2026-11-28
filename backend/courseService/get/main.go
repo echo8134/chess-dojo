@@ -38,7 +38,7 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 		return api.Failure(errors.New(400, "Invalid request: type and id are required", "")), nil
 	}
 
-	course, err := repository.GetCourse(courseType, id)
+	course, err := database.GetCourseOrConfirmMissing(repository, courseType, id)
 	var aerr *errors.Error
 	if courseType == string(database.Member) && errors.As(err, &aerr) && aerr.Code == 404 {
 		return api.Failure(database.CourseNotFound()), nil

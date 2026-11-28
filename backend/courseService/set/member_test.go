@@ -550,3 +550,55 @@ func TestFailedReadOfTheStoredCourseAnswers500(t *testing.T) {
 		})
 	}
 }
+
+func TestConditionalWriteReturnsConcurrentResultUnderLag(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, race := range []string{"renamed", "deleted"} {
+		t.Run(race, func(t *testing.T) {
+			r := cases.Repository(t)
+			r.Lagging = true
+			useRepository(t, r)
+			saved := put(t, "memberA", cases.Body(t, "memberDraftA", nil))
+			coursetest.CheckResponse(t, saved, coursetest.Want{Status: 200})
+			c := decodeCourse(t, saved.Body)
+			base := c.Revision
+			var winner database.Course
+			r.BeforePut = func(r *coursetest.Repository) {
+				r.BeforePut = nil
+				if race == "deleted" {
+					if err := r.DeleteCourse("MEMBER", c.Id, c.Owner); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					winner = c
+					winner.Name = "Concurrent winner"
+					winner.Revision = database.CourseRevision(base, &winner)
+					if err := r.SetCourse(&winner, base); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			c.Name = "Stale update"
+			response := put(t, "memberA", mustJSON(t, c))
+			stored, exists := r.Stored("MEMBER", c.Id)
+			if race == "deleted" {
+				coursetest.CheckResponse(t, response, coursetest.Want{Status: 404})
+				if exists || r.Puts != 1 {
+					t.Fatalf("course exists=%t, puts=%d after concurrent delete", exists, r.Puts)
+				}
+				return
+			}
+			coursetest.CheckResponse(t, response, coursetest.Want{Status: 409})
+			var result conflictResponse
+			if err := json.Unmarshal([]byte(response.Body), &result); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(&winner, result.Course); diff != "" {
+				t.Errorf("conflict course (-winner +response):\n%s", diff)
+			}
+			if !exists || stored.Revision != winner.Revision || r.Puts != 2 {
+				t.Errorf("stored revision=%s, puts=%d after concurrent rename", stored.Revision, r.Puts)
+			}
+		})
+	}
+}

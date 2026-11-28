@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/api"
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/courseService/coursetest"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/database"
 )
 
 // TestDelete runs the delete cases of testdata/access_cases.json, one per row of
@@ -111,5 +112,34 @@ func TestDeleteKeepsTheOwnerCondition(t *testing.T) {
 	coursetest.CheckResponse(t, resp, coursetest.Want{Status: 404})
 	if stored, ok := r.Stored("MEMBER", "memberA.draft-0001"); !ok || stored.Owner != "memberB" {
 		t.Errorf("stored = %+v, %v; want memberB's course in place", stored, ok)
+	}
+}
+
+func TestDeleteAfterAcknowledgedCreate(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, timing := range []string{"lagging", "replicated"} {
+		for _, caller := range []string{"memberA", "memberB"} {
+			t.Run(timing+"/"+caller, func(t *testing.T) {
+				r := cases.Repository(t)
+				r.Lagging = timing == "lagging"
+				course := cases.Course(t, "memberDraftA")
+				course.Revision = database.CourseRevision("", &course)
+				if err := r.SetCourse(&course, ""); err != nil {
+					t.Fatal(err)
+				}
+
+				resp := deleteAs(t, r, caller, "MEMBER", course.Id)
+
+				want := 200
+				if caller != course.Owner {
+					want = 404
+				}
+				coursetest.CheckResponse(t, resp, coursetest.Want{Status: want})
+				_, exists := r.Stored("MEMBER", course.Id)
+				if exists != (want == 404) || (r.Deletes == 1) != (want == 200) {
+					t.Fatalf("course exists = %t, deletes = %d", exists, r.Deletes)
+				}
+			})
+		}
 	}
 }

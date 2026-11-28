@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/api"
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/courseService/coursetest"
+	"github.com/jackstenglein/chess-dojo-scheduler/backend/database"
 )
 
 func get(t *testing.T, r *coursetest.Repository, username, courseType, id string) api.Response {
@@ -97,5 +98,52 @@ func TestHiddenMemberCourseLooksUnknown(t *testing.T) {
 				t.Errorf("hidden = %d %s, unknown = %d %s; want identical answers", hidden.StatusCode, hidden.Body, unknown.StatusCode, unknown.Body)
 			}
 		})
+	}
+}
+
+func TestGetAfterAcknowledgedCreate(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, timing := range []string{"lagging", "replicated"} {
+		for _, caller := range []string{"memberA", "memberB"} {
+			t.Run(timing+"/"+caller, func(t *testing.T) {
+				r := cases.Repository(t)
+				r.Lagging = timing == "lagging"
+				course := cases.Course(t, "memberDraftA")
+				course.Revision = database.CourseRevision("", &course)
+				if err := r.SetCourse(&course, ""); err != nil {
+					t.Fatal(err)
+				}
+
+				resp := get(t, r, caller, "MEMBER", course.Id)
+
+				want := 200
+				if caller != course.Owner {
+					want = 404
+				}
+				coursetest.CheckResponse(t, resp, coursetest.Want{Status: want})
+				if want == 200 {
+					var body GetCourseResponse
+					if err := json.Unmarshal([]byte(resp.Body), &body); err != nil || body.Course == nil || body.Course.Revision != course.Revision {
+						t.Fatalf("read after create = %s, want revision %s", resp.Body, course.Revision)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMissingPathBeforeCourseLookup(t *testing.T) {
+	original := repository
+	repository = nil
+	t.Cleanup(func() { repository = original })
+	for _, path := range []map[string]string{{"type": "MEMBER"}, {"id": "missing"}, {}} {
+		for _, caller := range []string{"", "memberA"} {
+			req := coursetest.Request(caller)
+			req.PathParameters = path
+			resp, err := handler(context.Background(), req)
+			if err != nil || resp.StatusCode != 400 {
+				t.Errorf("path=%v caller=%q status=%d err=%v", path, caller, resp.StatusCode, err)
+			}
+		}
 	}
 }
