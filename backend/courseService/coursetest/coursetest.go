@@ -21,7 +21,7 @@ import (
 // Repository is an in-memory course and user store. Its puts and deletes
 // mirror the conditions that putCourseInput and deleteCourseInput send to
 // DynamoDB, and its index reads mirror the filters of scanCoursesInput and
-// listMemberCoursesInput and return only the attributes SummaryIndex projects.
+// listMemberCoursesInput and return only the attributes CourseSummaryIndex projects.
 type Repository struct {
 	Users   map[string]database.User
 	Courses map[string]database.Course
@@ -189,7 +189,7 @@ func (r *Repository) indexRead(startKey string, keep func(database.Course) bool)
 	return out, next
 }
 
-// Summary returns the attributes of the course that SummaryIndex projects
+// Summary returns the attributes of the course that CourseSummaryIndex projects
 // (serverless.yml), which is all an index read returns.
 func Summary(c database.Course) database.Course {
 	c = copyCourse(c)
@@ -209,6 +209,7 @@ func Summary(c database.Course) database.Course {
 		OwnerDisplayName:         c.OwnerDisplayName,
 		ImageUrl:                 c.ImageUrl,
 		Status:                   c.Status,
+		MilestoneCount:           c.MilestoneCount,
 	}
 }
 

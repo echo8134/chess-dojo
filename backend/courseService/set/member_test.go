@@ -602,3 +602,73 @@ func TestConditionalWriteReturnsConcurrentResultUnderLag(t *testing.T) {
 		})
 	}
 }
+
+func TestMilestoneContract(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, tc := range []struct {
+		name, mode, sectionDescription, sectionTasks, pgn string
+		status                                            int
+	}{
+		{"keepFields", "section", "Consider the ending.", "Compare.\nAnnotate.", "[StudyMilestoneTasks \"Compare%0AAnnotate\"]\n\n*", 200},
+		{"unknownMode", "position", "", "", "*", 400},
+		{"longSectionTasks", "off", "", strings.Repeat("😀", 1000) + "!", "*", 400},
+		{"longSectionDescription", "", strings.Repeat("a", 2001), "", "*", 400},
+		{"longChapterTasks", "section", "", "", "[StudyMilestoneTasks \"" + strings.Repeat("a", 2001) + "\"]\n\n*", 400},
+		{"invalidEscapeStaysLiteral", "chapter", "", "", "[StudyMilestoneDescription \"" + strings.Repeat("%FF", 667) + "\"]\n\n*", 400},
+		{"adjacentHeaderTags", "chapter", "", "", "[Event \"Test\"] [StudyMilestoneTasks\v \"" + strings.Repeat("a", 2001) + "\"]\n\n*", 400},
+		{"tagQuotedInComment", "chapter", "", "", "1. e4 { [StudyMilestoneDescription \"" + strings.Repeat("a", 2001) + "\"] } *", 200},
+		{"encodedChapterLimit", "chapter", "", "", "[StudyMilestoneDescription \"" + strings.Repeat("%25", 2000) + "\"]\n\n*", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := cases.Repository(t, "memberDraftA")
+			useRepository(t, r)
+			body := cases.Course(t, "memberDraftA")
+			module0(&body).Pgns = []string{tc.pgn}
+			body.MilestoneMode = tc.mode
+			body.Chapters[0].MilestoneDescription = tc.sectionDescription
+			body.Chapters[0].MilestoneTasks = tc.sectionTasks
+			resp := put(t, "memberA", mustJSON(t, body))
+			coursetest.CheckResponse(t, resp, coursetest.Want{Status: tc.status})
+			if tc.status == 200 {
+				saved := decodeCourse(t, resp.Body)
+				section := saved.Chapters[0]
+				if saved.MilestoneMode != tc.mode || section.MilestoneDescription != tc.sectionDescription || section.MilestoneTasks != tc.sectionTasks || module0(&saved).Pgns[0] != tc.pgn {
+					t.Error("saved course lost milestone fields")
+				}
+			}
+		})
+	}
+}
+
+func TestListUsesTheDerivedMilestoneCount(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, name := range []string{"memberDraftA", "coachCourse"} {
+		t.Run(name, func(t *testing.T) {
+			r := cases.Repository(t, name)
+			useRepository(t, r)
+			course := cases.Course(t, name)
+			course.Chapters = []*database.Chapter{
+				{Modules: []*database.CourseModule{{Id: "a", Pgns: []string{" ", "\ufeff", "*", "1. d4 *"}}}},
+				{Modules: []*database.CourseModule{{Id: "b", Pgns: []string{"\u0085"}}}},
+				{},
+			}
+			for _, tc := range []struct {
+				mode  string
+				count int
+			}{
+				{"chapter", 3}, {"section", 2}, {"off", 0}, {"", 0},
+			} {
+				course.MilestoneMode = tc.mode
+				course.MilestoneCount = 99
+				course = mustSave(t, r, "admin", course)
+				rows, _, err := r.ListCourses(string(course.Type), "", false)
+				if err != nil || len(rows) != 1 {
+					t.Fatalf("list returned %v, %v", rows, err)
+				}
+				if got := rows[0].MilestoneCount; got != tc.count {
+					t.Errorf("mode %q: listed count = %d, want %d", tc.mode, got, tc.count)
+				}
+			}
+		})
+	}
+}

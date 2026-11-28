@@ -83,6 +83,10 @@ functions:
           - Fn::Join:
               - ''
               - - !GetAtt CoursesTable.Arn
+                - '/index/CourseSummaryIndex'
+          - Fn::Join:
+              - ''
+              - - !GetAtt CoursesTable.Arn
                 - '/index/SummaryIdx'
       - Effect: Allow
         Action:
@@ -148,10 +152,14 @@ functions:
         Action:
           - dynamodb:Query
         Resource:
-          Fn::Join:
-            - ''
-            - - !GetAtt CoursesTable.Arn
-              - '/index/SummaryIndex'
+          - Fn::Join:
+              - ''
+              - - !GetAtt CoursesTable.Arn
+                - '/index/SummaryIndex'
+          - Fn::Join:
+              - ''
+              - - !GetAtt CoursesTable.Arn
+                - '/index/CourseSummaryIndex'
       - Effect: Allow
         Action:
           - dynamodb:GetItem
@@ -226,3 +234,26 @@ resources:
                 - ownerDisplayName
                 - imageUrl
                 - status
+          - IndexName: CourseSummaryIndex
+            KeySchema:
+              - AttributeName: type
+                KeyType: HASH
+              - AttributeName: id
+                KeyType: RANGE
+            Projection:
+              ProjectionType: INCLUDE
+              NonKeyAttributes:
+                - name
+                - description
+                - whatsIncluded
+                - color
+                - cohorts
+                - cohortRange
+                - includedWithSubscription
+                - availableForFreeUsers
+                - purchaseOptions
+                - owner
+                - ownerDisplayName
+                - imageUrl
+                - status
+                - milestoneCount

@@ -121,6 +121,7 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 	}
 
 	setDefaults(course, owner)
+	course.MilestoneCount = countMilestones(course)
 	course.Revision = database.CourseRevision(baseRevision, course)
 
 	var saveErr error
@@ -286,6 +287,9 @@ func conflict(user *database.User, course *database.Course, cause *errors.Error)
 }
 
 func checkCourse(course *database.Course) error {
+	if err := checkMilestones(course); err != nil {
+		return err
+	}
 	if course.Type == database.Member {
 		return checkMemberCourse(course)
 	}
@@ -448,7 +452,7 @@ func normalizeMemberCourse(course *database.Course) {
 				BoardOrientation: module.BoardOrientation,
 			}
 		}
-		chapters[i] = &database.Chapter{Name: chapter.Name, Modules: modules}
+		chapters[i] = &database.Chapter{Name: chapter.Name, Modules: modules, MilestoneDescription: chapter.MilestoneDescription, MilestoneTasks: chapter.MilestoneTasks}
 	}
 
 	*course = database.Course{
@@ -465,5 +469,6 @@ func normalizeMemberCourse(course *database.Course) {
 		DefaultMode:      course.DefaultMode,
 		Kind:             course.Kind,
 		ItemsKeyed:       course.ItemsKeyed,
+		MilestoneMode:    course.MilestoneMode,
 	}
 }

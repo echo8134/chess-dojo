@@ -122,8 +122,12 @@ type Course struct {
 	Kind string `dynamodbav:"kind,omitempty" json:"kind,omitempty"`
 
 	// Whether the items of the course carry their own ids. Set by the reader's
-	// editor. Stored, not interpreted, and not part of SummaryIndex.
+	// editor. Stored, not interpreted, and not part of CourseSummaryIndex.
 	ItemsKeyed bool `dynamodbav:"itemsKeyed,omitempty" json:"itemsKeyed,omitempty"`
+
+	MilestoneMode string `dynamodbav:"milestoneMode,omitempty" json:"milestoneMode,omitempty"`
+	// Derived from the readable chapters on save so list rows need no full course read.
+	MilestoneCount int `dynamodbav:"milestoneCount,omitempty" json:"milestoneCount,omitempty"`
 }
 
 // IsPublished returns true if the course should be visible to non-admin users.
@@ -168,6 +172,9 @@ type Chapter struct {
 
 	// The board orientation of the thumbnail.
 	ThumbnailOrientation string `dynamodbav:"thumbnailOrientation" json:"thumbnailOrientation"`
+
+	MilestoneDescription string `dynamodbav:"milestoneDescription,omitempty" json:"milestoneDescription,omitempty"`
+	MilestoneTasks       string `dynamodbav:"milestoneTasks,omitempty" json:"milestoneTasks,omitempty"`
 
 	// The list of modules within the chapter.
 	Modules []*CourseModule `dynamodbav:"modules" json:"modules"`
@@ -309,7 +316,7 @@ func (repo *dynamoRepository) ListCourses(courseType, startKey string, published
 			"#type": new("type"),
 		},
 		ExpressionAttributeValues: values,
-		IndexName:                 new("SummaryIndex"),
+		IndexName:                 new("CourseSummaryIndex"),
 		TableName:                 new(courseTable),
 	}
 	if publishedOnly {
@@ -349,7 +356,7 @@ func scanCoursesInput(publishedOnly bool) *dynamodb.ScanInput {
 		FilterExpression:          new(filter),
 		ExpressionAttributeNames:  names,
 		ExpressionAttributeValues: values,
-		IndexName:                 new("SummaryIndex"),
+		IndexName:                 new("CourseSummaryIndex"),
 		TableName:                 new(courseTable),
 	}
 }
@@ -379,13 +386,13 @@ func listMemberCoursesInput(owner string) *dynamodb.QueryInput {
 			":type":  {S: new(string(Member))},
 			":owner": {S: new(owner)},
 		},
-		IndexName: new("SummaryIndex"),
+		IndexName: new("CourseSummaryIndex"),
 		TableName: new(courseTable),
 	}
 }
 
 // ScanAllCourses reads every course from the base table, including drafts.
-// SummaryIndex omits videoUrl and chapters, which callers need in order to
+// CourseSummaryIndex omits videoUrl and chapters, which callers need in order to
 // tell which modules embed a video.
 func (repo *dynamoRepository) ScanAllCourses() ([]Course, error) {
 	var courses []Course

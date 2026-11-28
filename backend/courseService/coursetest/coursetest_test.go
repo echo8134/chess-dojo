@@ -11,7 +11,7 @@ import (
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/database"
 )
 
-// summaryIndexAttributes reads the NonKeyAttributes of SummaryIndex from
+// summaryIndexAttributes reads the NonKeyAttributes of CourseSummaryIndex from
 // serverless.yml, plus the two key attributes.
 func summaryIndexAttributes(t *testing.T) []string {
 	t.Helper()
@@ -20,9 +20,9 @@ func summaryIndexAttributes(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	lines := strings.Split(string(data), "\n")
-	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "- IndexName: SummaryIndex" })
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "- IndexName: CourseSummaryIndex" })
 	if start < 0 {
-		t.Fatal("no SummaryIndex in serverless.yml")
+		t.Fatal("no CourseSummaryIndex in serverless.yml")
 	}
 	attrs := []string{"type", "id"}
 	inList := false
@@ -73,6 +73,8 @@ func everyFieldSet(t *testing.T) database.Course {
 		DefaultMode:              "solve",
 		Kind:                     "opening",
 		ItemsKeyed:               true,
+		MilestoneMode:            "chapter",
+		MilestoneCount:           1,
 	}
 	v := reflect.ValueOf(c)
 	for i := range v.NumField() {
@@ -101,6 +103,6 @@ func TestSummaryKeepsExactlyTheProjectedAttributes(t *testing.T) {
 	slices.Sort(kept)
 
 	if want := summaryIndexAttributes(t); !slices.Equal(kept, want) {
-		t.Errorf("Summary keeps %v, SummaryIndex projects %v", kept, want)
+		t.Errorf("Summary keeps %v, CourseSummaryIndex projects %v", kept, want)
 	}
 }

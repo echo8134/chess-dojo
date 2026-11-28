@@ -240,8 +240,8 @@ func TestScanCoursesInputExcludesMemberCourses(t *testing.T) {
 			if diff := cmp.Diff(values, stringValues(input.ExpressionAttributeValues)); diff != "" {
 				t.Errorf("values mismatch (-want +got):\n%s", diff)
 			}
-			if got := aws.StringValue(input.IndexName); got != "SummaryIndex" {
-				t.Errorf("index = %q, want SummaryIndex", got)
+			if got := aws.StringValue(input.IndexName); got != "CourseSummaryIndex" {
+				t.Errorf("index = %q, want CourseSummaryIndex", got)
 			}
 		})
 	}
@@ -262,8 +262,8 @@ func TestListMemberCoursesInput(t *testing.T) {
 	if diff := cmp.Diff(map[string]string{":type": "MEMBER", ":owner": "memberA"}, stringValues(input.ExpressionAttributeValues)); diff != "" {
 		t.Errorf("values mismatch (-want +got):\n%s", diff)
 	}
-	if got := aws.StringValue(input.IndexName); got != "SummaryIndex" {
-		t.Errorf("index = %q, want SummaryIndex", got)
+	if got := aws.StringValue(input.IndexName); got != "CourseSummaryIndex" {
+		t.Errorf("index = %q, want CourseSummaryIndex", got)
 	}
 }
 
@@ -328,7 +328,7 @@ func TestNewCourseFieldsAreOmittedWhenEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"revision", "defaultMode", "kind", "itemsKeyed"} {
+	for _, name := range []string{"revision", "defaultMode", "kind", "itemsKeyed", "milestoneMode", "milestoneCount"} {
 		if _, ok := item[name]; ok {
 			t.Errorf("empty %s was stored", name)
 		}
