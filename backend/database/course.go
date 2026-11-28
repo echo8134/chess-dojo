@@ -240,12 +240,22 @@ type CourseGetter interface {
 
 // GetCourse returns the course with the provided type and id.
 func (repo *dynamoRepository) GetCourse(courseType, id string) (*Course, error) {
+	return repo.getCourse(courseType, id, false)
+}
+
+// GetCourseForWrite returns the course with the provided type and id.
+func (repo *dynamoRepository) GetCourseForWrite(courseType, id string) (*Course, error) {
+	return repo.getCourse(courseType, id, true)
+}
+
+func (repo *dynamoRepository) getCourse(courseType, id string, consistent bool) (*Course, error) {
 	input := &dynamodb.GetItemInput{
 		Key: map[string]*dynamodb.AttributeValue{
 			"type": {S: new(courseType)},
 			"id":   {S: new(id)},
 		},
-		TableName: new(courseTable),
+		ConsistentRead: new(consistent),
+		TableName:      new(courseTable),
 	}
 
 	course := Course{}
@@ -405,6 +415,11 @@ type CourseSetter interface {
 	// AdminSetCourse saves the provided course without an owner condition.
 	// The revision condition of SetCourse applies.
 	AdminSetCourse(course *Course, baseRevision string) error
+
+	// GetCourseForWrite returns the course with a strongly consistent read. An
+	// eventually consistent read can miss a course saved a moment ago, and a
+	// write would take it for deleted.
+	GetCourseForWrite(courseType, id string) (*Course, error)
 }
 
 // CourseRevision returns the revision a save on top of base produces: the first

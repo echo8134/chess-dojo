@@ -503,6 +503,36 @@ func TestMalformedBodyAnswers400ForEveryCaller(t *testing.T) {
 }
 
 // A9: a failed read of the stored course is an error, not a create.
+// The table's replicas may not hold a course created a moment ago. The handler
+// must neither take it for deleted nor fail to answer a conflict on it.
+func TestSaveRightAfterCreateReadsTheCourse(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for _, tc := range []struct {
+		name     string
+		revision func(saved string) string
+		want     int
+	}{
+		{"Update", func(saved string) string { return saved }, 200},
+		{"Conflict", func(string) string { return "0123456789abcdef" }, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := cases.Repository(t)
+			r.Lagging = true
+			useRepository(t, r)
+			created := put(t, "memberA", cases.Body(t, "memberDraftA", nil))
+			coursetest.CheckResponse(t, created, coursetest.Want{Status: 200})
+			saved := decodeCourse(t, created.Body)
+
+			resp := put(t, "memberA", cases.Body(t, "memberDraftA", map[string]any{
+				"name":     "Renamed",
+				"revision": tc.revision(saved.Revision),
+			}))
+
+			coursetest.CheckResponse(t, resp, coursetest.Want{Status: tc.want})
+		})
+	}
+}
+
 func TestFailedReadOfTheStoredCourseAnswers500(t *testing.T) {
 	cases := coursetest.LoadCases(t)
 	for _, tc := range []struct{ caller, body string }{{"memberA", "memberDraftA"}, {"coach", "coachCourse"}, {"admin", "dojoCourse"}} {

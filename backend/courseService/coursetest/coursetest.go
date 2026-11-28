@@ -26,8 +26,13 @@ type Repository struct {
 	Users   map[string]database.User
 	Courses map[string]database.Course
 
-	// GetErr, when set, is returned by every GetCourse.
+	// GetErr, when set, is returned by every GetCourse and GetCourseForWrite.
 	GetErr error
+
+	// Lagging hides each course a put stores from GetCourse, as an eventually
+	// consistent read right after the write. GetCourseForWrite sees it.
+	Lagging      bool
+	unreplicated map[string]bool
 
 	// PutErr, when set, is returned by every put instead of storing.
 	PutErr error
@@ -74,6 +79,13 @@ func (r *Repository) GetUser(username string) (*database.User, error) {
 }
 
 func (r *Repository) GetCourse(courseType, id string) (*database.Course, error) {
+	if r.unreplicated[key(courseType, id)] {
+		return nil, errors.New(404, "Invalid request: resource not found", "")
+	}
+	return r.GetCourseForWrite(courseType, id)
+}
+
+func (r *Repository) GetCourseForWrite(courseType, id string) (*database.Course, error) {
 	if r.GetErr != nil {
 		return nil, r.GetErr
 	}
@@ -117,6 +129,12 @@ func (r *Repository) put(course *database.Course, base string, requireOwner bool
 	}
 
 	r.Store(*course)
+	if r.Lagging {
+		if r.unreplicated == nil {
+			r.unreplicated = map[string]bool{}
+		}
+		r.unreplicated[key(string(course.Type), course.Id)] = true
+	}
 	r.Puts++
 	return nil
 }

@@ -154,7 +154,7 @@ func checkMemberIdPrefix(caller *database.User, course *database.Course) error {
 
 // fetchStored returns the stored version of the course, or nil if none exists.
 func fetchStored(course *database.Course) (*database.Course, error) {
-	stored, err := repository.GetCourse(string(course.Type), course.Id)
+	stored, err := repository.GetCourseForWrite(string(course.Type), course.Id)
 	var aerr *errors.Error
 	if errors.As(err, &aerr) && aerr.Code == 404 {
 		return nil, nil
@@ -268,7 +268,7 @@ func adminOwner(admin *database.User, course, stored *database.Course) courseOwn
 // now. The caller passes the authorization table again against that version, so
 // the body shows only a course the caller may write.
 func conflict(user *database.User, course *database.Course, cause *errors.Error) api.Response {
-	stored, err := repository.GetCourse(string(course.Type), course.Id)
+	stored, err := repository.GetCourseForWrite(string(course.Type), course.Id)
 	if err != nil {
 		return api.Failure(err)
 	}
