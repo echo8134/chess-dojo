@@ -1611,20 +1611,40 @@ describe('sealOp', () => {
         expect(seal(rename)).toEqual(rename);
     });
 
-    it('seals the PGNs of the items a section delete covers', () => {
+    it('seals the complete chapter a section delete would remove', () => {
         const course = adopt(handBuilt());
-        const section = readCourse(course).sections.find((s) => s.id === UUID);
+        const chapter = course.chapters?.[1];
+        expect(chapter?.name).toBe('Games');
 
         expect(sealer(course)({ type: 'deleteSection', section: sid(UUID) })).toEqual({
             type: 'deleteSection',
             section: UUID,
-            covers: section?.items.map((view) => view.pgn),
+            expected: chapter,
         });
-        expect(section?.items.length).toBeGreaterThan(0);
     });
 });
 
 describe('rebase', () => {
+    it('keeps a section when adoption hides another author’s change to a stored PGN slot', () => {
+        const base = layout();
+        const theirs = structuredClone(base);
+        const pgns = theirs.chapters?.[0].modules[0].pgns;
+        if (!pgns) throw new Error('expected opening games');
+        pgns.push(' ');
+        const remove = sealer(base)({ type: 'deleteSection', section: sid('A') });
+
+        const result = rebase(base, theirs, [remove]);
+
+        expect(result.report.skipped).toEqual([
+            {
+                op: { type: 'deleteSection', section: 'A' },
+                error: { kind: 'sectionChanged', section: 'A' },
+            },
+        ]);
+        expect(result.kept).toEqual([]);
+        expect(readCourse(result.course).sections[0].id).toBe('A');
+    });
+
     it('keeps my mode change on top of their reorder', () => {
         const base = handBuilt();
         const theirs = ok(
@@ -1883,7 +1903,15 @@ describe('R3 a missing `before` moves nothing that is already in place', () => {
         const saved = pending.reduce(ok, base);
         expect(rows(saved).map(([, , text]) => text)).toEqual(['1. e4 *', '1. f4 *', '1. c4 *']);
         const result = rebase(base, saved, pending);
-        expect(result.report).toEqual({ skipped: [], overwritten: [] });
+        expect(result.report).toEqual({
+            skipped: [
+                {
+                    op: { type: 'deleteItems', items: ['M/1'] },
+                    error: { kind: 'missingItem', item: 'M/1' },
+                },
+            ],
+            overwritten: [],
+        });
         expect(result.course).toEqual(saved);
     });
 

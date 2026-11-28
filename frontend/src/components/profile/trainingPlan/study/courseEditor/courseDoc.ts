@@ -16,6 +16,7 @@ import {
     CourseModuleType,
     CourseStatus,
 } from '@/database/course';
+import deepEqual from 'deep-equal';
 import { familyOf } from './families';
 import {
     ITEM_TAGS,
@@ -375,8 +376,10 @@ function sectionIds(course: Course): SectionId[] {
     });
 }
 
+type MoveItems = Extract<EditOp, { type: 'moveItems' }> & { moduleId: string };
+
 /**
- * An op as the editor logs it. Every id the op creates is already chosen, so applying the op
+ * An edit with its storage IDs assigned. Every id the op creates is already chosen, so applying the op
  * to a newer version of the course gives the same result. `boardEdit` is the open item's PGN
  * as the board rendered it. No UI can construct it. Only the session's board binding does.
  */
@@ -384,9 +387,12 @@ export type LoggedOp =
     | Exclude<EditOp, { type: 'addSection' | 'addItems' | 'moveItems' | 'deleteSection' }>
     | (Extract<EditOp, { type: 'addSection' }> & { moduleId: string })
     | (Extract<EditOp, { type: 'addItems' }> & { ids: ItemId[]; moduleId: string })
-    | (Extract<EditOp, { type: 'moveItems' }> & { moduleId: string })
-    | (Extract<EditOp, { type: 'deleteSection' }> & { covers: string[] })
+    | MoveItems
+    | (Extract<EditOp, { type: 'deleteSection' }> & { expected: Chapter | undefined })
     | { type: 'boardEdit'; item: ItemId; pgn: string };
+
+// The targets resolve independently, but one placement moves them together between modules.
+export type PendingOp = LoggedOp | { type: 'moveGroup'; moves: MoveItems[] };
 
 /**
  * Chooses the ids an op needs. A new item id is ten characters of a-z and 0-9. It never holds
@@ -394,8 +400,7 @@ export type LoggedOp =
  * becomes the new section's id for `addSection`. For `addItems` and `moveItems` it is used only
  * when the target section has no module that takes PGNs yet.
  *
- * `deleteSection` records as `covers` the PGNs of the section's items in `course`, the version
- * the author saw, so `replayOp` can tell what the author never saw.
+ * A section delete keeps the whole chapter from the immutable draft the author saw.
  */
 export function sealOp(
     op: EditOp,
@@ -409,60 +414,106 @@ export function sealOp(
         case 'addItems':
             return { ...op, ids: op.games.map(() => mint.itemId()), moduleId: mint.moduleId() };
         case 'deleteSection':
-            return { ...op, covers: sectionPgns(course, op.section) };
+            return { ...op, expected: chapterAt(course, op.section) };
         default:
             return op;
     }
 }
 
-function sectionPgns(course: Course, section: SectionId): string[] {
-    const c = sectionIds(course).indexOf(section);
-    return walk(course).flatMap((item) => (item.chapter === c ? [item.pgn] : []));
+function chapterAt(course: Course, section: SectionId): Chapter | undefined {
+    return course.chapters?.[sectionIds(course).indexOf(section)];
+}
+
+function sameChapter(a: Chapter | undefined, b: Chapter | undefined): boolean {
+    return deepEqual(a, b, { strict: true });
 }
 
 type Skipped = RebaseReport['skipped'][number];
+interface Replay {
+    course: AdoptedCourse;
+    kept: PendingOp[];
+    skipped: Skipped[];
+}
 
-/**
- * Applies an op to another version of the course than the one it was made on, and lists what
- * of it did not apply:
- * - the whole op, when `applyOp` refuses it;
- * - a `deleteSection`, when the section holds an item whose PGN `covers` does not hold. The
- *   delete would remove content the author never saw, so the author decides again;
- * - each target of a `setItemSettings` or `moveItems` that is gone, while the op applies to the
- *   others.
- *
- * @param shown The op as the report names it, when the caller rewrote its ids for this version.
- */
-export function replayOp(
-    course: AdoptedCourse,
-    op: LoggedOp,
-    shown: LoggedOp = op,
-): { course: AdoptedCourse; applied: boolean; skipped: Skipped[] } {
+/** A section delete needs the exact chapter the author saw. */
+function replayOne(course: AdoptedCourse, op: LoggedOp, shown: LoggedOp): Replay {
     const listed = listedOp(shown);
+    const skipped = (error: Skipped['error']) => ({
+        course,
+        kept: [],
+        skipped: [{ op: listed, error }],
+    });
     if (op.type === 'deleteSection') {
-        const unseen = [...op.covers];
-        const changed = sectionPgns(course, op.section).some((pgn) => {
-            const at = unseen.indexOf(pgn);
-            if (at >= 0) unseen.splice(at, 1);
-            return at < 0;
-        });
-        if (changed) {
-            const error = { kind: 'sectionChanged' as const, section: op.section };
-            return { course, applied: false, skipped: [{ op: listed, error }] };
-        }
+        const chapter = chapterAt(course, op.section);
+        if (!chapter) return skipped({ kind: 'missingSection', section: op.section });
+        if (!sameChapter(chapter, op.expected))
+            return skipped({ kind: 'sectionChanged', section: op.section });
     }
     const result = applyOp(course, op);
-    if (!result.ok)
-        return { course, applied: false, skipped: [{ op: listed, error: result.error }] };
+    if (!result.ok) return skipped(result.error);
+    if (op.type === 'deleteItems' && !result.effects.length) {
+        return skipped({ kind: 'missingItem', item: op.items[0] });
+    }
+    return { course: result.course, kept: result.effects, skipped: [] };
+}
+
+type Identify = (id: ItemId, current: Map<ItemId, Located>) => ItemId | undefined;
+
+/** Resolves each target against this version and keeps only effects that actually applied. */
+export function replayOp(
+    course: AdoptedCourse,
+    op: PendingOp,
+    identify: Identify = (id) => id,
+): Replay {
+    const current = new Map(walk(course).map((item) => [item.id, item]));
     const skipped: Skipped[] = [];
-    if (op.type === 'setItemSettings' || op.type === 'moveItems') {
-        const present = new Set<string>(walk(course).map((item) => item.id));
-        for (const item of op.items) {
-            if (present.has(item)) continue;
-            skipped.push({ op: { ...op, items: [item] }, error: { kind: 'missingItem', item } });
+    function resolve<T extends LoggedOp>(entry: T): T | undefined {
+        const ids = new Map<ItemId, ItemId>();
+        for (const id of namedItems(entry)) {
+            const matched = identify(id, current);
+            if (matched === undefined) {
+                skipped.push({
+                    op: listedOp(entry),
+                    error: { kind: 'unidentifiedItem', item: id },
+                });
+                return undefined;
+            }
+            if (matched !== id) ids.set(id, matched);
+        }
+        return ids.size ? renameItems(entry, ids) : entry;
+    }
+    if (op.type !== 'moveGroup') {
+        const resolved = resolve(op);
+        return resolved ? replayOne(course, resolved, op) : { course, kept: [], skipped };
+    }
+    const moves: MoveItems[] = [];
+    const chapters = course.chapters ?? [];
+    const sections = sectionIds(course);
+    for (const move of op.moves) {
+        const resolved = resolve(move);
+        if (!resolved) continue;
+        const target = current.get(resolved.items[0]);
+        if (!target) {
+            skipped.push({
+                op: listedOp(move),
+                error: { kind: 'missingItem', item: move.items[0] },
+            });
+        } else if (holdsExercises(chapters[target.chapter])) {
+            skipped.push({
+                op: listedOp(move),
+                error: { kind: 'sectionLocked', section: sections[target.chapter] },
+            });
+        } else {
+            moves.push(resolved);
         }
     }
-    return { course: result.course, applied: true, skipped };
+    if (!moves.length) return { course, kept: [], skipped };
+    const result = applyOp(course, { ...moves[0], items: moves.map((move) => move.items[0]) });
+    if (!result.ok) {
+        for (const move of moves) skipped.push({ op: listedOp(move), error: result.error });
+        return { course, kept: [], skipped };
+    }
+    return { course: result.course, kept: result.effects, skipped };
 }
 
 /** The op as a report shows it: without the board's PGN or a delete's seal. */
@@ -478,7 +529,7 @@ function listedOp(op: LoggedOp): Skipped['op'] {
 }
 
 type Created = Extract<ApplyResult, { ok: true }>['created'];
-type Edit = { ok: true; created: Created } | { ok: false; error: EditError };
+type Edit = { ok: true; created: Created; effects?: PendingOp[] } | { ok: false; error: EditError };
 
 const NOTHING: Edit = { ok: true, created: { items: [] } };
 
@@ -524,10 +575,14 @@ const NOTHING: Edit = { ok: true, created: { items: [] } };
 export function applyOp(
     course: AdoptedCourse,
     op: LoggedOp,
-): { ok: true; course: AdoptedCourse; created: Created } | { ok: false; error: EditError } {
+):
+    | { ok: true; course: AdoptedCourse; created: Created; effects: PendingOp[] }
+    | { ok: false; error: EditError } {
     const draft = structuredClone(course) as Course;
     const result = edit(draft, op);
-    return result.ok ? { ...result, course: draft as AdoptedCourse } : result;
+    return result.ok
+        ? { ...result, effects: result.effects ?? [op], course: draft as AdoptedCourse }
+        : result;
 }
 
 /** Applies `op` to `draft` in place. */
@@ -537,7 +592,8 @@ function edit(draft: Course, op: LoggedOp): Edit {
     const chapterOf = (section: SectionId): Chapter | undefined =>
         chapters[ids.indexOf(section)] ?? undefined;
     const located = new Map(walk(draft).map((item) => [item.id as string, item]));
-    const present = (items: ItemId[]) => items.flatMap((item) => located.get(item) ?? []);
+    const present = (items: ItemId[]) =>
+        [...new Set(items)].flatMap((item) => located.get(item) ?? []);
     const pgnsAt = (item: Located) => chapters[item.chapter].modules[item.module].pgns ?? [];
     const lockedBy = (held: Located[]): Edit | undefined => {
         const c = held.find((item) => holdsExercises(chapters[item.chapter]))?.chapter;
@@ -647,7 +703,7 @@ function edit(draft: Course, op: LoggedOp): Edit {
             } else if (before && moved.has(before)) {
                 before = inSection.slice(from + 1).find((item) => !moved.has(item.id))?.id;
             }
-            if (carried.length === 0) return NOTHING;
+            if (carried.length === 0) return { ok: true, created: { items: [] }, effects: [] };
             remove(draft, carried);
             insert(
                 draft,
@@ -656,14 +712,34 @@ function edit(draft: Course, op: LoggedOp): Edit {
                 carried.map((item) => item.pgn),
                 op.moduleId,
             );
-            return NOTHING;
+            return {
+                ok: true,
+                created: { items: [] },
+                effects: [
+                    {
+                        type: 'moveGroup',
+                        moves: carried.map(({ id }) => ({
+                            ...op,
+                            items: [id],
+                            to: {
+                                section: op.to.section,
+                                before: from < 0 ? op.to.before : before,
+                            },
+                        })),
+                    },
+                ],
+            };
         }
         case 'deleteItems': {
             const gone = present(op.items);
             const refused = lockedBy(gone);
             if (refused) return refused;
             remove(draft, gone);
-            return NOTHING;
+            return {
+                ok: true,
+                created: { items: [] },
+                effects: gone.map(({ id }) => ({ ...op, items: [id] })),
+            };
         }
         case 'renameItem': {
             const item = located.get(op.item);
@@ -677,7 +753,11 @@ function edit(draft: Course, op: LoggedOp): Edit {
             for (const item of targets) {
                 pgnsAt(item)[item.index] = writeTags(item.pgn, itemTagPatch(op.settings));
             }
-            return NOTHING;
+            return {
+                ok: true,
+                created: { items: [] },
+                effects: targets.map(({ id }) => ({ ...op, items: [id] })),
+            };
         }
         case 'boardEdit': {
             const item = located.get(op.item);
@@ -784,8 +864,8 @@ function insert(
 export function rebase(
     base: Course,
     theirs: Course,
-    pending: LoggedOp[],
-): { course: AdoptedCourse; kept: LoggedOp[]; report: RebaseReport } {
+    pending: PendingOp[],
+): { course: AdoptedCourse; kept: PendingOp[]; report: RebaseReport } {
     const untagged: TagPatch = {};
     for (const tag of Object.values(ITEM_TAGS)) untagged[tag] = null;
     const body = (item: Located) => writeTags(item.pgn, untagged);
@@ -797,7 +877,7 @@ export function rebase(
     const added = new Set<string>();
 
     /** The id in adopted `theirs` of the item `itemId` named in `base`, or undefined. */
-    const identify = (itemId: ItemId, current: Map<string, Located>): ItemId | undefined => {
+    const identify = (itemId: ItemId, current: Map<ItemId, Located>): ItemId | undefined => {
         if (added.has(itemId)) return itemId;
         const mine = seen.get(itemId);
         if (!mine || (mine.selfDescribing && !owned.has(itemId))) {
@@ -814,36 +894,41 @@ export function rebase(
     };
 
     let course = adopt(theirs);
-    const kept: LoggedOp[] = [];
+    const theirSections = sectionIds(course);
+    const baseSections = pending.some((op) => op.type === 'deleteSection')
+        ? sectionIds(adopt(base))
+        : [];
+    const kept: PendingOp[] = [];
     const report: RebaseReport = { skipped: [], overwritten: [] };
     for (const op of pending) {
-        const listed = listedOp(op);
-        const current = new Map(walk(course).map((item) => [item.id as string, item]));
-        const ids = new Map<ItemId, ItemId>();
-        const unknown = namedItems(op).find((itemId) => {
-            const target = identify(itemId, current);
-            if (target !== undefined) ids.set(itemId, target);
-            return target === undefined;
-        });
-        if (unknown !== undefined) {
-            report.skipped.push({ op: listed, error: { kind: 'unidentifiedItem', item: unknown } });
-            continue;
+        if (op.type === 'deleteSection') {
+            // Adoption can drop a blank PGN slot or stamp a missing key in two different
+            // stored chapters. Compare the originals before replaying against the local draft.
+            const original = base.chapters?.[baseSections.indexOf(op.section)];
+            const latest = theirs.chapters?.[theirSections.indexOf(op.section)];
+            if (latest && !sameChapter(original, latest)) {
+                report.skipped.push({
+                    op: listedOp(op),
+                    error: { kind: 'sectionChanged', section: op.section },
+                });
+                continue;
+            }
         }
-        const replayed = [...ids].every(([from, to]) => from === to) ? op : renameItems(op, ids);
-        const result = replayOp(course, replayed, op);
+        const result = replayOp(course, op, identify);
         report.skipped.push(...result.skipped);
-        if (!result.applied) continue;
-        if (op.type === 'boardEdit' && replayed.type === 'boardEdit') {
+        const applied = result.kept[0];
+        if (!applied) continue;
+        if (op.type === 'boardEdit' && applied.type === 'boardEdit') {
             const mine = seen.get(op.item);
-            const target = replayed.item;
+            const target = applied.item;
             const changed = mine && body(mine) !== theirText.get(target);
             if (changed && theirText.has(target) && !report.overwritten.includes(target)) {
                 report.overwritten.push(target);
             }
         }
-        if (replayed.type === 'addItems') for (const itemId of replayed.ids) added.add(itemId);
+        if (applied.type === 'addItems') for (const itemId of applied.ids) added.add(itemId);
         course = result.course;
-        kept.push(replayed);
+        kept.push(...result.kept);
     }
     return { course, kept, report };
 }
@@ -867,7 +952,7 @@ function namedItems(op: LoggedOp): ItemId[] {
 }
 
 /** The op with each item id replaced by its entry in `ids`. */
-function renameItems(op: LoggedOp, ids: Map<ItemId, ItemId>): LoggedOp {
+function renameItems<T extends LoggedOp>(op: T, ids: Map<ItemId, ItemId>): T {
     const to = (itemId: ItemId) => ids.get(itemId) ?? itemId;
     const placed = (placement: Placement) =>
         placement.before ? { ...placement, before: to(placement.before) } : placement;
