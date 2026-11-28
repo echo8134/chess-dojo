@@ -2,9 +2,19 @@ import { Requirement, RequirementCategory, ScoreboardDisplay } from '@/database/
 import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { concatBooks, courseBook, itemsOf } from './book';
 import { CohortBlock } from './CohortBlock';
 import { buildOverview } from './overview';
-import { polgarTask, user } from './overviewFixtures';
+import {
+    cohortCourse,
+    member,
+    memberEntries,
+    najdorfTask,
+    polgarTask,
+    requirements,
+    user,
+} from './overviewFixtures';
+import { YoursBlock } from './YoursBlock';
 
 vi.mock('@/components/navigation/Link', () => ({
     Link: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -73,6 +83,121 @@ describe('CohortBlock: the unit on a set', () => {
         expect(within(game).getByText('1 game')).toBeTruthy();
         expect(within(game).getByTestId('reader-cohort-count').textContent).toBe('0 of 1 studied');
         expect(within(game).getAllByText('Start')).toHaveLength(2);
+    });
+});
+
+describe('task progress with course milestones', () => {
+    afterEach(cleanup);
+
+    const part = courseBook({ ...cohortCourse, milestoneMode: 'chapter' });
+
+    const marked = itemsOf(part).map(({ key, name }) => ({
+        key,
+        name,
+        minutes: 5,
+        at: memberEntries[0].createdAt,
+    }));
+
+    it('keeps a mixed task on its ordinary card when the only marked part has milestones', () => {
+        const book = concatBooks('Two parts', [
+            part,
+            courseBook({ ...cohortCourse, id: 'part-2' }),
+        ]);
+        const model = buildOverview({
+            user: member,
+            requirements,
+            courses: [],
+            entries: [{ ...memberEntries[0], studyInfo: { items: marked } }],
+            books: new Map([['study-1500-1600', book]]),
+            historyComplete: true,
+        });
+        renderWithIntl(<CohortBlock studies={model.cohortStudies} />);
+        expect(screen.queryByText('All milestones complete')).toBeNull();
+        expect(screen.getByText('5 of 22 games')).toBeVisible();
+        expect(screen.queryByTestId('milestone-strip')).toBeNull();
+    });
+
+    it.each([5, 22])(
+        'claims completion only if every item is marked and the task count of %i has reached its target',
+        (count) => {
+            const taskId = 'study-1500-1600';
+            const model = buildOverview({
+                user: user({
+                    progress: {
+                        [taskId]: { ...member.progress[taskId], counts: { ALL_COHORTS: count } },
+                    },
+                }),
+                requirements,
+                courses: [],
+                entries: [{ ...memberEntries[0], studyInfo: { items: marked } }],
+                books: new Map([[taskId, part]]),
+                historyComplete: true,
+            });
+            renderWithIntl(<CohortBlock studies={model.cohortStudies} />);
+            expect(screen.getByText('6 of 6 milestones')).toBeVisible();
+            expect(screen.getByText(`${count} of 22 games`)).toBeVisible();
+            expect(!!screen.queryByText('All milestones complete')).toBe(count === 22);
+        },
+    );
+
+    it('shows the logged pages and authored milestones without assigning pages to chapters', () => {
+        const model = buildOverview({
+            user: user({
+                dojoCohort: '1000-1100',
+                progress: {
+                    silman1: {
+                        requirementId: 'silman1',
+                        counts: { ALL_COHORTS: 30 },
+                        minutesSpent: {},
+                        updatedAt: '',
+                    },
+                },
+            }),
+            requirements: [silmanPart1],
+            courses: [],
+            entries: [],
+            books: new Map([['silman1', part]]),
+            historyComplete: true,
+        });
+        renderWithIntl(<CohortBlock studies={model.cohortStudies} />);
+        expect(screen.queryByText('0 of 6 milestones')).toBeNull();
+        expect(screen.getByText('30 of 30 pages')).toBeVisible();
+        expect(screen.getByText('6 milestones')).toBeVisible();
+        expect(screen.queryByText('All milestones complete')).toBeNull();
+        expect(screen.queryByText('Up next')).toBeNull();
+        expect(screen.getByTestId('reader-continue')).toHaveAttribute('href', '/study/silman1');
+    });
+
+    it('keeps the custom task count when the timeline does not identify the games it credits', () => {
+        const model = buildOverview({
+            user: user({
+                customTasks: [najdorfTask],
+                progress: {
+                    [najdorfTask.id]: {
+                        requirementId: najdorfTask.id,
+                        counts: { ALL_COHORTS: 4 },
+                        minutesSpent: {},
+                        updatedAt: '',
+                    },
+                },
+            }),
+            requirements: [],
+            courses: [],
+            entries: [],
+            books: new Map([[najdorfTask.id, part]]),
+            historyComplete: true,
+        });
+        renderWithIntl(
+            <YoursBlock
+                studies={model.studies}
+                courses={[]}
+                onNewStudy={vi.fn()}
+                onAddToPlan={vi.fn()}
+            />,
+        );
+        expect(screen.getByText('4 of 31 studied')).toBeVisible();
+        expect(screen.getByText('6 milestones')).toBeVisible();
+        expect(screen.queryByRole('link', { name: /Up next/ })).toBeNull();
     });
 });
 

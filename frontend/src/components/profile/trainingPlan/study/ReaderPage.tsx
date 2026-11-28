@@ -84,7 +84,7 @@ export function ReaderPage() {
                         }
                     />
                 </Stack>
-                <MyCoursesBlock user={user} />
+                <MyCoursesBlock user={user} onCoursesLoaded={state.onCoursesLoaded} />
             </Stack>
 
             {newStudy && (

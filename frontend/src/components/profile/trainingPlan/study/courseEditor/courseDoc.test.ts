@@ -431,6 +431,16 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
             ctx.course,
         );
     },
+    setSectionMilestone: (ctx) => ({
+        type: 'setSectionMilestone',
+        section: anySection(ctx),
+        milestone: { tasks: 'Collect examples.' },
+    }),
+    setItemMilestone: (ctx) => ({
+        type: 'setItemMilestone',
+        item: anyItem(ctx),
+        milestone: { description: 'Review.' },
+    }),
     renameSection: (ctx) =>
         sealOp(
             { type: 'renameSection', section: anySection(ctx), name: 'Renamed' },
@@ -544,6 +554,7 @@ function targets(op: LoggedOp): Set<string> {
         case 'setItemSettings':
             return new Set(op.items);
         case 'renameItem':
+        case 'setItemMilestone':
         case 'boardEdit':
             return new Set([op.item]);
         default:
@@ -556,6 +567,13 @@ function others(course: Course, op: LoggedOp): Map<number, string> {
     const found = new Map<number, string>();
     for (const chapter of course.chapters ?? []) {
         const { modules, name, marker, ...rest } = chapter as Chapter & Marked;
+        if (
+            op.type === 'setSectionMilestone' &&
+            (chapter.modules ?? []).find((m) => m.id)?.id === op.section
+        ) {
+            if ('description' in op.milestone) delete rest.milestoneDescription;
+            if ('tasks' in op.milestone) delete rest.milestoneTasks;
+        }
         const renamed = op.type === 'renameSection';
         if (marker) found.set(marker, JSON.stringify(renamed ? rest : { name, ...rest }));
         for (const held of modules ?? []) {
@@ -631,6 +649,12 @@ function checkStep(
             problems.push(
                 `${itemId} settings ${JSON.stringify(b.settings)} -> ${JSON.stringify(a.settings)}`,
             );
+        const notes =
+            op.type === 'setItemMilestone' && edited
+                ? { description: '', tasks: '', ...b.milestone, ...op.milestone }
+                : b.milestone;
+        if (JSON.stringify(a.milestone) !== JSON.stringify(notes))
+            problems.push(`${itemId} milestone changed unexpectedly`);
         const planFree =
             plansMayChange ||
             (edited && (op.type === 'setItemSettings' || op.type === 'boardEdit'));
@@ -672,6 +696,12 @@ function checkStep(
         if (!after) continue;
         if (JSON.stringify(stay(prev, s.id)) !== JSON.stringify(stay(now, s.id)))
             problems.push(`order in ${s.id} changed`);
+        const notes =
+            op.type === 'setSectionMilestone' && op.section === s.id
+                ? { description: '', tasks: '', ...s.milestone, ...op.milestone }
+                : s.milestone;
+        if (JSON.stringify(after.milestone) !== JSON.stringify(notes))
+            problems.push(`section ${s.id} milestone changed unexpectedly`);
         if (after.name !== s.name && !(op.type === 'renameSection' && op.section === s.id))
             problems.push(`section ${s.id} renamed`);
     }
@@ -1036,6 +1066,27 @@ describe('I9 section moves keep keys of modules without id', () => {
 });
 
 describe('I10 import always makes a new item', () => {
+    it('keeps authored milestone instructions through PGN import and export', () => {
+        const pgn =
+            '[StudyTitle "King endings"]\n[StudyMilestoneDescription "Review the ending"]\n[StudyMilestoneTasks "Find the plan%0AName the threat"]\n\n1. e4 e5 *';
+        const course = adopt(handBuilt());
+        const { games } = readPgnImport(pgn);
+        const added = ok(
+            course,
+            sealer()({
+                type: 'addItems',
+                to: { section: section(course, 'Games') },
+                games,
+                untitled: 'Chapter',
+            }),
+        );
+        const exported = item(added, 'King endings');
+        expect(readPgnImport(exported.pgn).games[0].milestone).toEqual({
+            description: 'Review the ending',
+            tasks: 'Find the plan\nName the threat',
+        });
+    });
+
     it('drops the id and copy tags of another course', () => {
         const text =
             '[Event "Copied"]\n[StudyKey "other-mod/4"]\n[StudyItem "course:STUDY/other/other-mod/4"]\n[StudyStamp "1700000000000"]\n\n1. e4 e5 *';
@@ -1166,6 +1217,27 @@ describe('S1 storedBytes and largestItems describe a course an op took over the 
         const gap = COURSE_BYTE_LIMIT - 1_000 - storedBytes(adopt(big(0)));
         return adopt(big(gap));
     }
+
+    it('counts the stored course mode and each section note against the size limit', () => {
+        const before = nearLimit();
+        const mode = ok(before, {
+            type: 'setCourseSettings',
+            settings: { milestoneMode: 'section' },
+        });
+        expect(storedBytes(mode) - storedBytes(before)).toBe(
+            'milestoneMode'.length + 'section'.length + 'milestoneCount'.length + 2,
+        );
+        const notes = { description: '♞'.repeat(500), tasks: '♞'.repeat(500) };
+        const after = ok(mode, {
+            type: 'setSectionMilestone',
+            section: sid('big'),
+            milestone: notes,
+        });
+        expect(storedBytes(after) - storedBytes(mode)).toBe(
+            'milestoneDescription'.length + 'milestoneTasks'.length + 3000 + 2,
+        );
+        expect(readCourse(after).size.bytes).toBeGreaterThan(COURSE_BYTE_LIMIT);
+    });
 
     it('measures the course applyOp returns above the limit, names its three largest items and leaves the input as it was', () => {
         const course = nearLimit();
@@ -1523,6 +1595,16 @@ function oneOfEach(): Record<LoggedOp['type'], LoggedOp> {
         setCourseSettings: seal({
             type: 'setCourseSettings',
             settings: { name: 'New name', audience: 'editors' },
+        }),
+        setItemMilestone: seal({
+            type: 'setItemMilestone',
+            item: id('A/0'),
+            milestone: { description: 'Evaluate.' },
+        }),
+        setSectionMilestone: seal({
+            type: 'setSectionMilestone',
+            section: sid('A'),
+            milestone: { tasks: 'Annotate.' },
         }),
         addSection: seal({ type: 'addSection', name: 'Added', before: sid('V') }),
         renameSection: seal({ type: 'renameSection', section: sid('A'), name: 'Renamed' }),

@@ -5,7 +5,7 @@ import {
     DirectoryItemTypes,
 } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { shortHash } from './copies';
-import { ItemId, ItemPlan, readCourse } from './courseEditor';
+import { ItemId, ItemPlan, MilestoneText, readCourse } from './courseEditor';
 
 /** A game from a course, shown from the course's PGN until the student has a copy. */
 export interface CanonicalItem {
@@ -17,6 +17,7 @@ export interface CanonicalItem {
     /** The course item's plan. A working copy never changes it. */
     plan: ItemPlan;
     allowExport: boolean;
+    milestone?: MilestoneText;
 }
 
 /** A game the student owns, opened and saved in place. */
@@ -32,6 +33,7 @@ export type StudyItem = CanonicalItem | OwnItem;
 export interface StudyChapter {
     /** Absent for chapters assembled from a directory. */
     course?: Pick<Course, 'type' | 'id' | 'owner'>;
+    milestones?: { mode: 'chapter' } | { mode: 'section'; id: string; text?: MilestoneText };
     name: string;
     items: StudyItem[];
 }
@@ -54,18 +56,30 @@ async function gameItemKey(game: GameKey): Promise<string> {
 export function courseBook(course: Course): StudyBook {
     const outline = readCourse(course);
     const source = { type: course.type, id: course.id, owner: course.owner };
+    const mode = outline.settings.milestoneMode;
     const chapters = outline.sections.flatMap((section): StudyChapter[] =>
         section.items.length > 0
             ? [
                   {
                       name: section.name,
                       course: source,
+                      milestones:
+                          mode === 'section'
+                              ? {
+                                    mode,
+                                    id: `section:${course.type}/${course.id}/${section.id}`,
+                                    text: section.milestone,
+                                }
+                              : mode === 'chapter'
+                                ? { mode }
+                                : undefined,
                       items: section.items.map((item) => ({
                           kind: 'canonical',
                           key: item.key,
                           id: item.id,
                           name: item.title,
                           pgn: item.pgn,
+                          milestone: item.milestone,
                           plan: item.plan,
                           allowExport: outline.settings.allowExport,
                       })),

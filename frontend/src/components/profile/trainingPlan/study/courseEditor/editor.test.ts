@@ -3760,3 +3760,148 @@ describe('competing edits to a chapter field', () => {
         });
     });
 });
+
+describe('course milestones', () => {
+    const description = 'Play "quietly" [first]  ♞';
+    const tasks = 'Annotate the line.\nExplain 100% of the choices.';
+
+    it.each([
+        { family: 'member', seed: memberCourse, who: memberA, ref: MEMBER_REF },
+        { family: 'Dojo', seed: legacyStudy, who: admin, ref: STUDY_REF },
+    ])(
+        'saves both units on a $family course, including after switching off',
+        async ({ seed, who, ref }) => {
+            const fixture = setup(seed(), who);
+            const { editor } = await fixture.open(who);
+            const before = editor.getState().outline;
+            const section = before.sections[0];
+            const item = section.items[0].id;
+            expect(before.settings.milestoneMode ?? 'off').toBe('off');
+            editor.apply({ type: 'setCourseSettings', settings: { milestoneMode: 'chapter' } });
+            editor.apply({ type: 'setItemMilestone', item, milestone: { description, tasks } });
+            editor.apply({
+                type: 'setSectionMilestone',
+                section: section.id,
+                milestone: { description: 'Section', tasks },
+            });
+            expect((await editor.flush()).status).toBe('saved');
+            const saved = storedOutline(fixture.server, ref);
+            expect(saved.settings.milestoneMode).toBe('chapter');
+            expect(saved.sections[0].milestone).toEqual({ description: 'Section', tasks });
+            expect(saved.sections[0].items[0].milestone).toEqual({ description, tasks });
+            expect(saved.size.bytes).toBeGreaterThan(before.size.bytes + tasks.length * 2);
+            editor.apply({ type: 'setCourseSettings', settings: { milestoneMode: 'off' } });
+            expect((await editor.flush()).status).toBe('saved');
+            expect(fixture.server.stored(ref.type, ref.id)).not.toHaveProperty('milestoneMode');
+            const reopened = (await fixture.open(who)).editor.getState().outline;
+            expect(reopened.settings.milestoneMode ?? 'off').toBe('off');
+            expect(reopened.sections[0].items[0].milestone).toEqual({ description, tasks });
+        },
+    );
+
+    it('merges separate fields on the same section and chapter', async () => {
+        const fixture = setup();
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(admin)).editor;
+        for (const [editor, milestone] of [
+            [local, { description }],
+            [remote, { tasks }],
+        ] as const) {
+            editor.apply({ type: 'setItemMilestone', item: id('b'), milestone });
+            editor.apply({ type: 'setSectionMilestone', section: sid('s1'), milestone });
+        }
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('saved');
+        const stored = storedOutline(fixture.server);
+        expect(stored.sections[0].milestone).toEqual({ description, tasks });
+        expect(itemOf(stored, 'b').milestone).toEqual({ description, tasks });
+    });
+
+    it('asks before replacing the saved mode, section notes and chapter notes', async () => {
+        const fixture = setup();
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(admin)).editor;
+        for (const [editor, mode, notes] of [
+            [local, 'section', 'Local'],
+            [remote, 'chapter', 'Remote'],
+        ] as const) {
+            editor.apply({ type: 'setCourseSettings', settings: { milestoneMode: mode } });
+            editor.apply({
+                type: 'setSectionMilestone',
+                section: sid('s1'),
+                milestone: { description: notes },
+            });
+            editor.apply({ type: 'setItemMilestone', item: id('b'), milestone: { tasks: notes } });
+        }
+        expect((await remote.flush()).status).toBe('saved');
+        const result = await local.flush();
+        expect(result.status).toBe('conflict');
+        if (result.status !== 'conflict') throw Error('Expected conflict');
+        expect(result.report.overwrittenMilestones).toEqual(
+            expect.arrayContaining([
+                { target: { kind: 'course' }, title: 'Openings', field: 'mode' },
+                { target: { kind: 'section', section: 's1' }, title: 'One', field: 'description' },
+                { target: { kind: 'item', item: 'b' }, title: 'B', field: 'tasks' },
+            ]),
+        );
+        expect((await local.resolveConflict('keepMine')).status).toBe('saved');
+        expect(storedOutline(fixture.server).sections[0].milestone?.description).toBe('Local');
+    });
+
+    it('switches off while preserving another editor’s notes and work in a distant section', async () => {
+        const fixture = setup({ ...memberCourse(), milestoneMode: 'chapter' });
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(admin)).editor;
+        local.apply({ type: 'setCourseSettings', settings: { milestoneMode: 'off' } });
+        remote.apply({ type: 'setItemMilestone', item: id('d'), milestone: { tasks } });
+        remote.apply({
+            type: 'setSectionMilestone',
+            section: sid('s2'),
+            milestone: { description },
+        });
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('saved');
+        const reread = storedOutline(fixture.server);
+        expect(reread.settings.milestoneMode).toBeUndefined();
+        expect(itemOf(reread, 'd').milestone?.tasks).toBe(tasks);
+        expect(reread.sections[1].milestone?.description).toBe(description);
+    });
+
+    it('can take a competing off setting without losing the saved milestone notes', async () => {
+        const fixture = setup({ ...memberCourse(), milestoneMode: 'chapter' });
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(admin)).editor;
+        local.apply({ type: 'setCourseSettings', settings: { milestoneMode: 'section' } });
+        remote.apply({ type: 'setCourseSettings', settings: { milestoneMode: 'off' } });
+        remote.apply({ type: 'setItemMilestone', item: id('a'), milestone: { description } });
+        expect((await remote.flush()).status).toBe('saved');
+        expect(await local.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenMilestones: [{ target: { kind: 'course' }, field: 'mode' }] },
+        });
+        expect((await local.resolveConflict('takeTheirs')).status).toBe('saved');
+        const reread = local.getState().outline;
+        expect(reread.settings.milestoneMode).toBeUndefined();
+        expect(itemOf(reread, 'a').milestone?.description).toBe(description);
+    });
+
+    it('rejects oversized milestone notes before changing the draft', async () => {
+        const { editor } = await setup().open(memberA);
+        const long = '😀'.repeat(1000) + '!';
+        expect(
+            editor.apply({
+                type: 'setItemMilestone',
+                item: id('b'),
+                milestone: { description: long },
+            }).ok,
+        ).toBe(false);
+        expect(
+            editor.apply({
+                type: 'setSectionMilestone',
+                section: sid('s1'),
+                milestone: { tasks: long },
+            }).ok,
+        ).toBe(false);
+        expect(editor.getState().save.status).toBe('saved');
+    });
+});

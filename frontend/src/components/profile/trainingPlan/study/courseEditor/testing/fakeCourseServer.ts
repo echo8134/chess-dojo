@@ -11,10 +11,12 @@
  * developer's machine, instead of in production.
  */
 import { ListMemberCoursesResponse } from '@/api/courseApi';
-import { Course } from '@/database/course';
+import { countCourseMilestones, Course } from '@/database/course';
 import { dojoCohorts, User } from '@/database/user';
 import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { CourseApi } from '../gateway';
+import { readItemFacts } from '../itemPgn';
+import { MILESTONE_TEXT_LIMIT } from '../model';
 
 type GoType =
     'string' | 'int' | 'bool' | { slice: GoType } | { ptr: GoStruct } | { struct: GoStruct };
@@ -60,6 +62,8 @@ const CHAPTER = {
     name: str,
     thumbnailFen: str,
     thumbnailOrientation: str,
+    milestoneDescription: omit(str),
+    milestoneTasks: omit(str),
     modules: sliceOf({ ptr: COURSE_MODULE }),
 } satisfies Record<keyof GoChapter, GoField>;
 
@@ -99,6 +103,8 @@ const COURSE = {
     defaultMode: omit(str),
     kind: omit(str),
     itemsKeyed: omit(bool),
+    milestoneMode: omit(str),
+    milestoneCount: omit(int),
 } satisfies Record<keyof GoCourse, GoField>;
 
 /** The structs a course body passes through, by their Go names. */
@@ -138,6 +144,8 @@ interface GoCourse {
     defaultMode: string;
     kind: string;
     itemsKeyed: boolean;
+    milestoneMode: string;
+    milestoneCount: number;
 }
 interface GoPurchaseOption {
     name: string;
@@ -150,6 +158,8 @@ interface GoChapter {
     name: string;
     thumbnailFen: string;
     thumbnailOrientation: string;
+    milestoneDescription: string;
+    milestoneTasks: string;
     modules: (GoModule | null)[] | null;
 }
 interface GoModule {
@@ -510,6 +520,31 @@ export function createFakeCourseServer(
 
     /** set/main.go checkCourse. */
     function checkCourse(course: GoCourse) {
+        if (!['', 'off', 'chapter', 'section'].includes(course.milestoneMode)) {
+            fail(400, 'Invalid request: milestoneMode must be empty, off, chapter or section');
+        }
+        const checkText = (value: string | undefined, field: string) => {
+            if (value && value.length > MILESTONE_TEXT_LIMIT)
+                fail(
+                    400,
+                    `Invalid request: ${field} must have at most ${MILESTONE_TEXT_LIMIT} characters`,
+                );
+        };
+        for (const [i, chapter] of (course.chapters ?? []).entries()) {
+            if (!chapter) continue;
+            const path = `chapters[${i}]`;
+            checkText(chapter.milestoneDescription, path + '.milestoneDescription');
+            checkText(chapter.milestoneTasks, path + '.milestoneTasks');
+            for (const [j, module] of (chapter.modules ?? []).entries()) {
+                for (const [k, pgn] of (module?.pgns ?? []).entries()) {
+                    if (!pgn.includes('StudyMilestone')) continue;
+                    const { milestone } = readItemFacts(pgn);
+                    const at = `${path}.modules[${j}].pgns[${k}]`;
+                    checkText(milestone?.description, at + '.StudyMilestoneDescription');
+                    checkText(milestone?.tasks, at + '.StudyMilestoneTasks');
+                }
+            }
+        }
         if (course.type === MEMBER) return checkMemberCourse(course);
         if (!course.type) fail(400, 'Invalid course type: ``');
         checkStatus(course);
@@ -616,6 +651,8 @@ export function createFakeCourseServer(
                 course.chapters?.map((chapter) => ({
                     ...(zeroStruct(CHAPTER) as unknown as GoChapter),
                     name: chapter?.name ?? '',
+                    milestoneDescription: chapter?.milestoneDescription ?? '',
+                    milestoneTasks: chapter?.milestoneTasks ?? '',
                     modules:
                         chapter?.modules?.map((module) => ({
                             ...(zeroStruct(COURSE_MODULE) as unknown as GoModule),
@@ -632,6 +669,7 @@ export function createFakeCourseServer(
             defaultMode: course.defaultMode,
             kind: course.kind,
             itemsKeyed: course.itemsKeyed,
+            milestoneMode: course.milestoneMode,
         });
     }
 
@@ -680,6 +718,7 @@ export function createFakeCourseServer(
         if (!stored) setNewCourseId(caller, course, owner.username);
         checkCourse(course);
         course = setDefaults(course, owner);
+        course.milestoneCount = countCourseMilestones(course);
         course.revision = revisionOf(course, base);
 
         if (itemBytes(COURSE, course as unknown as Record<string, unknown>) > ITEM_BYTE_LIMIT) {
@@ -728,7 +767,7 @@ export function createFakeCourseServer(
         return denied();
     }
 
-    /** coursetest.Summary: the attributes SummaryIndex projects. */
+    /** coursetest.Summary: the attributes CourseSummaryIndex projects. */
     function summary(course: GoCourse): Record<string, unknown> {
         const row = zeroStruct(COURSE) as unknown as GoCourse;
         for (const field of [
@@ -747,6 +786,7 @@ export function createFakeCourseServer(
             'ownerDisplayName',
             'imageUrl',
             'status',
+            'milestoneCount',
         ] as const) {
             Object.assign(row, { [field]: course[field] });
         }

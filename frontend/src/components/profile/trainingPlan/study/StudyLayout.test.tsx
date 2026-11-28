@@ -1,6 +1,6 @@
 import { renderWithIntl } from '@/i18n/intl.test';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
-import { act, cleanup } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { StudyLayout } from './StudyLayout';
@@ -56,4 +56,43 @@ it('preserves the mounted board when the window crosses the catalog breakpoint',
     });
     expect.soft(unmounted).not.toHaveBeenCalled();
     expect.soft(mounted).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the narrow catalog open for navigation and closes it after choosing a game', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+    }));
+    vi.useFakeTimers();
+    try {
+        renderWithIntl(
+            <ThemeProvider theme={theme}>
+                <StudyLayout
+                    catalog={(_, onNavigate) => (
+                        <>
+                            <button>Switch tab</button>
+                            <button onClick={onNavigate}>Open game</button>
+                        </>
+                    )}
+                    hasMilestones
+                    catalogOpen
+                    onToggleCatalog={() => undefined}
+                >
+                    Board
+                </StudyLayout>
+            </ThemeProvider>,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'catalog' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Switch tab' }));
+        await act(() => vi.advanceTimersByTimeAsync(theme.transitions.duration.leavingScreen + 1));
+        fireEvent.click(screen.getByRole('button', { name: 'Open game' }));
+        await act(() => vi.advanceTimersByTimeAsync(theme.transitions.duration.leavingScreen + 1));
+        expect(screen.queryByRole('button', { name: 'Open game' })).toBeNull();
+    } finally {
+        vi.useRealTimers();
+    }
 });

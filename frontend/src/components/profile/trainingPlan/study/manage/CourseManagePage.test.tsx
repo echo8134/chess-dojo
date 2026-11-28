@@ -199,6 +199,73 @@ describe('CourseManagePage', () => {
         expect(screen.getByTestId('course-save-state').textContent).toBe('Saved');
     });
 
+    it('saves two chapter milestones and reloads their descriptions and student tasks', async () => {
+        await openPage();
+        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Each chapter' }));
+        expect(screen.getByText('4 milestones')).toBeVisible();
+
+        const write = (name: string, value: string) => {
+            const field = screen.getByRole('textbox', { name });
+            fireEvent.change(field, { target: { value } });
+            fireEvent.blur(field);
+        };
+        const pick = async (name: string) => {
+            const field = screen.getByRole('combobox', { name: 'Edit milestone' });
+            await userEvent.click(field);
+            await userEvent.clear(field);
+            await userEvent.type(field, name);
+            fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
+        };
+        write('Description', 'Recognize the back-rank pattern.');
+        write('Student tasks', 'Find the check.\nExplain the reply.');
+        await pick('Problem 4');
+        expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('');
+        write('Description', 'Compare the two checks.');
+        await done();
+        cleanup();
+        await openPage();
+        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        expect(screen.getByRole('button', { name: 'Each chapter' })).toHaveAttribute(
+            'aria-pressed',
+            'true',
+        );
+        expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue(
+            'Recognize the back-rank pattern.',
+        );
+        expect(screen.getByRole('textbox', { name: 'Student tasks' })).toHaveValue(
+            'Find the check.\nExplain the reply.',
+        );
+        await pick('Problem 4');
+        expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue(
+            'Compare the two checks.',
+        );
+    });
+
+    it('keeps section instructions when milestones switch off and back on', async () => {
+        await openPage();
+        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Each section' }));
+        expect(screen.getByText('2 milestones')).toBeVisible();
+        const tasks = screen.getByRole('textbox', { name: 'Student tasks' });
+        expect(tasks).toHaveAttribute('maxlength', '2000');
+        fireEvent.change(tasks, { target: { value: 'Sketch the final position.' } });
+        fireEvent.blur(tasks);
+        fireEvent.click(screen.getByRole('button', { name: 'Off' }));
+        expect(screen.queryByRole('combobox', { name: 'Edit milestone' })).toBeNull();
+        await done();
+        cleanup();
+        await openPage();
+        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(screen.getByRole('button', { name: 'Each section' }));
+        expect(screen.getByRole('textbox', { name: 'Student tasks' })).toHaveValue(
+            'Sketch the final position.',
+        );
+    });
+
     it('renames the course from the header', async () => {
         await openPage();
 

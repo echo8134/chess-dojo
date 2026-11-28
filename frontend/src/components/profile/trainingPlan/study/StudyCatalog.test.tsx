@@ -3,6 +3,7 @@ import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudyBook, StudyItem } from './book';
 import { ItemId } from './courseEditor';
+import { polgarTask } from './overviewFixtures';
 import { StudyCatalog } from './StudyCatalog';
 
 const item = (key: string, name: string): StudyItem => ({
@@ -33,7 +34,7 @@ function renderCatalog(current: StudyItem, bookValue = book) {
         current,
         done: new Set<string>(),
         workedOn: new Set<string>(),
-        historyComplete: true,
+        historyStatus: 'complete' as const,
         onSelect: vi.fn(),
     };
     const view = renderWithIntl(<StudyCatalog {...props} />);
@@ -140,5 +141,97 @@ describe('StudyCatalog one-item chapters', () => {
             '2Geller-Spassky 1955',
         ]);
         expect(document.querySelectorAll('[aria-expanded]')).toHaveLength(0);
+    });
+});
+
+describe('course milestones in the catalog', () => {
+    afterEach(cleanup);
+    const enabled: StudyBook = {
+        ...book,
+        chapters: book.chapters.map((section, index) => ({
+            ...section,
+            milestones: {
+                mode: 'section',
+                id: String(index),
+                text: {
+                    description: 'Practice the finish',
+                    tasks: 'Find a forcing move\nTry again',
+                },
+            },
+        })),
+    };
+    const props = {
+        book: enabled,
+        current: b2,
+        done: new Set([a1.key, a2.key, b2.key]),
+        workedOn: new Set<string>(),
+        historyStatus: 'complete' as const,
+        onSelect: vi.fn(),
+    };
+
+    it('opens the current milestone, offers its first unmarked chapter and keeps Chapters available', () => {
+        renderWithIntl(<StudyCatalog {...props} />);
+        expect(screen.getByRole('tab', { name: 'Milestones', selected: true })).toBeVisible();
+        expect(screen.getByText('1 of 2 milestones')).toBeVisible();
+        expect(screen.getByText('1 of 2 chapters studied')).toBeVisible();
+        expect(screen.getByText('Practice the finish')).toBeVisible();
+        expect(screen.getByText(/Find a forcing move/)).toBeVisible();
+        expect(screen.queryByRole('checkbox')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        expect(props.onSelect).toHaveBeenLastCalledWith(b1);
+        fireEvent.click(screen.getByRole('tab', { name: 'Chapters' }));
+        expect(screen.getByText('Problem 52')).toBeVisible();
+    });
+
+    it('keeps the catalog in Chapters when part of the visible book has no milestones', () => {
+        renderWithIntl(
+            <StudyCatalog
+                {...props}
+                book={{ ...book, chapters: [enabled.chapters[0], book.chapters[1]] }}
+            />,
+        );
+        expect(screen.queryByRole('tablist')).toBeNull();
+        expect(screen.getByText('Problem 52')).toBeVisible();
+    });
+
+    it('shows the authored path without states before the full task history is available', () => {
+        renderWithIntl(<StudyCatalog {...props} historyStatus='loading' />);
+        expect(screen.getByText('2 milestones')).toBeVisible();
+        expect(
+            screen.queryByText(/chapters studied|Current milestone|Complete|Upcoming/),
+        ).toBeNull();
+    });
+
+    it('keeps an explicitly finished section and leaves other milestones untracked for logged pages', () => {
+        const taskProgress = {
+            task: { ...polgarTask, progressBarSuffix: 'Pages', startCount: 0 },
+            currentCount: 30,
+            mapping: { mapped: false, startCount: 0, unit: 'pages' },
+        };
+        const view = renderWithIntl(<StudyCatalog {...props} taskProgress={taskProgress} />);
+        expect(screen.getByText('Complete')).toBeVisible();
+        expect(screen.getByTestId('study-catalog-progress')).toHaveTextContent('4 games');
+        expect(screen.getByText('2 milestones')).toBeVisible();
+        expect(screen.queryByText(/chapters studied|Current milestone|Upcoming/)).toBeNull();
+        view.rerender(
+            <StudyCatalog
+                {...props}
+                taskProgress={taskProgress}
+                done={new Set([a1.key, a2.key, b1.key, b2.key])}
+            />,
+        );
+        expect(screen.getByText('2 of 2 milestones')).toBeVisible();
+    });
+
+    it('shows an unmarked path on a direct course visit, and hides both tabs when disabled', () => {
+        const view = renderWithIntl(<StudyCatalog {...props} browsing />);
+        expect(screen.getByText('2 milestones')).toBeVisible();
+        expect(
+            screen.queryByText(/chapters studied|Current milestone|Complete|Upcoming/),
+        ).toBeNull();
+        expect(screen.getByRole('button', { name: 'Open chapter' })).toBeVisible();
+        view.rerender(<StudyCatalog {...props} book={book} />);
+        expect(screen.queryByRole('tablist')).toBeNull();
+        expect(screen.getByText('Problem 52')).toBeVisible();
     });
 });

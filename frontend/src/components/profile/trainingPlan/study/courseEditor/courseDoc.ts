@@ -11,10 +11,12 @@
 import {
     Chapter,
     Coach,
+    countCourseMilestones,
     Course,
     CourseModule,
     CourseModuleType,
     CourseStatus,
+    isNonblankCourseText,
 } from '@/database/course';
 import deepEqual from 'deep-equal';
 import { placementChanged, possiblyMovedChapters } from './chapterPlacement';
@@ -22,6 +24,7 @@ import { familyOf } from './families';
 import {
     ITEM_TAGS,
     itemTagPatch,
+    milestoneTagPatch,
     PlanDefaults,
     readItemFacts,
     readTags,
@@ -42,6 +45,8 @@ import {
     ItemMode,
     ItemSettings,
     ItemView,
+    MILESTONE_TEXT_LIMIT,
+    MilestoneText,
     Placement,
     RebaseReport,
     SectionId,
@@ -88,6 +93,7 @@ interface Located {
     id: ItemId;
     title: string;
     settings: ItemSettings;
+    milestone?: MilestoneText;
     /**
      * The course's default mode, and the module's board orientation only while the item is not
      * self-describing. An adopted item gets no orientation, so its side cannot follow a module.
@@ -132,7 +138,7 @@ function walk(course: Course): Located[] {
         (chapter?.modules ?? []).flatMap((module, m) => {
             if (!module) return [];
             const entries = (module.pgns ?? []).flatMap((pgn, index) =>
-                isItemText(pgn) ? [{ pgn, index, facts: readItemFacts(pgn) }] : [],
+                isNonblankCourseText(pgn) ? [{ pgn, index, facts: readItemFacts(pgn) }] : [],
             );
             const base = module.name || chapter.name;
             const orientation: Side = module.boardOrientation === 'black' ? 'black' : 'white';
@@ -174,6 +180,7 @@ function walk(course: Course): Located[] {
             id,
             title: entry.facts.title ?? (selfDescribing ? '' : entry.positionalTitle),
             settings: { mode: entry.facts.mode, side: entry.facts.side },
+            milestone: entry.facts.milestone,
             defaults: selfDescribing
                 ? { mode: defaultMode }
                 : { mode: defaultMode, orientation: entry.orientation },
@@ -254,11 +261,6 @@ function adoptedPgn(item: Located): string {
     return writeTags(item.pgn, patch);
 }
 
-/** A PGN string that is an item. */
-function isItemText(pgn: unknown): pgn is string {
-    return typeof pgn === 'string' && pgn.trim() !== '';
-}
-
 /** A PGN string that holds nothing. Null and other non-strings are not blank: they stay. */
 function isBlank(pgn: unknown): boolean {
     return typeof pgn === 'string' && pgn.trim() === '';
@@ -290,6 +292,17 @@ function sideToMove(pgn: string): Side {
     return readTags(pgn).get('FEN')?.split(' ')[1] === 'b' ? 'black' : 'white';
 }
 
+function sectionMilestone(chapter: Chapter): MilestoneText | undefined {
+    if (!chapter.milestoneDescription && !chapter.milestoneTasks) return undefined;
+    return { description: chapter.milestoneDescription ?? '', tasks: chapter.milestoneTasks ?? '' };
+}
+
+function milestoneMode(course: Course) {
+    return course.milestoneMode === 'section' || course.milestoneMode === 'chapter'
+        ? course.milestoneMode
+        : undefined;
+}
+
 function parseMode(value: unknown): ItemMode | undefined {
     return ITEM_MODES.find((mode) => mode === value);
 }
@@ -309,6 +322,7 @@ export function readCourse(stored: Course): CourseOutline {
     const view = (item: Located): ItemView => ({
         id: item.id,
         key: itemKey(ref, item.id),
+        milestone: item.milestone,
         title: item.title,
         settings: item.settings,
         plan: resolvePlan(item.pgn, item.defaults),
@@ -321,6 +335,7 @@ export function readCourse(stored: Course): CourseOutline {
             name: stored.name,
             kind: COURSE_KINDS.find((kind) => kind === stored.kind),
             defaultMode: parseMode(stored.defaultMode),
+            milestoneMode: milestoneMode(stored),
             audience: stored.status === CourseStatus.Draft ? 'editors' : 'members',
             allowExport: stored.allowExport ?? false,
         },
@@ -332,6 +347,7 @@ export function readCourse(stored: Course): CourseOutline {
                           name: chapter.name,
                           items: located.filter((item) => item.chapter === c).map(view),
                           locked: isLocked(chapter),
+                          milestone: sectionMilestone(chapter),
                       },
                   ]
                 : [],
@@ -350,8 +366,8 @@ function isLocked(chapter: Chapter): boolean {
         (chapter.modules ?? []).some(
             (module) =>
                 !!module &&
-                !(module.pgns ?? []).some(isItemText) &&
-                ((module.videoUrls ?? []).some(isItemText) ||
+                !(module.pgns ?? []).some(isNonblankCourseText) &&
+                ((module.videoUrls ?? []).some(isNonblankCourseText) ||
                     (module.positions?.length ?? 0) > 0 ||
                     !!module.description?.trim() ||
                     !!module.postscript?.trim()),
@@ -624,6 +640,21 @@ export function applyOp(
 
 /** Applies `op` to `draft` in place. */
 function edit(draft: Course, op: LoggedOp): Edit {
+    const tooLong = (text?: Partial<MilestoneText>) =>
+        (text?.description?.length ?? 0) > MILESTONE_TEXT_LIMIT ||
+        (text?.tasks?.length ?? 0) > MILESTONE_TEXT_LIMIT;
+    if (
+        ('milestone' in op && tooLong(op.milestone)) ||
+        (op.type === 'addItems' && op.games.some((game) => tooLong(game.milestone)))
+    ) {
+        return {
+            ok: false,
+            error: {
+                kind: 'invalid',
+                message: `Milestone text can have at most ${MILESTONE_TEXT_LIMIT} characters per field.`,
+            },
+        };
+    }
     const chapters = draft.chapters ?? [];
     const ids = sectionIds(draft);
     const chapterOf = (section: SectionId): Chapter | undefined =>
@@ -646,6 +677,11 @@ function edit(draft: Course, op: LoggedOp): Edit {
             if (settings.audience === 'members' && draft.status === CourseStatus.Draft) {
                 draft.status = CourseStatus.Published;
             }
+            if ('milestoneMode' in settings) {
+                if (settings.milestoneMode && settings.milestoneMode !== 'off')
+                    draft.milestoneMode = settings.milestoneMode;
+                else delete draft.milestoneMode;
+            }
             if ('defaultMode' in settings) {
                 if (settings.defaultMode) draft.defaultMode = settings.defaultMode;
                 else delete draft.defaultMode;
@@ -665,6 +701,14 @@ function edit(draft: Course, op: LoggedOp): Edit {
                 draft.chapters = chapters;
             }
             return applied(op, { section, items: [] });
+        }
+        case 'setSectionMilestone': {
+            const chapter = chapterOf(op.section);
+            if (!chapter) return missingSection(op.section);
+            if (op.milestone.description !== undefined)
+                chapter.milestoneDescription = op.milestone.description;
+            if (op.milestone.tasks !== undefined) chapter.milestoneTasks = op.milestone.tasks;
+            return applied(op);
         }
         case 'renameSection': {
             const chapter = chapterOf(op.section);
@@ -707,15 +751,15 @@ function edit(draft: Course, op: LoggedOp): Edit {
             const anchor = inSection.find((item) => item.id === op.to.before);
             const first = anchor ? inSection.indexOf(anchor) : inSection.length;
             const pgns = fresh.map(({ game, id }, i) =>
-                writeTags(
-                    game.pgn,
-                    itemTagPatch({
+                writeTags(game.pgn, {
+                    ...milestoneTagPatch(game.milestone ?? {}),
+                    ...itemTagPatch({
                         id,
                         title: game.title || `${op.untitled} ${first + i + 1}`,
                         mode: game.settings.mode ?? op.defaults?.mode,
                         side: game.settings.side ?? op.defaults?.side,
                     }),
-                ),
+                }),
             );
             insert(draft, c, op.to.before, pgns, op.moduleId);
             return applied(op, created);
@@ -781,6 +825,12 @@ function edit(draft: Course, op: LoggedOp): Edit {
                     expected: pgn,
                 })),
             };
+        }
+        case 'setItemMilestone': {
+            const item = located.get(op.item);
+            if (!item) return missingItems([op.item]);
+            pgnsAt(item)[item.index] = writeTags(item.pgn, milestoneTagPatch(op.milestone));
+            return applied(op);
         }
         case 'renameItem': {
             const item = located.get(op.item);
@@ -963,6 +1013,9 @@ export function rebase(
     const report: RebaseReport = { skipped: [], overwritten: [] };
     const edited = new Set<ItemId>();
     const moved = new Set<ItemId>();
+    const milestoneItems = new Set<ItemId>();
+    const milestoneSections = new Set<SectionId>();
+    let modeEdited = false;
     for (const op of pending) {
         if (op.type === 'deleteSection') {
             // Adoption can drop a blank PGN slot or stamp a missing key in two different
@@ -990,6 +1043,10 @@ export function rebase(
             }
         }
         if (applied.type === 'addItems') for (const itemId of applied.ids) added.add(itemId);
+        if (applied.type === 'setItemMilestone') milestoneItems.add(applied.item);
+        if (applied.type === 'setSectionMilestone') milestoneSections.add(applied.section);
+        if (applied.type === 'setCourseSettings' && 'milestoneMode' in applied.settings)
+            modeEdited = true;
         if (applied.type === 'renameItem') edited.add(applied.item);
         if (applied.type === 'setItemSettings') {
             for (const id of applied.items) edited.add(id);
@@ -1001,7 +1058,45 @@ export function rebase(
         kept.push(...result.kept);
     }
 
-    if (edited.size || moved.size) {
+    type Overwrite = NonNullable<RebaseReport['overwrittenMilestones']>[number];
+    const milestones: Overwrite[] = [];
+    function compareText(
+        target: Overwrite['target'],
+        title: string,
+        original?: MilestoneText,
+        saved?: MilestoneText,
+        merged?: MilestoneText,
+    ) {
+        for (const field of ['description', 'tasks'] as const) {
+            const latest = saved?.[field] ?? '';
+            if ((original?.[field] ?? '') !== latest && (merged?.[field] ?? '') !== latest)
+                milestones.push({ target, title, field });
+        }
+    }
+    if (
+        modeEdited &&
+        milestoneMode(base) !== milestoneMode(theirs) &&
+        milestoneMode(theirs) !== milestoneMode(course)
+    ) {
+        milestones.push({ target: { kind: 'course' }, title: theirs.name, field: 'mode' });
+    }
+    if (milestoneSections.size) {
+        const original = adopt(base);
+        for (const section of milestoneSections) {
+            const before = chapterAt(original, section);
+            const latest = theirs.chapters?.[theirSections.indexOf(section)];
+            const final = chapterAt(course, section);
+            if (before && latest && final)
+                compareText(
+                    { kind: 'section', section },
+                    latest.name,
+                    sectionMilestone(before),
+                    sectionMilestone(latest),
+                    sectionMilestone(final),
+                );
+        }
+    }
+    if (edited.size || moved.size || milestoneItems.size) {
         const final = walk(course);
         const finalItems = new Map(final.map((item) => [item.id, item]));
         const origins = before.flatMap((item) => {
@@ -1010,10 +1105,18 @@ export function rebase(
         });
         const fields: FieldOverwrite[] = [];
         for (const { id, item } of origins) {
-            if (!edited.has(id)) continue;
             const latest = theirItems.get(id);
             const merged = finalItems.get(id);
-            if (latest && merged) fields.push(...overwrittenTags(item, latest, merged));
+            if (!latest || !merged) continue;
+            if (edited.has(id)) fields.push(...overwrittenTags(item, latest, merged));
+            if (milestoneItems.has(id))
+                compareText(
+                    { kind: 'item', item: id },
+                    latest.title,
+                    item.milestone,
+                    latest.milestone,
+                    merged.milestone,
+                );
         }
         if (moved.size) {
             const originalSections = sectionIds(adopt(base));
@@ -1039,6 +1142,7 @@ export function rebase(
         }
         if (fields.length) report.overwrittenFields = fields;
     }
+    if (milestones.length) report.overwrittenMilestones = milestones;
     return { course, kept, report };
 }
 
@@ -1053,6 +1157,7 @@ function namedItems(op: LoggedOp): ItemId[] {
         case 'setItemSettings':
             return op.items;
         case 'renameItem':
+        case 'setItemMilestone':
         case 'boardEdit':
             return [op.item];
         default:
@@ -1074,6 +1179,7 @@ function renameItems<T extends LoggedOp>(op: T, ids: Map<ItemId, ItemId>): T {
         case 'setItemSettings':
             return { ...op, items: op.items.map(to) };
         case 'renameItem':
+        case 'setItemMilestone':
         case 'boardEdit':
             return { ...op, item: to(op.item) };
         default:
@@ -1132,6 +1238,8 @@ const COURSE_FIELDS: Fields = {
                     name: str,
                     thumbnailFen: str,
                     thumbnailOrientation: str,
+                    milestoneDescription: omit(str),
+                    milestoneTasks: omit(str),
                     modules: {
                         shape: {
                             list: {
@@ -1177,6 +1285,8 @@ const COURSE_FIELDS: Fields = {
     defaultMode: omit(str),
     kind: omit(str),
     itemsKeyed: omit(bool),
+    milestoneMode: omit(str),
+    milestoneCount: omit(num),
 };
 
 const encoder = new TextEncoder();
@@ -1241,7 +1351,11 @@ function fieldsBytes(value: Record<string, unknown>, fields: Fields, perField: n
  * percent above this estimate, which would refuse courses the server accepts.
  */
 export function storedBytes(course: Course): number {
-    return fieldsBytes(course as unknown as Record<string, unknown>, COURSE_FIELDS, 0);
+    return fieldsBytes(
+        { ...course, milestoneCount: countCourseMilestones(course) },
+        COURSE_FIELDS,
+        0,
+    );
 }
 
 /**

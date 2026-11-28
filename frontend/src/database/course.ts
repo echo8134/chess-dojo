@@ -125,6 +125,9 @@ export interface Course {
      * without one was typed in later, and its id comes from its text, never from its position.
      */
     itemsKeyed?: boolean;
+    milestoneMode?: string;
+    /** Server-derived count of readable milestones, included in list responses. */
+    milestoneCount?: number;
 }
 
 export enum CourseStatus {
@@ -162,6 +165,31 @@ export function canOpenCourse(user: User | undefined, course: Course): boolean {
     return Boolean(user?.purchasedCourses?.[course.id]);
 }
 
+export function isNonblankCourseText(value: unknown): value is string {
+    return typeof value === 'string' && value.trim() !== '';
+}
+
+/** A section groups readable PGNs across all its modules, including legacy module types. */
+export function countCourseMilestones(course: {
+    milestoneMode?: string;
+    chapters?: ({ modules?: ({ pgns?: string[] | null } | null)[] | null } | null)[] | null;
+}): number {
+    if (course.milestoneMode !== 'chapter' && course.milestoneMode !== 'section') return 0;
+    let count = 0;
+    for (const chapter of course.chapters ?? []) {
+        for (const courseModule of chapter?.modules ?? []) {
+            const pgns = courseModule?.pgns ?? [];
+            if (course.milestoneMode === 'chapter') {
+                count += pgns.filter(isNonblankCourseText).length;
+            } else if (pgns.some(isNonblankCourseText)) {
+                count++;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
 /** A way to purchase a course. */
 export interface CoursePurchaseOption {
     /** The name of the purchase option. */
@@ -193,6 +221,8 @@ export interface CourseSellingPoint {
  * Chapter contains the information for a single course chapter.
  */
 export interface Chapter {
+    milestoneDescription?: string;
+    milestoneTasks?: string;
     /**
      * The name of the chapter.
      */

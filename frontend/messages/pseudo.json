@@ -4513,6 +4513,7 @@
             "studied": "[T] {done} of {total} studied",
             "timeOnTask": "[T] {time} on this task",
             "noTime": "[T] No time on this task yet",
+            "nextMilestone": "Up next: {title}",
             "upNext": "[T] Up next",
             "firstGame": "[T] First game",
             "openToSee": "[T] Open the study to see the first game",
@@ -4669,7 +4670,10 @@
                     "title": "the chapter title",
                     "mode": "the study mode",
                     "side": "the side the student plays",
-                    "placement": "the chapter placement"
+                    "placement": "the chapter placement",
+                    "milestoneMode": "the milestone unit",
+                    "milestoneDescription": "the milestone description",
+                    "milestoneTasks": "the student tasks"
                 },
                 "skipped": "[T] Someone else removed what it changed. Your other changes are saved.",
                 "overwritten": "[T] Your version replaced theirs in {titles}.",
@@ -4804,6 +4808,24 @@
                 "unsaved": "[T] Changes you made after the last save are still on this page. Restore edit access to finish editing.",
                 "read": "[T] Read",
                 "neverSaved": "[T] This course has no saved version."
+            },
+            "milestones": {
+                "tab": "Milestones",
+                "settings": "Milestone settings",
+                "mode": "Milestone unit",
+                "off": "Off",
+                "chapter": "Each chapter",
+                "section": "Each section",
+                "offHint": "Students see chapters without a milestone path.",
+                "chapterHint": "Studying one chapter completes a milestone.",
+                "sectionHint": "Studying every chapter in a section completes its milestone.",
+                "count": "{count, plural, one {# milestone} other {# milestones}}",
+                "edit": "Edit milestone",
+                "description": "Description",
+                "tasks": "Student tasks",
+                "tasksHelp": "One task per line.",
+                "empty": "Add a chapter to create the first milestone.",
+                "navigation": "Course management"
             }
         },
         "noMaterial": "[T] This task has no study material.",
@@ -4869,6 +4891,26 @@
             "engine": "[T] Engine",
             "playBot": "[T] Play this position against the bot",
             "analyze": "[T] Open this position in the analysis board"
+        },
+        "milestones": {
+            "catalogLabel": "Course navigation",
+            "chaptersTab": "Chapters",
+            "milestonesTab": "Milestones",
+            "count": "{done} of {total} milestones",
+            "remaining": "{count} left",
+            "current": "Current milestone",
+            "chapterProgress": "{done} of {total, plural, one {# chapter} other {# chapters}} studied",
+            "nextChapter": "Next chapter",
+            "continue": "Continue",
+            "reviewChapter": "Review chapter",
+            "openChapter": "Open chapter",
+            "complete": "Complete",
+            "upcoming": "Upcoming",
+            "earlier": "{count, plural, one {# earlier milestone} other {# earlier milestones}}",
+            "later": "{count, plural, one {# later milestone} other {# later milestones}}",
+            "task": "Study task",
+            "allComplete": "All milestones complete",
+            "total": "{count, plural, one {# milestone} other {# milestones}}"
         }
     }
 }

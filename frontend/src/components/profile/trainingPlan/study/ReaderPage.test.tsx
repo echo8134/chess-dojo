@@ -1,13 +1,16 @@
 import { User } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { courseBook } from './book';
 import {
+    cohortBook,
     cohortCourse,
     courses,
     member,
     memberAt1000,
     memberEntries,
+    najdorfTask,
     polgarPart1,
     polgarPart2,
     polgarTask,
@@ -15,13 +18,15 @@ import {
     user,
 } from './overviewFixtures';
 import { ReaderPage } from './ReaderPage';
-import { resetCourseStore } from './testCourseStore';
+import { resetCourseStore, testCourseStore } from './testCourseStore';
+import { YoursBlock } from './YoursBlock';
 
 const mocks = vi.hoisted(() => ({
     api: { listAllCourses: vi.fn(), listUserTimeline: vi.fn(), getCourse: vi.fn() },
     auth: { user: undefined as User | undefined, status: 'Authenticated' },
     requirements: [] as unknown[],
     editor: vi.fn(),
+    listMemberCoursePage: vi.fn(),
 }));
 
 vi.mock('./courseEditor', async (importOriginal) => ({
@@ -31,7 +36,7 @@ vi.mock('./courseEditor', async (importOriginal) => ({
 vi.mock('@/api/Api', () => ({ useApi: () => mocks.api }));
 vi.mock('@/api/courseApi', async (importOriginal) => ({
     ...(await importOriginal<object>()),
-    listMemberCoursePage: () => Promise.resolve({ data: { courses: null } }),
+    listMemberCoursePage: mocks.listMemberCoursePage,
 }));
 vi.mock('@/hooks/useRouter', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/auth/Auth', () => ({
@@ -63,6 +68,8 @@ vi.mock('@/components/profile/trainingPlan/CustomTaskEditor', () => ({
 }));
 
 describe('ReaderPage', () => {
+    const [cohortTask] = requirements.filter((task) => task.counts[member.dojoCohort]);
+
     beforeEach(() => {
         resetCourseStore();
         mocks.auth.user = member;
@@ -83,6 +90,7 @@ describe('ReaderPage', () => {
                 },
             }),
         );
+        mocks.listMemberCoursePage.mockReset().mockResolvedValue({ data: { courses: null } });
         mocks.editor.mockReset();
     });
 
@@ -94,6 +102,27 @@ describe('ReaderPage', () => {
         renderWithIntl(<ReaderPage />);
         await screen.findByTestId('reader-page');
     }
+
+    it('uses only summaries on both visits to a list of ordinary and paid courses', async () => {
+        const rows = Array.from({ length: 10 }, (_, index) => ({
+            course: { ...courses[0], id: String(index) },
+            inCohort: true,
+        }));
+        mocks.api.getCourse.mockImplementation((_type, id) =>
+            Promise.resolve({
+                data: { course: rows[Number(id)].course, isBlocked: Number(id) < 3 },
+            }),
+        );
+        const list = (
+            <YoursBlock studies={[]} courses={rows} onNewStudy={vi.fn()} onAddToPlan={vi.fn()} />
+        );
+        const first = renderWithIntl(list);
+        expect(await screen.findAllByTestId('reader-course-row')).toHaveLength(10);
+        first.unmount();
+        renderWithIntl(list);
+        expect(await screen.findAllByTestId('reader-course-row')).toHaveLength(10);
+        expect(mocks.api.getCourse).toHaveBeenCalledTimes(0);
+    });
 
     it('shows the cohort study, the member material, and the switch on the own cohort', async () => {
         await renderReader();
@@ -188,6 +217,273 @@ describe('ReaderPage', () => {
         expect(mocks.api.listUserTimeline).toHaveBeenCalledTimes(2);
     });
 
+    it('prefetches a shared course once for two cohort tasks', async () => {
+        mocks.requirements = [
+            cohortTask,
+            { ...cohortTask, id: 'second-study', name: 'Second study' },
+        ];
+        const response = Promise.withResolvers<{ data: { course: typeof cohortCourse } }>();
+        mocks.api.getCourse.mockImplementation((_type, id) =>
+            id === cohortCourse.id
+                ? response.promise
+                : Promise.resolve({ data: { course: cohortCourse } }),
+        );
+        await renderReader();
+        expect(
+            mocks.api.getCourse.mock.calls.filter(([, id]) => id === cohortCourse.id),
+        ).toHaveLength(1);
+        await act(async () => {
+            response.resolve({ data: { course: cohortCourse } });
+            await response.promise;
+        });
+        expect(screen.getByText('Game 1')).toBeTruthy();
+        expect(screen.getByText('Game 6')).toBeTruthy();
+    });
+
+    it('reuses a blocked part when a personal course list arrives after the cohort study', async () => {
+        const mine = {
+            ...cohortCourse,
+            type: 'MEMBER',
+            id: 'my-study',
+            name: 'Personal course',
+            milestoneMode: 'chapter',
+            milestoneCount: 6,
+        };
+        mocks.auth.user = user({
+            customTasks: [
+                {
+                    ...najdorfTask,
+                    name: 'Practice my course',
+                    material: [{ kind: 'COURSE', courseType: mine.type, courseId: mine.id }],
+                },
+            ],
+        });
+        mocks.requirements = [
+            {
+                ...cohortTask,
+                material: [
+                    ...(cohortTask.material ?? []),
+                    { kind: 'COURSE', courseType: 'OPENING', courseId: 'paid-part' },
+                ],
+            },
+        ];
+        const list = Promise.withResolvers<{ data: { courses: (typeof mine)[] } }>();
+        mocks.listMemberCoursePage.mockReturnValue(list.promise);
+        mocks.api.getCourse.mockImplementation((_type, id) =>
+            Promise.resolve({
+                data: {
+                    course: id === mine.id ? mine : cohortCourse,
+                    isBlocked: id === 'paid-part',
+                },
+            }),
+        );
+
+        await renderReader();
+        expect(await screen.findByText('Game 6')).toBeTruthy();
+        await act(async () => {
+            list.resolve({ data: { courses: [mine] } });
+            await list.promise;
+        });
+        const row = screen.getByTestId('reader-study-row');
+        expect(await within(row).findByText('0 of 6 milestones')).toBeTruthy();
+        expect(mocks.listMemberCoursePage).toHaveBeenCalledOnce();
+        expect(mocks.api.getCourse.mock.calls.map(([, id]) => String(id))).toEqual([
+            cohortCourse.id,
+            'paid-part',
+            mine.id,
+        ]);
+    });
+
+    it('keeps the next game in the accessible prefix of a set', async () => {
+        mocks.requirements = [
+            {
+                ...cohortTask,
+                material: [
+                    ...(cohortTask.material ?? []),
+                    { kind: 'COURSE', courseType: 'OPENING', courseId: 'paid-part' },
+                ],
+            },
+        ];
+        mocks.api.getCourse.mockImplementation((_type, id) =>
+            Promise.resolve({
+                data: { course: cohortCourse, isBlocked: id === 'paid-part' },
+            }),
+        );
+
+        await renderReader();
+        const tile = screen.getByTestId('reader-cohort-study');
+        await waitFor(() =>
+            expect(mocks.api.getCourse).toHaveBeenCalledWith('OPENING', 'paid-part'),
+        );
+        expect(await within(tile).findByText('Game 6')).toBeTruthy();
+    });
+
+    it('does not fetch an ordinary custom study to discover its milestone mode', async () => {
+        await renderReader();
+        await screen.findByText('Game 6');
+        expect(mocks.api.getCourse.mock.calls.map(([, id]) => String(id))).not.toContain('najdorf');
+    });
+
+    it('counts older marks and opens the first unfinished milestone by key', async () => {
+        mocks.requirements = [{ ...cohortTask, progressBarSuffix: 'Pages' }];
+        mocks.auth.user = user({});
+        const course = {
+            ...cohortCourse,
+            milestoneMode: 'section',
+            chapters: cohortCourse.chapters?.map((section, index) => ({
+                ...section,
+                milestoneDescription: `Study section ${index + 1}`,
+            })),
+        };
+        mocks.api.getCourse.mockResolvedValue({ data: { course } });
+        const items = cohortBook.chapters.map((c) => c.items[0]);
+        const firstMark = {
+            ...memberEntries[0],
+            studyInfo: {
+                items: [
+                    {
+                        key: items[0].key,
+                        name: items[0].name,
+                        at: memberEntries[0].createdAt,
+                        minutes: 1,
+                    },
+                ],
+            },
+        };
+        mocks.api.listAllCourses.mockResolvedValue([{ ...course, milestoneCount: 6 }]);
+        const older = Promise.withResolvers<{ entries: typeof memberEntries }>();
+        mocks.api.listUserTimeline.mockImplementation((_user, cursor) =>
+            cursor ? older.promise : Promise.resolve({ entries: [], lastEvaluatedKey: 'older' }),
+        );
+        await renderReader();
+        const tile = screen.getByTestId('reader-cohort-study');
+        expect(mocks.api.listUserTimeline.mock.calls).toEqual([
+            [member.username, undefined],
+            [member.username, 'older'],
+        ]);
+        expect(await within(tile).findByText('6 milestones')).toBeTruthy();
+        expect(within(tile).queryByText('Up next')).toBeNull();
+        expect(within(tile).queryByText('All milestones complete')).toBeNull();
+        await act(async () => {
+            older.resolve({ entries: [firstMark, memberEntries[0]] });
+            await older.promise;
+        });
+        expect(await within(tile).findByText('3 of 6 milestones')).toBeTruthy();
+        expect(within(tile).getByText('Study section 2')).toBeTruthy();
+        expect(within(tile).getByText('0 of 1 chapter studied')).toBeTruthy();
+        expect(within(tile).getByTestId('reader-continue').getAttribute('href')).toBe(
+            `/study/study-1500-1600?item=${encodeURIComponent(items[1].key)}`,
+        );
+    });
+
+    it('keeps the authored milestones if the optional older history page fails', async () => {
+        mocks.requirements = [cohortTask];
+        mocks.auth.user = user({});
+        const course = { ...cohortCourse, milestoneMode: 'section', milestoneCount: 6 };
+        mocks.api.listAllCourses.mockResolvedValue([course]);
+        mocks.api.getCourse.mockResolvedValue({ data: { course } });
+        const older = Promise.withResolvers<{ entries: typeof memberEntries }>();
+        mocks.api.listUserTimeline
+            .mockResolvedValueOnce({
+                entries: memberEntries,
+                lastEvaluatedKey: 'older',
+            })
+            .mockReturnValue(older.promise);
+
+        await renderReader();
+        const tile = screen.getByTestId('reader-cohort-study');
+        expect(await within(tile).findByText('6 milestones')).toBeTruthy();
+        await act(async () => {
+            older.reject(new Error('unavailable'));
+            await older.promise.catch(() => undefined);
+        });
+        expect(screen.getByTestId('reader-cohort-study')).toContainElement(tile);
+        expect(within(tile).getByText('6 milestones')).toBeTruthy();
+        expect(within(tile).queryByText('Up next')).toBeNull();
+        expect(mocks.api.listUserTimeline).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps earlier history unread when logged pages cannot identify a milestone', async () => {
+        mocks.requirements = [{ ...cohortTask, progressBarSuffix: 'Pages' }];
+        const course = { ...cohortCourse, milestoneMode: 'chapter' };
+        mocks.api.listAllCourses.mockResolvedValue([{ ...course, milestoneCount: 6 }]);
+        mocks.api.getCourse.mockResolvedValue({ data: { course } });
+        mocks.api.listUserTimeline
+            .mockResolvedValueOnce({
+                entries: memberEntries,
+                lastEvaluatedKey: 'older',
+            })
+            .mockResolvedValue({ entries: [] });
+
+        await renderReader();
+        const tile = screen.getByTestId('reader-cohort-study');
+        expect(await within(tile).findByText('6 milestones')).toBeTruthy();
+        expect(within(tile).getByText('5 of 22 pages')).toBeTruthy();
+        expect(mocks.api.listUserTimeline).toHaveBeenCalledOnce();
+    });
+
+    it('updates the milestone card when a saved course changes while the overview is open', async () => {
+        mocks.requirements = requirements.filter((r) => r.counts['1500-1600']);
+        mocks.auth.user = user({});
+        await renderReader();
+        const tile = screen.getByTestId('reader-cohort-study');
+        await within(tile).findByText('Game 6');
+        mocks.api.getCourse.mockResolvedValue({
+            data: {
+                course: {
+                    ...cohortCourse,
+                    revision: 'milestone-save',
+                    milestoneMode: 'chapter',
+                },
+            },
+        });
+        await testCourseStore.refresh(mocks.api, cohortCourse);
+        expect(await within(tile).findByText('2 of 6 milestones')).toBeTruthy();
+    });
+
+    it('shows an untracked path on an unassigned course and task marks on a custom study', async () => {
+        mocks.api.listAllCourses.mockResolvedValue(
+            courses.map((c) =>
+                c.id === 'french' || c.id === 'najdorf' ? { ...c, milestoneCount: 6 } : c,
+            ),
+        );
+        mocks.api.getCourse.mockResolvedValue({
+            data: { course: { ...cohortCourse, milestoneMode: 'chapter' } },
+        });
+        await renderReader();
+        const row = screen.getAllByTestId('reader-course-row')[0];
+        expect(await within(row).findByText('6 milestones')).toBeTruthy();
+        expect(mocks.api.getCourse.mock.calls.filter(([, id]) => id === 'french')).toHaveLength(0);
+        const custom = screen
+            .getAllByTestId('reader-study-row')
+            .find((r) => r.textContent?.includes('Najdorf'));
+        if (!custom) throw new Error('Missing custom study');
+        expect(await within(custom).findByText('0 of 6 milestones')).toBeTruthy();
+        const first = cohortBook.chapters[0].items[0];
+        expect(
+            within(custom).getByRole('link', { name: `Up next: ${first.name}` }),
+        ).toHaveAttribute('href', `/study/najdorf-task?item=${encodeURIComponent(first.key)}`);
+    });
+
+    it('removes the milestone summary when a listed course becomes unavailable', async () => {
+        const course = {
+            ...cohortCourse,
+            ...courses.find((c) => c.id === 'french'),
+            milestoneMode: 'chapter',
+        };
+        mocks.api.listAllCourses.mockResolvedValue(
+            courses.map((c) => (c.id === 'french' ? { ...c, milestoneCount: 6 } : c)),
+        );
+        mocks.api.getCourse.mockResolvedValue({ data: { course } });
+        await renderReader();
+        const row = screen.getAllByTestId('reader-course-row')[0];
+        expect(await within(row).findByText('6 milestones')).toBeTruthy();
+        const error = { isAxiosError: true, response: { status: 404 } };
+        mocks.api.getCourse.mockRejectedValue(error);
+        await expect(testCourseStore.refresh(mocks.api, course)).rejects.toEqual(error);
+        await waitFor(() => expect(within(row).queryByTestId('milestone-strip')).toBeNull());
+    });
+
     it('keeps courses outside the cohort behind a switch', async () => {
         await renderReader();
         fireEvent.click(screen.getByTestId('reader-show-outside'));
@@ -215,7 +511,7 @@ describe('ReaderPage', () => {
             mocks.api.getCourse.mock.calls.filter(([, id]) => String(id).startsWith('polgar-'))
                 .length;
 
-        it('reads parts only as far as the pointer and names the next position', async () => {
+        it('keeps the ordinary exercise pointer when no part defines milestones', async () => {
             mocks.auth.user = memberAt1000;
             mocks.requirements = [...requirements, polgarTask];
             await renderReader();
@@ -224,11 +520,72 @@ describe('ReaderPage', () => {
                 .find((el) => el.textContent?.includes('Polgar'));
             if (!tile) throw new Error('no Polgar tile');
             expect(within(tile).getByText('114 of 344 exercises')).toBeTruthy();
+            expect(within(tile).queryByText('Nothing studied yet')).toBeNull();
             expect(within(tile).getByText('Continue at exercise 421')).toBeTruthy();
             expect(within(tile).getByText('Solve Polgar M2s through Problem 650')).toBeTruthy();
             await waitFor(() => expect(polgarCalls()).toBe(1));
             expect(within(tile).getByTestId('reader-continue').getAttribute('href')).toBe(
                 '/study/polgar',
+            );
+        });
+
+        it('honors out-of-order marks when milestones span both parts of a workbook', async () => {
+            const task = { ...polgarTask, counts: { '1000-1100': 650 } };
+            const book = courseBook(polgarPart2);
+            const late = book.chapters[0].items[10];
+            mocks.auth.user = user({
+                dojoCohort: '1000-1100',
+                progress: {
+                    polgar: {
+                        requirementId: 'polgar',
+                        counts: { ALL_COHORTS: 432 },
+                        minutesSpent: {},
+                        updatedAt: '',
+                    },
+                },
+            });
+            mocks.requirements = [task];
+            mocks.api.listUserTimeline.mockResolvedValue({
+                entries: [
+                    {
+                        requirementId: 'polgar',
+                        createdAt: '2026-08-10',
+                        studyInfo: {
+                            items: [
+                                {
+                                    key: late.key,
+                                    name: late.name,
+                                    at: '2026-08-10',
+                                    minutes: 1,
+                                },
+                            ],
+                        },
+                    },
+                ],
+            });
+            mocks.api.listAllCourses.mockResolvedValue(
+                [polgarPart1, polgarPart2].map((part) => ({
+                    ...part,
+                    milestoneCount: 1,
+                    milestoneMode: 'section',
+                })),
+            );
+            mocks.api.getCourse.mockImplementation((_type, id) =>
+                Promise.resolve({
+                    data: {
+                        course: {
+                            ...(id === 'polgar-1' ? polgarPart1 : polgarPart2),
+                            milestoneMode: 'section',
+                        },
+                    },
+                }),
+            );
+            await renderReader();
+            const next = await screen.findByTestId('overview-next-milestone');
+            expect(next).toHaveTextContent('2 of 220 chapters studied');
+            expect(within(next).getByRole('link')).toHaveAttribute(
+                'href',
+                `/study/polgar?item=${encodeURIComponent(book.chapters[0].items[1].key)}`,
             );
         });
 

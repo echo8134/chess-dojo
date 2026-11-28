@@ -32,7 +32,7 @@ export type {
     NewResult,
     OpenResult,
 } from './editor';
-export { COURSE_KINDS, ITEM_MODES } from './model';
+export { COURSE_KINDS, ITEM_MODES, MILESTONE_TEXT_LIMIT } from './model';
 export type {
     ApplyResult,
     Audience,
@@ -50,6 +50,8 @@ export type {
     ItemPlan,
     ItemSettings,
     ItemView,
+    MilestoneMode,
+    MilestoneText,
     MoveTexts,
     NewGame,
     PgnImport,

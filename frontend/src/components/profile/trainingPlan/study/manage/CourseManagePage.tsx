@@ -11,6 +11,7 @@ import LoadingPage from '@/loading/LoadingPage';
 import { ArrowBack, Check, Visibility } from '@mui/icons-material';
 import {
     Alert,
+    Box,
     Button,
     Container,
     Dialog,
@@ -19,6 +20,8 @@ import {
     DialogContentText,
     DialogTitle,
     Stack,
+    Tab,
+    Tabs,
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
@@ -41,6 +44,7 @@ import {
     EditError,
     EditOp,
     ItemId,
+    SectionId,
 } from '../courseEditor';
 import { AddChaptersDialog } from './AddChaptersDialog';
 import { CommitField, DraftCounter, FieldDraft } from './CommitField';
@@ -48,13 +52,14 @@ import { ContentsCard } from './ContentsCard';
 import { Actions, CourseNotice, NoticeAlert, saveLabel } from './CourseNotice';
 import { DeleteCourseButton } from './DeleteCourseButton';
 import { LinkButton } from './LinkButton';
+import { MilestoneSettingsCard } from './MilestoneSettingsCard';
 import { SelectedItemCard } from './SelectedItemCard';
 import { retire } from './sessionHandoff';
 import { SettingsCard } from './SettingsCard';
 import { useCourseSession, useEditorState } from './useCourseSession';
 
 const OVERVIEW = '/study';
-const COURSE_NAME = Symbol('course name');
+type FieldTarget = 'course' | { item: ItemId } | { section: SectionId };
 
 /** The management page of one course: its contents, its settings and the selected item. */
 export function CourseManagePage({ courseRef }: { courseRef: CourseRef }) {
@@ -89,6 +94,7 @@ function ManageView({ editor }: { editor: CourseEditor }) {
     const [current, setCurrent] = useState<ItemId>();
     const [checked, setChecked] = useState<ItemId[]>([]);
     const [adding, setAdding] = useState(false);
+    const [tab, setTab] = useState<'chapters' | 'milestones'>('chapters');
     const [refusal, setRefusal] = useState<EditError>();
     const deleting = useRef<ReturnType<typeof deleteCourse>>(undefined);
     const [readerFailure, setReaderFailure] = useState<'notFound' | 'blocked' | 'unavailable'>();
@@ -146,35 +152,50 @@ function ManageView({ editor }: { editor: CourseEditor }) {
         return result;
     };
     // Moving focus into the leave dialog must not submit the text it offers to discard.
-    const commitTitle = (op: EditOp) => !asking && editable && apply(op).ok;
+    const commitField = (op: EditOp) => !asking && editable && apply(op).ok;
 
-    const [titles, setTitles] = useState(new Map<ItemId | typeof COURSE_NAME, string>());
-    const removed = [...titles.keys()].filter(
-        (key): key is ItemId => key !== COURSE_NAME && !present.has(key),
+    const [fieldDrafts, setFieldDrafts] = useState(
+        new Map<string, { target: FieldTarget; text: string }>(),
     );
-    if (removed.length) {
-        const remaining = new Map(titles);
-        for (const id of removed) remaining.delete(id);
-        setTitles(remaining);
-        setRefusal({ kind: 'missingItem', item: removed[0] });
-    }
-    const draftFor = (key: ItemId | typeof COURSE_NAME): FieldDraft => ({
-        text: titles.get(key),
-        change: (text) =>
-            setTitles((old) => {
-                if (old.get(key) === text) return old;
-                const updated = new Map(old);
-                if (text === undefined) updated.delete(key);
-                else updated.set(key, text);
-                return updated;
-            }),
+    const removed = [...fieldDrafts].filter(([, { target }]) => {
+        if (target === 'course') return false;
+        return 'item' in target
+            ? !present.has(target.item)
+            : !outline.sections.some((section) => section.id === target.section);
     });
+    if (removed.length) {
+        const remaining = new Map(fieldDrafts);
+        for (const [key] of removed) remaining.delete(key);
+        setFieldDrafts(remaining);
+        const { target } = removed[0][1];
+        if (target !== 'course') {
+            setRefusal(
+                'item' in target
+                    ? { kind: 'missingItem', ...target }
+                    : { kind: 'missingSection', ...target },
+            );
+        }
+    }
+    const draftFor = (target: FieldTarget, field: 'name' | 'description' | 'tasks'): FieldDraft => {
+        const key = JSON.stringify([target, field]);
+        return {
+            text: fieldDrafts.get(key)?.text,
+            change: (text) =>
+                setFieldDrafts((old) => {
+                    if (old.get(key)?.text === text) return old;
+                    const updated = new Map(old);
+                    if (text === undefined) updated.delete(key);
+                    else updated.set(key, { target, text });
+                    return updated;
+                }),
+        };
+    };
     const [dialogDrafts, setDialogDrafts] = useState(0);
     const countDraft = useCallback(() => {
         setDialogDrafts((n) => n + 1);
         return () => setDialogDrafts((n) => n - 1);
     }, []);
-    const drafts = titles.size + dialogDrafts;
+    const drafts = fieldDrafts.size + dialogDrafts;
     const shown = drafts > 0 && save.status === 'saved' ? { status: 'unsaved' as const } : save;
     const label = saveLabel(t, shown);
     const unsaved = shown.status !== 'saved';
@@ -340,10 +361,10 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                 {header(
                     <CommitField
                         variant='standard'
-                        fieldDraft={draftFor(COURSE_NAME)}
+                        fieldDraft={draftFor('course', 'name')}
                         value={outline.settings.name}
                         onCommit={(name) =>
-                            commitTitle({ type: 'setCourseSettings', settings: { name } })
+                            commitField({ type: 'setCourseSettings', settings: { name } })
                         }
                         placeholder={t('untitled')}
                         autoFocus={!outline.settings.name}
@@ -404,15 +425,48 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                             onDismissRefusal={() => setRefusal(undefined)}
                             onDiscard={discard}
                         />
-                        <ContentsCard
-                            outline={outline}
-                            current={currentItem?.id}
-                            onSelectItem={setCurrent}
-                            checked={checkedHere}
-                            onCheck={setChecked}
-                            onAddChapters={() => setAdding(true)}
-                            apply={apply}
-                        />
+                        <Tabs
+                            value={tab}
+                            onChange={(_, next: typeof tab) => setTab(next)}
+                            aria-label={t('milestones.navigation')}
+                            sx={{ borderBottom: 1, borderColor: 'divider' }}
+                        >
+                            <Tab
+                                id='manage-chapters-tab'
+                                aria-controls='manage-content'
+                                value='chapters'
+                                label={t('contents.title')}
+                            />
+                            <Tab
+                                id='manage-milestones-tab'
+                                aria-controls='manage-content'
+                                value='milestones'
+                                label={t('milestones.tab')}
+                            />
+                        </Tabs>
+                        <Box
+                            role='tabpanel'
+                            id='manage-content'
+                            aria-labelledby={`manage-${tab}-tab`}
+                        >
+                            {tab === 'chapters' ? (
+                                <ContentsCard
+                                    outline={outline}
+                                    current={currentItem?.id}
+                                    onSelectItem={setCurrent}
+                                    checked={checkedHere}
+                                    onCheck={setChecked}
+                                    onAddChapters={() => setAdding(true)}
+                                    apply={apply}
+                                />
+                            ) : (
+                                <MilestoneSettingsCard
+                                    outline={outline}
+                                    apply={commitField}
+                                    draftFor={draftFor}
+                                />
+                            )}
+                        </Box>
                     </Stack>
                     <Stack sx={{ gap: 2, width: { xs: 1, md: 380 }, flexShrink: 0 }}>
                         <SettingsCard
@@ -421,11 +475,11 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                             onDelete={deleteUser && (() => removeCourse(deleteUser))}
                             onDeleted={discard}
                         />
-                        {currentItem && (
+                        {currentItem && tab === 'chapters' && (
                             <SelectedItemCard
                                 item={currentItem}
-                                fieldDraft={draftFor(currentItem.id)}
-                                apply={commitTitle}
+                                fieldDraft={draftFor({ item: currentItem.id }, 'name')}
+                                apply={commitField}
                                 readerHref={readerHref}
                                 onFollow={follow}
                             />

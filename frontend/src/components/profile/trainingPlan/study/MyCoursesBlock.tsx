@@ -15,6 +15,7 @@ import {
     listMyCourses,
     newCourse,
 } from './courseEditor';
+import { CourseMilestones } from './CourseMilestones';
 import { DeleteCourseButton } from './manage/DeleteCourseButton';
 import { handOver } from './manage/sessionHandoff';
 
@@ -23,12 +24,17 @@ const readerHref = (ref: CourseRef) => `/study/course/${ref.type}/${ref.id}`;
 /** The server refuses a member's new course past this many of their own. Admins have no limit. */
 const MEMBER_COURSE_LIMIT = 20;
 
-/** The member's own courses, with a way to start a new one. */
-export function MyCoursesBlock({ user }: { user: User }) {
-    return <AccountCourses key={user.username} user={user} />;
+interface MyCoursesProps {
+    user: User;
+    onCoursesLoaded?: (courses: CourseSummary[]) => void;
 }
 
-function AccountCourses({ user }: { user: User }) {
+/** The member's own courses, with a way to start a new one. */
+export function MyCoursesBlock(props: MyCoursesProps) {
+    return <AccountCourses key={props.user.username} {...props} />;
+}
+
+function AccountCourses({ user, onCoursesLoaded }: MyCoursesProps) {
     const t = useTranslations('study.overview');
     const api = useApi();
     const router = useRouter();
@@ -45,6 +51,10 @@ function AccountCourses({ user }: { user: User }) {
             cancelled = true;
         };
     }, [listDeps]);
+
+    useEffect(() => {
+        if (Array.isArray(courses)) onCoursesLoaded?.(courses);
+    }, [courses, onCoursesLoaded]);
 
     if (!courses) return null;
     if (courses !== 'failed' && courses.length === 0 && !canCreate) return null;
@@ -132,6 +142,12 @@ function AccountCourses({ user }: { user: User }) {
                                             : t('private')}
                                     </Typography>
                                 </Stack>
+                                {!!course.milestoneCount && (
+                                    <CourseMilestones
+                                        {...course.ref}
+                                        count={course.milestoneCount}
+                                    />
+                                )}
                             </Stack>
                             {canEditCourse(user, {
                                 ...course.ref,

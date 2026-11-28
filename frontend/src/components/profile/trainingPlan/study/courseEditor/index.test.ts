@@ -14,6 +14,7 @@ describe('the public surface', () => {
         expect(Object.keys(courseEditor).sort()).toEqual([
             'COURSE_KINDS',
             'ITEM_MODES',
+            'MILESTONE_TEXT_LIMIT',
             'blankGame',
             'canCreateCourse',
             'canEditCourse',

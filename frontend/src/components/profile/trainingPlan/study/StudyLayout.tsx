@@ -5,9 +5,11 @@ import { useTranslations } from 'next-intl';
 import { ReactNode, useEffect, useState } from 'react';
 
 export interface StudyLayoutProps {
-    /** Renders the catalog, with a collapse callback only where the catalog can collapse. */
-    catalog: (onCollapse?: () => void) => ReactNode;
+    /** The desktop catalog can collapse. The drawer closes when a selection opens the board. */
+    catalog: (onCollapse?: () => void, onNavigate?: () => void) => ReactNode;
     catalogOpen: boolean;
+    /** A milestone path has tabs and disclosures to operate inside the drawer. */
+    hasMilestones?: boolean;
     onToggleCatalog: () => void;
     /** The board area. */
     children: ReactNode;
@@ -20,11 +22,19 @@ const COLLAPSED_WIDTH = 36;
  * The catalog beside the board area at the medium breakpoint and up, or a drawer below it.
  * The board sizes itself to the window. The catalog stretches to the same row height.
  */
-export function StudyLayout({ catalog, catalogOpen, onToggleCatalog, children }: StudyLayoutProps) {
+export function StudyLayout({
+    catalog,
+    catalogOpen,
+    hasMilestones,
+    onToggleCatalog,
+    children,
+}: StudyLayoutProps) {
     const t = useTranslations('study.catalog');
     const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up('md'));
     const light = useLightMode();
     const [drawerOpen, setDrawerOpen] = useState(false);
+
+    const closeDrawer = () => setDrawerOpen(false);
 
     // The board refits to its parent only on a window resize event, so dispatch one on toggle.
     useEffect(() => {
@@ -43,12 +53,16 @@ export function StudyLayout({ catalog, catalogOpen, onToggleCatalog, children }:
                             <MenuOpen />
                         </IconButton>
                     </Stack>
-                    <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)}>
+                    <Drawer
+                        open={drawerOpen}
+                        onClose={closeDrawer}
+                        sx={(theme) => ({ zIndex: theme.zIndex.modal + 1 })}
+                    >
                         <Stack
                             sx={{ width: CATALOG_WIDTH, height: 1 }}
-                            onClick={() => setDrawerOpen(false)}
+                            onClick={hasMilestones ? undefined : closeDrawer}
                         >
-                            {catalog()}
+                            {catalog(undefined, hasMilestones ? closeDrawer : undefined)}
                         </Stack>
                     </Drawer>
                 </>

@@ -50,7 +50,7 @@ export function CommitField({ value, onCommit, fieldDraft, ...props }: CommitFie
             }
             onBlur={commit}
             onKeyDown={(event) => {
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' && !props.multiline) {
                     (event.target as HTMLElement).blur();
                 } else if (event.key === 'Escape') {
                     change(undefined);

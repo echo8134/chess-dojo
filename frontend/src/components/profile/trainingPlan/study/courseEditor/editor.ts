@@ -467,6 +467,12 @@ function createSession(
             skipped: [...report.skipped, ...added.skipped],
             overwritten: [...report.overwritten, ...added.overwritten],
         };
+        if (added.overwrittenMilestones?.length) {
+            report.overwrittenMilestones = [
+                ...(report.overwrittenMilestones ?? []),
+                ...added.overwrittenMilestones,
+            ];
+        }
         if (added.overwrittenFields?.length) {
             report.overwrittenFields = [
                 ...(report.overwrittenFields ?? []),
@@ -907,7 +913,8 @@ function hasEntries(report: RebaseReport): boolean {
     return !!(
         report.skipped.length ||
         report.overwritten.length ||
-        report.overwrittenFields?.length
+        report.overwrittenFields?.length ||
+        report.overwrittenMilestones?.length
     );
 }
 
@@ -919,6 +926,10 @@ function reportDifference(next: RebaseReport, shown: RebaseReport): RebaseReport
     return {
         skipped: added(next.skipped, shown.skipped),
         overwritten: next.overwritten.filter((item) => !shown.overwritten.includes(item)),
+        overwrittenMilestones: added(
+            next.overwrittenMilestones ?? [],
+            shown.overwrittenMilestones ?? [],
+        ),
         overwrittenFields: added(next.overwrittenFields ?? [], shown.overwrittenFields ?? []),
     };
 }

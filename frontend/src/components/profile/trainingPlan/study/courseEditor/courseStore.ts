@@ -14,6 +14,8 @@ import { CourseRef } from './model';
 
 type CourseReader = Pick<CourseApiContextType, 'getCourse'>;
 
+type Listener = (course: Course | undefined) => void;
+
 export interface CourseStore {
     /**
      * As `loadCourse` today: the held course, or one request. A blocked course is not held.
@@ -35,7 +37,11 @@ export interface CourseStore {
      * store or reads the course again. Item keys are stable, so the open item, the done marks
      * and the working copies still match.
      */
-    subscribe(ref: CourseRef, listener: () => void): () => void;
+    subscribe(
+        ref: CourseRef,
+        listener: Listener,
+        options?: { refreshOnVisible?: boolean; notifyOnFirstRead?: boolean },
+    ): () => void;
 }
 
 /** The store as the editing session sees it: it also puts what a save returned. */
@@ -103,7 +109,10 @@ export function createCourseStore(
 ): WritableCourseStore {
     const now = options.now ?? Date.now;
     const entries = new Map<string, Entry>();
-    const listeners = new Map<string, Set<{ listener: () => void }>>();
+    const listeners = new Map<
+        string,
+        Set<{ listener: Listener; refreshOnVisible: boolean; notifyOnFirstRead: boolean }>
+    >();
     const keyOf = (ref: CourseRef) => `${ref.type}/${ref.id}`;
     let sequence = 0;
     // The latest reader API a caller handed in. Every held course is refreshed through it,
@@ -123,10 +132,11 @@ export function createCourseStore(
         visibility?.onVisible(onVisible);
     }
 
-    function tell(key: string) {
+    function tell(key: string, course: Course | undefined, firstRead: boolean) {
         for (const subscription of listeners.get(key) ?? []) {
+            if (firstRead && !subscription.notifyOnFirstRead) continue;
             try {
-                subscription.listener();
+                subscription.listener(course);
             } catch (error) {
                 logger.error?.('The course store caught an error', error);
             }
@@ -149,7 +159,11 @@ export function createCourseStore(
             held: course && { course, fetchedAt: now() },
         });
         const old = previous?.held?.course;
-        if (old ? !course || !sameVersion(old, course) : change.kind === 'save') tell(key);
+        if (old ? !course || !sameVersion(old, course) : change.kind === 'save') {
+            tell(key, course, false);
+        } else if (!old && (!previous || course)) {
+            tell(key, course, true);
+        }
         return true;
     }
 
@@ -197,7 +211,11 @@ export function createCourseStore(
 
     function onVisible() {
         for (const [key, { held }] of entries) {
-            if (held && listeners.get(key)?.size && now() - held.fetchedAt >= STALE_MS) {
+            if (
+                held &&
+                now() - held.fetchedAt >= STALE_MS &&
+                Array.from(listeners.get(key) ?? []).some((s) => s.refreshOnVisible)
+            ) {
                 refreshQuietly(held.course);
             }
         }
@@ -245,11 +263,15 @@ export function createCourseStore(
             await fetchInto(api, ref);
         },
 
-        subscribe(ref, listener) {
+        subscribe(ref, listener, options) {
             wire();
             const key = keyOf(ref);
             const set = listeners.get(key) ?? new Set();
-            const subscription = { listener };
+            const subscription = {
+                listener,
+                refreshOnVisible: options?.refreshOnVisible ?? true,
+                notifyOnFirstRead: options?.notifyOnFirstRead ?? false,
+            };
             set.add(subscription);
             listeners.set(key, set);
             return () => set.delete(subscription);
@@ -309,7 +331,7 @@ const tabStore = createCourseStore();
 export const courseStore: CourseStore = {
     load: (api, ref) => tabStore.load(api, ref),
     refresh: (api, ref) => tabStore.refresh(api, ref),
-    subscribe: (ref, listener) => tabStore.subscribe(ref, listener),
+    subscribe: (ref, listener, options) => tabStore.subscribe(ref, listener, options),
 };
 
 /**

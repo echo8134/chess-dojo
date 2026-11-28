@@ -200,6 +200,23 @@ describe('refresh', () => {
         expect((await store.load(api, REF)).course.name).toBe('Saved');
     });
 
+    it('lets an overview observe saved edits without refreshing an ordinary prefetched course', async () => {
+        const { api, server } = fixture();
+        let time = 0;
+        const visibility = visibilityHub();
+        const store = createCourseStore({ channel: null, visibility, now: () => time });
+        const { course } = await store.load(api, REF);
+        const listener = vi.fn();
+        store.subscribe(REF, listener, { refreshOnVisible: false });
+        time = 5 * 60_000;
+        visibility.show();
+        await flush();
+        expect(server.requests).toHaveLength(1);
+
+        store.put({ ...course, name: 'Edited', revision: 'new' }, store.mark());
+        expect(listener).toHaveBeenCalledOnce();
+    });
+
     it('refreshes a watched course when the tab becomes visible and its copy is five minutes old', async () => {
         const { server, api, saveElsewhere } = fixture();
         let time = 0;

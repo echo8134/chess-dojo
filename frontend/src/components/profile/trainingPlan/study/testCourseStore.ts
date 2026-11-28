@@ -12,7 +12,7 @@ let store = fresh();
 export const testCourseStore: CourseStore = {
     load: (api, ref) => store.load(api, ref),
     refresh: (api, ref) => store.refresh(api, ref),
-    subscribe: (ref, listener) => store.subscribe(ref, listener),
+    subscribe: (ref, listener, options) => store.subscribe(ref, listener, options),
 };
 
 /** Empties the store, as a page load does. */

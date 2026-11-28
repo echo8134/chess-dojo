@@ -16,20 +16,26 @@ import {
     ListItemButton,
     ListItemText,
     Stack,
+    Tab,
+    Tabs,
     Tooltip,
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { itemsOf, StudyBook, StudyChapter, StudyItem } from './book';
 import { scrollDelta } from './catalogScroll';
+import { buildMilestones, taskMilestonePath, type TaskMilestoneProgress } from './milestoneModel';
+import { MilestonePath } from './milestones';
+import type { StudySessionState } from './useStudy';
 
 export interface StudyCatalogProps {
     book: StudyBook;
     current: StudyItem;
-    done: Set<string>;
+    done: ReadonlySet<string>;
     workedOn: Set<string>;
-    historyComplete: boolean;
+    historyStatus: StudySessionState['historyStatus'];
+    taskProgress?: TaskMilestoneProgress;
     /** Show the total number of games without a completion count. */
     browsing?: boolean;
     /** The count's unit of a workbook, used in the header. Empty for a set. */
@@ -51,7 +57,8 @@ export function StudyCatalog({
     current,
     done,
     workedOn,
-    historyComplete,
+    historyStatus,
+    taskProgress,
     browsing = false,
     unit,
     targetReached,
@@ -61,6 +68,17 @@ export function StudyCatalog({
     onFinishEditing,
 }: StudyCatalogProps) {
     const t = useTranslations('study');
+    const historyComplete = historyStatus === 'complete';
+    const milestones = useMemo(
+        () =>
+            taskProgress && !browsing
+                ? taskMilestonePath(book, taskProgress, done, historyComplete)
+                : buildMilestones(book, browsing || !historyComplete ? undefined : done),
+        [book, browsing, done, historyComplete, taskProgress],
+    );
+    const catalogId = useId();
+    const [tab, setTab] = useState<'chapters' | 'milestones'>('milestones');
+    const showPath = !!milestones && tab === 'milestones';
     const total = book.chapters.reduce((n, chapter) => n + chapter.items.length, 0);
     const doneIn = (chapter: StudyChapter) =>
         chapter.items.filter((item) => done.has(item.key)).length;
@@ -85,7 +103,7 @@ export function StudyCatalog({
     // early, and the observer below runs the retry once the list has a height.
     const pendingRef = useRef(false);
     const frameRef = useRef(0);
-    const revealCurrent = () => {
+    const revealCurrent = useCallback(function reveal() {
         const list = listRef.current;
         const row = rowRef.current;
         if (!list || !row) return;
@@ -93,7 +111,7 @@ export function StudyCatalog({
             pendingRef.current = true;
             cancelAnimationFrame(frameRef.current);
             frameRef.current = requestAnimationFrame(() => {
-                if (pendingRef.current) revealCurrent();
+                if (pendingRef.current) reveal();
             });
             return;
         }
@@ -103,8 +121,8 @@ export function StudyCatalog({
             rowHeight: row.offsetHeight,
             listHeight: list.clientHeight,
         });
-    };
-    useEffect(revealCurrent, [current.key]);
+    }, []);
+    useEffect(revealCurrent, [current.key, showPath, revealCurrent]);
     useEffect(() => {
         const list = listRef.current;
         if (!list || typeof ResizeObserver === 'undefined') return;
@@ -116,7 +134,7 @@ export function StudyCatalog({
             observer.disconnect();
             cancelAnimationFrame(frameRef.current);
         };
-    }, []);
+    }, [showPath, revealCurrent]);
 
     const numbers = new Map(itemsOf(book).map((item, index) => [item.key, index + 1]));
     const row = (item: StudyItem) => {
@@ -247,9 +265,11 @@ export function StudyCatalog({
                     >
                         {browsing
                             ? t('catalog.browsing', { total })
-                            : unit
-                              ? t('catalog.studiedUnit', { done: doneCount, total, unit })
-                              : t('catalog.studied', { done: doneCount, total })}
+                            : milestones && milestones.completed === undefined
+                              ? t('overview.games', { count: total })
+                              : unit
+                                ? t('catalog.studiedUnit', { done: doneCount, total, unit })
+                                : t('catalog.studied', { done: doneCount, total })}
                     </Typography>
                     {onFinishEditing && (
                         <Button
@@ -275,7 +295,7 @@ export function StudyCatalog({
                         </Tooltip>
                     )}
                 </Stack>
-                {!historyComplete && (
+                {historyStatus === 'loading' && (
                     <Typography variant='caption' sx={{ color: 'text.secondary' }}>
                         {t('catalog.historyLoading')}
                     </Typography>
@@ -295,13 +315,48 @@ export function StudyCatalog({
                     </Typography>
                 )}
             </Stack>
-            <List
-                ref={listRef}
-                disablePadding
-                sx={{ flexGrow: 1, minHeight: 0, overflowY: 'auto' }}
+            {milestones && (
+                <Tabs
+                    value={tab}
+                    onChange={(_, next: typeof tab) => setTab(next)}
+                    variant='fullWidth'
+                    aria-label={t('milestones.catalogLabel')}
+                    sx={{ flexShrink: 0, borderBottom: 1, borderColor: 'divider' }}
+                >
+                    <Tab
+                        value='chapters'
+                        id={`${catalogId}-chapters`}
+                        aria-controls={`${catalogId}-panel`}
+                        label={t('milestones.chaptersTab')}
+                    />
+                    <Tab
+                        value='milestones'
+                        id={`${catalogId}-milestones`}
+                        aria-controls={`${catalogId}-panel`}
+                        label={t('milestones.milestonesTab')}
+                    />
+                </Tabs>
+            )}
+            <Stack
+                id={milestones ? `${catalogId}-panel` : undefined}
+                role={milestones ? 'tabpanel' : undefined}
+                aria-labelledby={milestones ? `${catalogId}-${tab}` : undefined}
+                sx={{ minHeight: 0, flexGrow: 1 }}
             >
-                {book.chapters.map(chapter)}
-            </List>
+                {showPath ? (
+                    <Box sx={{ p: 2, overflowY: 'auto' }}>
+                        <MilestonePath model={milestones} currentItem={current} onOpen={onSelect} />
+                    </Box>
+                ) : (
+                    <List
+                        ref={listRef}
+                        disablePadding
+                        sx={{ flexGrow: 1, minHeight: 0, overflowY: 'auto' }}
+                    >
+                        {book.chapters.map(chapter)}
+                    </List>
+                )}
+            </Stack>
         </Stack>
     );
 }

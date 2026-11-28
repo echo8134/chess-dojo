@@ -18,6 +18,7 @@ import { DateTime } from 'luxon';
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { canEditCourse } from './courseEditor';
+import { MilestoneStrip } from './milestones';
 import { CohortStudy } from './overview';
 import { singularUnit } from './selectors';
 
@@ -70,6 +71,7 @@ function ManageButton({ study, user }: { study: CohortStudy; user?: User }) {
 
 export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: User }) {
     const t = useTranslations('study.overview');
+    const tMilestones = useTranslations('study.milestones');
     const tCommon = useTranslations('common');
 
     if (studies.length === 0) {
@@ -83,15 +85,21 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
     return (
         <Stack spacing={2}>
             {studies.map((study) => {
-                const started = study.done > 0;
+                const milestones = study.milestones;
+                const untracked = milestones && milestones.completed === undefined;
+                const nextMilestone = milestones?.milestones[untracked ? 0 : milestones.current];
+                const next = milestones ? milestones.next : study.next;
+                const started = study.done > 0 || !!milestones?.milestones.some((m) => m.done);
                 const reached = study.total > 0 && study.done >= study.total;
                 const percent = study.total ? Math.min(100, (100 * study.done) / study.total) : 0;
-                const params = new URLSearchParams();
-                if (study.next) params.set('item', study.next.key);
-                if (study.browse) params.set('cohort', study.cohort);
-                const query = params.size > 0 ? `?${params.toString()}` : '';
-                const continueHref = `/study/${study.task.id}${query}`;
-                const contentsHref = `/study/${study.task.id}${study.browse ? `?cohort=${study.cohort}` : ''}`;
+                const hrefFor = (itemKey?: string) => {
+                    const params = new URLSearchParams();
+                    if (itemKey) params.set('item', itemKey);
+                    if (study.browse) params.set('cohort', study.cohort);
+                    return `/study/${study.task.id}${params.size ? `?${params}` : ''}`;
+                };
+                const continueHref = hrefFor(next?.key);
+                const contentsHref = hrefFor();
                 const action = study.browse ? t('read') : started ? t('continue') : t('start');
                 const lastItem = study.lastEntry?.studyInfo.items.at(-1);
                 return (
@@ -145,26 +153,32 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
                                           : t('games', { count: study.total })}
                                 </Typography>
                                 <Box sx={{ mt: 2.5, maxWidth: 520 }}>
-                                    <LinearProgress variant='determinate' value={percent} />
+                                    {milestones ? (
+                                        <MilestoneStrip model={milestones} />
+                                    ) : (
+                                        <LinearProgress variant='determinate' value={percent} />
+                                    )}
                                     <Stack
                                         direction='row'
                                         sx={{ justifyContent: 'space-between', mt: 1 }}
                                     >
-                                        <Typography
-                                            variant='body2'
-                                            data-testid='reader-cohort-count'
-                                        >
-                                            {study.unit
-                                                ? t('studiedUnit', {
-                                                      done: study.done,
-                                                      total: study.total,
-                                                      unit: study.unit,
-                                                  })
-                                                : t('studied', {
-                                                      done: study.done,
-                                                      total: study.total,
-                                                  })}
-                                        </Typography>
+                                        {(!milestones || !study.browse) && (
+                                            <Typography
+                                                variant='body2'
+                                                data-testid='reader-cohort-count'
+                                            >
+                                                {study.unit
+                                                    ? t('studiedUnit', {
+                                                          done: study.done,
+                                                          total: study.total,
+                                                          unit: study.unit,
+                                                      })
+                                                    : t('studied', {
+                                                          done: study.done,
+                                                          total: study.total,
+                                                      })}
+                                            </Typography>
+                                        )}
                                         <Typography
                                             variant='body2'
                                             sx={{ color: 'text.secondary' }}
@@ -177,7 +191,10 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
                                         </Typography>
                                     </Stack>
                                 </Box>
-                                <Stack direction='row' sx={{ gap: 1, mt: 'auto', pt: 2.5 }}>
+                                <Stack
+                                    direction='row'
+                                    sx={{ gap: 1, mt: 'auto', pt: 2.5, flexWrap: 'wrap' }}
+                                >
                                     <Button
                                         variant='contained'
                                         startIcon={<PlayArrow />}
@@ -207,28 +224,111 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
                                     gap: 0.5,
                                 }}
                             >
-                                <Typography variant='overline' sx={{ color: 'text.secondary' }}>
-                                    {study.lastEntry || study.workbook
-                                        ? t('upNext')
-                                        : t('firstGame')}
-                                </Typography>
-                                <Typography variant='subtitle1' sx={{ fontWeight: 500 }}>
-                                    {study.next?.name ??
-                                        (study.nextPosition
-                                            ? t('continueAt', {
-                                                  unit: singularUnit(study.unit),
-                                                  position: study.nextPosition,
-                                              })
-                                            : t('openToSee'))}
-                                </Typography>
-                                <Typography variant='body2' sx={{ color: 'text.secondary' }}>
-                                    {lastItem
-                                        ? t('lastStudied', {
-                                              name: lastItem.name,
-                                              when: relativeDate(lastItem.at),
-                                          })
-                                        : t('nothingStudied')}
-                                </Typography>
+                                {nextMilestone ? (
+                                    <Stack
+                                        spacing={0.75}
+                                        data-testid='overview-next-milestone'
+                                        sx={{ overflowWrap: 'anywhere' }}
+                                    >
+                                        <Typography
+                                            variant='overline'
+                                            color='text.secondary'
+                                            sx={{ lineHeight: 1.5 }}
+                                        >
+                                            {untracked ? tMilestones('milestonesTab') : t('upNext')}
+                                        </Typography>
+                                        <Typography
+                                            component={Link}
+                                            href={
+                                                untracked
+                                                    ? hrefFor(nextMilestone.items[0].key)
+                                                    : continueHref
+                                            }
+                                            variant='subtitle1'
+                                            color='inherit'
+                                            sx={{
+                                                fontWeight: 600,
+                                                lineHeight: 1.35,
+                                                alignSelf: 'flex-start',
+                                            }}
+                                        >
+                                            {nextMilestone.title}
+                                        </Typography>
+                                        {nextMilestone.description && (
+                                            <Typography
+                                                variant='body2'
+                                                color='text.secondary'
+                                                sx={{ whiteSpace: 'pre-line' }}
+                                            >
+                                                {nextMilestone.description}
+                                            </Typography>
+                                        )}
+                                        {nextMilestone.done !== undefined && (
+                                            <Box sx={{ pt: 0.75 }}>
+                                                <LinearProgress
+                                                    variant='determinate'
+                                                    aria-label={nextMilestone.title}
+                                                    value={
+                                                        (100 * nextMilestone.done) /
+                                                        nextMilestone.items.length
+                                                    }
+                                                />
+                                                <Typography
+                                                    variant='caption'
+                                                    color='text.secondary'
+                                                >
+                                                    {tMilestones('chapterProgress', {
+                                                        done: nextMilestone.done,
+                                                        total: nextMilestone.items.length,
+                                                    })}
+                                                </Typography>
+                                            </Box>
+                                        )}
+                                    </Stack>
+                                ) : milestones ? (
+                                    <Typography variant='subtitle1'>
+                                        {reached
+                                            ? tMilestones('allComplete')
+                                            : lastItem &&
+                                              t('lastStudied', {
+                                                  name: lastItem.name,
+                                                  when: relativeDate(lastItem.at),
+                                              })}
+                                    </Typography>
+                                ) : (
+                                    <>
+                                        <Typography
+                                            variant='overline'
+                                            sx={{ color: 'text.secondary' }}
+                                        >
+                                            {study.lastEntry || study.workbook
+                                                ? t('upNext')
+                                                : t('firstGame')}
+                                        </Typography>
+                                        <Typography variant='subtitle1' sx={{ fontWeight: 500 }}>
+                                            {study.next?.name ??
+                                                (study.nextPosition
+                                                    ? t('continueAt', {
+                                                          unit: singularUnit(study.unit),
+                                                          position: study.nextPosition,
+                                                      })
+                                                    : t('openToSee'))}
+                                        </Typography>
+                                        <Typography
+                                            variant='body2'
+                                            sx={{ color: 'text.secondary' }}
+                                        >
+                                            {lastItem
+                                                ? t('lastStudied', {
+                                                      name: lastItem.name,
+                                                      when: relativeDate(lastItem.at),
+                                                  })
+                                                : started || study.minutes > 0
+                                                  ? null
+                                                  : t('nothingStudied')}
+                                        </Typography>
+                                    </>
+                                )}
                             </Stack>
                         </Stack>
                     </Card>

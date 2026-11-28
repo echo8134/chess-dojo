@@ -412,6 +412,18 @@ describe('P7 header edits never touch the moves', () => {
 });
 
 describe('takeBoardPgn', () => {
+    it('keeps milestone instructions owned by the creator when a stale board changes the moves', () => {
+        const stored =
+            '[StudyMilestoneDescription "Saved"]\n[StudyMilestoneTasks "One%0ATwo"]\n\n1. e4 *';
+        const board = '[StudyMilestoneTasks "Old"]\n\n1. e4 e5 *';
+        const updated = takeBoardPgn(stored, board);
+        expect(updated).toContain('1. e4 e5 *');
+        expect(readItemFacts(updated).milestone).toEqual({
+            description: 'Saved',
+            tasks: 'One\nTwo',
+        });
+        expect(readItemFacts(takeBoardPgn('1. e4 *', board)).milestone).toBeUndefined();
+    });
     it('keeps the stored item tags and drops the ones the board carries', () => {
         const stored = '[Event "old"]\n[StudyKey "k1"]\n[StudyTitle "Kept"]\n\n1. e4 *';
         const board =
@@ -1046,12 +1058,14 @@ describe('blankGame', () => {
 });
 
 describe('ITEM_TAGS', () => {
-    it('names the four tags the editor owns', () => {
+    it('names the tags the editor owns', () => {
         expect(ITEM_TAGS).toEqual({
             key: 'StudyKey',
             title: 'StudyTitle',
             mode: 'StudyMode',
             side: 'StudySide',
+            description: 'StudyMilestoneDescription',
+            tasks: 'StudyMilestoneTasks',
         });
     });
 });

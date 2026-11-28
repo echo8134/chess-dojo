@@ -82,7 +82,7 @@ export interface StudySessionState {
     /** Maps book items to progress counts and supplies the displayed unit. */
     mapping: BookMapping;
     done: Set<string>;
-    historyComplete: boolean;
+    historyStatus: 'loading' | 'complete' | 'failed';
     /** The reader's hold on the work timer. */
     timer: Session;
     /** The member chose to leave the clock on the other task. Holds while the clock stays away. */
@@ -255,7 +255,8 @@ export function useStudy(
         entriesRef.current = update(entriesRef.current);
         setEntries(entriesRef.current);
     }, []);
-    const [historyComplete, setHistoryComplete] = useState(false);
+    const [historyStatus, setHistoryStatus] =
+        useState<StudySessionState['historyStatus']>('loading');
     const [current, setCurrent] = useState<StudyItem>();
     const [loadedGame, setLoadedGame] = useState<{ key: string; game: Game }>();
     const [copyGame, setCopyGame] = useState<Game>();
@@ -443,7 +444,7 @@ export function useStudy(
         }
         let cancelled = false;
         commitEntries(() => []);
-        setHistoryComplete(false);
+        setHistoryStatus('loading');
         const load = async () => {
             let startKey: string | undefined;
             do {
@@ -452,11 +453,11 @@ export function useStudy(
                 commitEntries((prev) => [...prev, ...resp.entries]);
                 startKey = resp.lastEvaluatedKey || undefined;
             } while (startKey);
-            setHistoryComplete(true);
+            setHistoryStatus('complete');
         };
         // When the load fails, stop waiting and use the marks read so far; the page must still open.
         load().catch(() => {
-            if (!cancelled) setHistoryComplete(true);
+            if (!cancelled) setHistoryStatus('failed');
         });
         return () => {
             cancelled = true;
@@ -500,13 +501,18 @@ export function useStudy(
     // loaded. Keep its key so that Back to a URL without an item returns to it.
     const initialKeyRef = useRef<string | undefined>(undefined);
     useEffect(() => {
-        if (current || items.length === 0 || !copies || (sessionTaskId && !historyComplete)) {
+        if (
+            current ||
+            items.length === 0 ||
+            !copies ||
+            (sessionTaskId && historyStatus === 'loading')
+        ) {
             return;
         }
         const chosen = chooseCurrent(items, urlItemKey, copies, done);
         initialKeyRef.current = chosen?.key;
         setCurrent(chosen);
-    }, [current, items, copies, urlItemKey, done, sessionTaskId, historyComplete]);
+    }, [current, items, copies, urlItemKey, done, sessionTaskId, historyStatus]);
 
     // The saved game behind an own item or a canonical item with a copy.
     const savedKey = useMemo(() => {
@@ -1087,7 +1093,7 @@ export function useStudy(
             totalCount,
             mapping,
             done,
-            historyComplete,
+            historyStatus,
             timer,
             timerKept,
             markItemDone,

@@ -61,6 +61,26 @@ describe('MyCoursesBlock', () => {
         cleanup();
     });
 
+    it('shows a saved milestone count without opening any of the member’s courses', async () => {
+        mocks.user = subscriber;
+        expect(
+            mocks.server.put(subscriber, {
+                type: CourseType.Member,
+                id: 'student.marked-0001',
+                name: 'Two chapters',
+                milestoneMode: 'chapter',
+                milestoneCount: 99,
+                chapters: [
+                    { name: 'One', modules: [{ id: 'pgn', pgns: ['*', '\uFEFF', '1. d4 *'] }] },
+                ],
+            }).status,
+        ).toBe(200);
+        renderWithIntl(<MyCoursesBlock user={subscriber} />);
+        expect(await screen.findAllByTestId('reader-own-course')).toHaveLength(3);
+        expect(mocks.server.requests.filter((request) => request.method === 'GET')).toHaveLength(0);
+        expect(screen.getByText('2 milestones')).toBeVisible();
+    });
+
     it("lists the member's courses with Read and Manage, and starts a new one", async () => {
         mocks.user = subscriber;
         renderWithIntl(<MyCoursesBlock user={subscriber} />);

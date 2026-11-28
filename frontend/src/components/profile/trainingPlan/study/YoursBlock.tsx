@@ -6,6 +6,8 @@ import { Box, Button, Card, Chip, Divider, LinearProgress, Stack, Typography } f
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { relativeDate } from './CohortBlock';
+import { CourseMilestones } from './CourseMilestones';
+import { MilestoneStrip } from './milestones';
 import { CourseRow, StudyRow } from './overview';
 
 export interface YoursBlockProps {
@@ -17,7 +19,8 @@ export interface YoursBlockProps {
 
 function StudyLine({ row }: { row: StudyRow }) {
     const t = useTranslations('study.overview');
-    const started = row.done > 0;
+    const next = row.milestones?.milestones[row.milestones.current];
+    const started = row.done > 0 || !!row.milestones?.milestones.some((m) => m.done);
     const percent = row.total ? Math.min(100, (100 * row.done) / row.total) : 0;
     return (
         <Stack
@@ -56,7 +59,11 @@ function StudyLine({ row }: { row: StudyRow }) {
                 </Stack>
             </Stack>
             <Box sx={{ width: { md: 180 }, flexShrink: 0 }}>
-                <LinearProgress variant='determinate' value={percent} />
+                {row.milestones ? (
+                    <MilestoneStrip model={row.milestones} />
+                ) : (
+                    <LinearProgress variant='determinate' value={percent} />
+                )}
                 <Typography variant='caption' sx={{ color: 'text.secondary' }}>
                     {started
                         ? t('studied', { done: row.done, total: row.total })
@@ -73,10 +80,18 @@ function StudyLine({ row }: { row: StudyRow }) {
                 variant='outlined'
                 size='small'
                 component={Link}
-                href={`/study/${row.task.id}`}
-                sx={{ flexShrink: 0 }}
+                href={
+                    row.milestones?.next
+                        ? `/study/${row.task.id}?item=${encodeURIComponent(row.milestones.next.key)}`
+                        : `/study/${row.task.id}`
+                }
+                sx={{ flexShrink: 0, maxWidth: { md: 260 }, overflowWrap: 'anywhere' }}
             >
-                {started ? t('continue') : t('start')}
+                {next
+                    ? t('nextMilestone', { title: next.title })
+                    : started
+                      ? t('continue')
+                      : t('start')}
             </Button>
         </Stack>
     );
@@ -100,6 +115,13 @@ function CourseLine({ row, onAddToPlan }: { row: CourseRow; onAddToPlan: (c: Cou
                         {t('courseLine', { range: row.course.cohortRange })}
                     </Typography>
                 </Stack>
+                {!!row.course.milestoneCount && (
+                    <CourseMilestones
+                        type={row.course.type}
+                        id={row.course.id}
+                        count={row.course.milestoneCount}
+                    />
+                )}
             </Stack>
             <Button size='small' startIcon={<Add />} onClick={() => onAddToPlan(row.course)}>
                 {t('addToPlan')}

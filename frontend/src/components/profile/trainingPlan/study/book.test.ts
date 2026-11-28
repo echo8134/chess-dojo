@@ -15,6 +15,7 @@ import {
     StudyItem,
 } from './book';
 import { ItemId } from './courseEditor';
+import { buildMilestones } from './milestoneModel';
 
 function module(overrides: Partial<CourseModule>): CourseModule {
     return {
@@ -100,6 +101,37 @@ const directory = {
 
 describe('courseBook', () => {
     const book = courseBook(course);
+
+    it('exposes the enabled course unit and its creator text to both Reader views', () => {
+        const chapter = {
+            name: 'Planning',
+            milestoneDescription: 'Find the weakest square',
+            milestoneTasks: 'Write a plan',
+            modules: [
+                module({
+                    id: 'm',
+                    pgns: [
+                        '[StudyMilestoneDescription "Play the finish"]\n[StudyMilestoneTasks "Replay it"]\n\n1. e4 *',
+                    ],
+                }),
+            ],
+        };
+        const stored = { ...course, chapters: [chapter] };
+        expect(buildMilestones(courseBook(stored))).toBeUndefined();
+        expect(
+            buildMilestones(courseBook({ ...stored, milestoneMode: 'section' }))?.milestones,
+        ).toMatchObject([
+            {
+                mode: 'section',
+                title: 'Planning',
+                description: 'Find the weakest square',
+                tasks: 'Write a plan',
+            },
+        ]);
+        expect(
+            buildMilestones(courseBook({ ...stored, milestoneMode: 'chapter' }))?.milestones,
+        ).toMatchObject([{ mode: 'chapter', description: 'Play the finish', tasks: 'Replay it' }]);
+    });
 
     it('keeps chapter names and emits one item per PGN, skipping non-PGN modules', () => {
         expect(book.title).toBe('Master Games 1500-1600');

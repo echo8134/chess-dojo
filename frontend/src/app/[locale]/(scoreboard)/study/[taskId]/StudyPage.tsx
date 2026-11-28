@@ -22,6 +22,7 @@ import {
     ChapterEditorHandle,
     ChapterEditorPane,
 } from '@/components/profile/trainingPlan/study/edit/ChapterEditorPane';
+import { hasMilestonePath } from '@/components/profile/trainingPlan/study/milestoneModel';
 import { taskTitle } from '@/components/profile/trainingPlan/study/selectors';
 import {
     StudyBoard,
@@ -200,6 +201,16 @@ function StudyReadyView({
     }, [study.pendingEdits]);
 
     const { session, book, current, board, select } = study;
+    const task = session?.task;
+    const mapping = session?.mapping;
+    const currentCount = session?.currentCount;
+    const milestoneProgress = useMemo(
+        () =>
+            task && mapping && currentCount !== undefined
+                ? { task, mapping, currentCount }
+                : undefined,
+        [task, mapping, currentCount],
+    );
     const isDone = session?.done.has(current.key) ?? false;
     const hasCopy = Boolean(board?.context.game) && current.kind === 'canonical';
     const preview = savedPreview?.key === current.key && hasCopy ? savedPreview : undefined;
@@ -302,17 +313,25 @@ function StudyReadyView({
     return (
         <>
             <StudyLayout
-                catalog={(onCollapse) => (
+                catalog={(onCollapse, onNavigate) => (
                     <StudyCatalog
                         book={book}
                         current={current}
                         done={session?.done ?? NO_DONE_MARKS}
                         workedOn={study.workedOn}
-                        historyComplete={session?.historyComplete ?? true}
+                        historyStatus={session?.historyStatus ?? 'complete'}
                         browsing={!session}
+                        taskProgress={milestoneProgress}
                         unit={session?.mapping.mapped ? session.mapping.unit : undefined}
                         targetReached={targetReached}
-                        onEditChapter={editable && !editing ? startEdit : undefined}
+                        onEditChapter={
+                            editable && !editing
+                                ? () => {
+                                      onNavigate?.();
+                                      startEdit();
+                                  }
+                                : undefined
+                        }
                         onFinishEditing={
                             editing && editable && onCollapse
                                 ? () => {
@@ -321,10 +340,14 @@ function StudyReadyView({
                                   }
                                 : undefined
                         }
-                        onSelect={onSelect}
+                        onSelect={(item) => {
+                            onNavigate?.();
+                            void onSelect(item);
+                        }}
                         onCollapse={onCollapse}
                     />
                 )}
+                hasMilestones={hasMilestonePath(book)}
                 catalogOpen={catalogOpen}
                 onToggleCatalog={() => setCatalogOpen(!catalogOpen)}
             >

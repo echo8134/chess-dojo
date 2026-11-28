@@ -42,6 +42,7 @@ export interface ItemPlan {
 
 /** One game ready to become an item. `readPgnImport` and `blankGame` produce it. */
 export interface NewGame {
+    milestone?: MilestoneText;
     /**
      * The game's PGN without foreign tags, without the editor's own tags and without a working
      * copy's tags. What those tags said is in `title` and `settings`.
@@ -114,7 +115,15 @@ export type CourseKind = (typeof COURSE_KINDS)[number];
  */
 export type Audience = 'editors' | 'members';
 
+export type MilestoneMode = 'off' | 'chapter' | 'section';
+export const MILESTONE_TEXT_LIMIT = 2000;
+export interface MilestoneText {
+    description: string;
+    tasks: string;
+}
+
 export interface CourseSettings {
+    milestoneMode?: MilestoneMode;
     name: string;
     kind?: CourseKind;
     /** The mode of every item whose own mode is `inherit`. */
@@ -125,6 +134,7 @@ export interface CourseSettings {
 }
 
 export interface ItemView {
+    milestone?: MilestoneText;
     id: ItemId;
     /** The reader's item key. Done marks and working copies are stored under it. */
     key: string;
@@ -135,6 +145,7 @@ export interface ItemView {
 }
 
 export interface SectionView {
+    milestone?: MilestoneText;
     id: SectionId;
     name: string;
     items: ItemView[];
@@ -186,6 +197,8 @@ export type EditOp =
     /** Reorders inside a section and moves between sections. The items keep their reading order. */
     | { type: 'moveItems'; items: ItemId[]; to: Placement }
     | { type: 'deleteItems'; items: ItemId[] }
+    | { type: 'setItemMilestone'; item: ItemId; milestone: Partial<MilestoneText> }
+    | { type: 'setSectionMilestone'; section: SectionId; milestone: Partial<MilestoneText> }
     | { type: 'renameItem'; item: ItemId; title: string }
     | { type: 'setItemSettings'; items: ItemId[]; settings: Partial<ItemSettings> };
 
@@ -234,6 +247,14 @@ export interface RebaseReport {
     }[];
     /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
     overwritten: ItemId[];
+    overwrittenMilestones?: {
+        target:
+            | { kind: 'item'; item: ItemId }
+            | { kind: 'section'; section: SectionId }
+            | { kind: 'course' };
+        title: string;
+        field: keyof MilestoneText | 'mode';
+    }[];
     /** Keeping mine replaces these fields on the named chapters in the saved version. */
     overwrittenFields?: {
         item: ItemId;
@@ -244,6 +265,7 @@ export interface RebaseReport {
 
 /** One of the caller's own courses, for the overview. A list row holds only summary fields. */
 export interface CourseSummary {
+    milestoneCount?: number;
     ref: CourseRef;
     name: string;
     audience: Audience;

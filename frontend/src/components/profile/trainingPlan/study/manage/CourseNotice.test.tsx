@@ -108,6 +108,41 @@ describe('CourseNotice', () => {
         expect(stored().sections[0].items.at(-1)?.title).toBe('English');
     });
 
+    it('identifies competing milestone changes before and after keeping them', async () => {
+        const { local, remote, id, items } = await sharedCourse();
+        for (const [editor, value, milestoneMode] of [
+            [local, 'Local notes', 'chapter'],
+            [remote, 'Remote notes', 'section'],
+        ] as const) {
+            editor.apply({ type: 'setCourseSettings', settings: { milestoneMode } });
+            editor.apply({ type: 'setSectionMilestone', section: id, milestone: { tasks: value } });
+            editor.apply({
+                type: 'setItemMilestone',
+                item: items[0],
+                milestone: { description: value },
+            });
+        }
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('conflict');
+        renderWithIntl(<Notice editor={local} />);
+        const notice = screen.getByRole('alert');
+        expect(notice).toHaveTextContent(
+            'For Openings, keeping your version would replace their edits to the milestone unit.',
+        );
+        expect(notice).toHaveTextContent(
+            'For Indian defences, keeping your version would replace their edits to the student tasks.',
+        );
+        expect(notice).toHaveTextContent(
+            'For Nimzo, keeping your version would replace their edits to the milestone description.',
+        );
+        await act(async () => {
+            expect((await local.resolveConflict('keepMine')).status).toBe('saved');
+        });
+        expect(screen.getByRole('alert')).toHaveTextContent(
+            'For Nimzo, you kept your changes to the milestone description.',
+        );
+    });
+
     it('shows the current title and the reason before and after keeping the other deletions', async () => {
         const { local, remote, items, stored } = await sharedCourse();
         local.apply({ type: 'deleteItems', items: items.slice(0, 2) });

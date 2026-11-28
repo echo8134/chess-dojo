@@ -204,5 +204,6 @@ function summaryOf(course: Course): CourseSummary {
         ref: { type: course.type, id: course.id },
         name: course.name,
         audience: course.status === CourseStatus.Draft ? 'editors' : 'members',
+        milestoneCount: course.milestoneCount,
     };
 }

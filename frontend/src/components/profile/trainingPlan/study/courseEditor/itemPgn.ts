@@ -21,6 +21,7 @@ import {
     ItemMode,
     ItemPlan,
     ItemSettings,
+    MilestoneText,
     MoveTexts,
     NewGame,
     PgnImport,
@@ -35,6 +36,8 @@ export const ITEM_TAGS = {
     title: 'StudyTitle',
     mode: 'StudyMode',
     side: 'StudySide',
+    description: 'StudyMilestoneDescription',
+    tasks: 'StudyMilestoneTasks',
 } as const;
 
 /** Tags a working copy carries. Import removes them, so a pasted copy becomes a fresh item. */
@@ -73,6 +76,7 @@ export type TagPatch = Record<string, string | null>;
 /** What an item's tags say about it. */
 export interface ItemFacts {
     id?: ItemId;
+    milestone?: MilestoneText;
     title?: string;
     mode: ItemSettings['mode'];
     side: ItemSettings['side'];
@@ -227,6 +231,15 @@ export function itemTagPatch(change: Partial<ItemFacts>): TagPatch {
     return patch;
 }
 
+export function milestoneTagPatch(milestone: Partial<MilestoneText>): TagPatch {
+    const patch: TagPatch = {};
+    for (const field of ['description', 'tasks'] as const) {
+        const value = milestone[field];
+        if (value !== undefined) patch[ITEM_TAGS[field]] = value ? escapeText(value) : null;
+    }
+    return patch;
+}
+
 /**
  * The stored PGN of the open item after an edit on its board: the board's moves, comments and
  * ordinary tags, with the item tags of the stored PGN. Whatever StudyKey, StudyTitle, StudyMode
@@ -259,6 +272,9 @@ export function readItemFacts(pgn: string): ItemFacts {
     if (title) {
         facts.title = title;
     }
+    const description = unescapeText(tags.get(ITEM_TAGS.description) ?? '');
+    const tasks = unescapeText(tags.get(ITEM_TAGS.tasks) ?? '');
+    if (description || tasks) facts.milestone = { description, tasks };
     const mode = tags.get(ITEM_TAGS.mode)?.toLowerCase();
     facts.mode = ITEM_MODES.find((known) => known === mode) ?? 'inherit';
     const side = tags.get(ITEM_TAGS.side)?.toLowerCase();
@@ -578,7 +594,12 @@ function newGame(pgn: string, tags: ReadonlyMap<string, string>): NewGame {
     for (const name of [...Object.keys(FOREIGN_TAGS), ...Object.values(ITEM_TAGS), ...COPY_TAGS]) {
         removed[name] = null;
     }
-    return { pgn: writeTags(pgn, removed), ...(title ? { title } : {}), settings };
+    return {
+        pgn: writeTags(pgn, removed),
+        ...(title ? { title } : {}),
+        ...(own.milestone ? { milestone: own.milestone } : {}),
+        settings,
+    };
 }
 
 /** A game without moves, from the initial position or from a FEN. For the empty-board and position tabs. */

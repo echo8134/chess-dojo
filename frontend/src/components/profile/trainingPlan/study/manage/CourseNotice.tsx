@@ -162,29 +162,67 @@ function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeo
 function fieldConflictText(
     t: Translate,
     list: ReturnType<typeof useFormatter>['list'],
-    fields: NonNullable<RebaseReport['overwrittenFields']>,
+    report: RebaseReport,
     names: ReturnType<typeof outlineNames>,
     phase: 'conflict' | 'report',
 ) {
-    const chapters = new Map<ItemId, { name: string; fields: Set<string> }>();
-    for (const { item, field, title } of fields) {
-        const label = t(`report.fields.${field}`);
-        const chapter = chapters.get(item);
-        if (chapter) chapter.fields.add(label);
-        else {
-            const name =
-                (phase === 'report' && names.items.get(item)) ||
-                shortTitle(title) ||
-                t('untitledChapter');
-            chapters.set(item, { name, fields: new Set([label]) });
+    const targets = new Map<string, { name: string; fields: Set<string> }>();
+    function add(key: string, name: string, label: string) {
+        const target = targets.get(key);
+        if (target) target.fields.add(label);
+        else targets.set(key, { name, fields: new Set([label]) });
+    }
+    for (const { item, field, title } of report.overwrittenFields ?? []) {
+        const name =
+            (phase === 'report' && names.items.get(item)) ||
+            shortTitle(title) ||
+            t('untitledChapter');
+        add(`item:${item}`, name, t(`report.fields.${field}`));
+    }
+    const milestoneFields = {
+        mode: 'milestoneMode',
+        description: 'milestoneDescription',
+        tasks: 'milestoneTasks',
+    } as const;
+    for (const { target, field, title } of report.overwrittenMilestones ?? []) {
+        const label = t(`report.fields.${milestoneFields[field]}`);
+        const name = shortTitle(title);
+        switch (target.kind) {
+            case 'course':
+                add(
+                    'course',
+                    (phase === 'report' && shortTitle(names.outline.settings.name)) ||
+                        name ||
+                        t('untitled'),
+                    label,
+                );
+                break;
+            case 'section':
+                add(
+                    `section:${target.section}`,
+                    (phase === 'report' && names.sections.get(target.section)) ||
+                        name ||
+                        t('contents.unnamedSection'),
+                    label,
+                );
+                break;
+            case 'item':
+                add(
+                    `item:${target.item}`,
+                    (phase === 'report' && names.items.get(target.item)) ||
+                        name ||
+                        t('untitledChapter'),
+                    label,
+                );
+                break;
         }
     }
     const groups = new Map<string, string[]>();
-    for (const chapter of chapters.values()) {
-        const labels = list(chapter.fields);
+    for (const target of targets.values()) {
+        const labels = list(target.fields);
         const titles = groups.get(labels);
-        if (titles) titles.push(chapter.name);
-        else groups.set(labels, [chapter.name]);
+        if (titles) titles.push(target.name);
+        else groups.set(labels, [target.name]);
     }
     return [...groups]
         .map(([fields, titles]) => t(`${phase}.fieldOverwrite`, { fields, titles: list(titles) }))
@@ -238,7 +276,7 @@ export function CourseNotice({
     const notices: Notice[] = [];
 
     if (save.status === 'conflict') {
-        const { skipped, overwritten, overwrittenFields } = save.report;
+        const { skipped, overwritten } = save.report;
         notices.push({
             key: 'conflict',
             title: t('conflict.title'),
@@ -246,8 +284,7 @@ export function CourseNotice({
                 skipped.length > 0 && skippedText(t, save.report, names),
                 overwritten.length > 0 &&
                     t('conflict.overwritten', { titles: titles(overwritten) }),
-                overwrittenFields?.length &&
-                    fieldConflictText(t, list, overwrittenFields, names, 'conflict'),
+                fieldConflictText(t, list, save.report, names, 'conflict'),
                 save.uncertain && t('conflict.uncertain'),
                 t('conflict.choices'),
             ]
@@ -361,7 +398,12 @@ export function CourseNotice({
         }
     }
 
-    if (report.skipped.length || report.overwritten.length || report.overwrittenFields?.length) {
+    if (
+        report.skipped.length ||
+        report.overwritten.length ||
+        report.overwrittenFields?.length ||
+        report.overwrittenMilestones?.length
+    ) {
         notices.push({
             key: 'report',
             title:
@@ -370,8 +412,7 @@ export function CourseNotice({
                 report.skipped.length > 0 && skippedText(t, report, names),
                 report.overwritten.length > 0 &&
                     t('report.overwritten', { titles: titles(report.overwritten) }),
-                report.overwrittenFields?.length &&
-                    fieldConflictText(t, list, report.overwrittenFields, names, 'report'),
+                fieldConflictText(t, list, report, names, 'report'),
             ]
                 .filter(Boolean)
                 .join(' '),

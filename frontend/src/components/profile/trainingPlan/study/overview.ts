@@ -8,8 +8,22 @@ import {
 } from '@/database/requirement';
 import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, compareCohorts, dojoCohorts, User } from '@/database/user';
-import { itemsOf, StudyBook, StudyItem } from './book';
-import { isWorkbook, studyEntry, StudyEntry, taskCohort, taskTitle } from './selectors';
+import { itemsOf, sliceBook, StudyBook, StudyItem } from './book';
+import { buildMilestones, MilestoneModel, taskMilestonePath } from './milestoneModel';
+import {
+    bookMapping,
+    cohortSlice,
+    doneKeys,
+    isWorkbook,
+    pointerDone,
+    studyEntry,
+    StudyEntry,
+    taskCohort,
+    taskTitle,
+} from './selectors';
+
+/** A prefetched prefix can supply the next item before the full path is known. */
+export type OverviewBook = StudyBook & { partial?: boolean };
 
 export interface OverviewInput {
     user: User;
@@ -25,12 +39,14 @@ export interface OverviewInput {
     /**
      * Loaded books keyed by task ID, used to find the next item's name.
      */
-    books?: Map<string, StudyBook>;
+    books?: Map<string, OverviewBook>;
+    historyComplete?: boolean;
 }
 
 /** A training plan task with material for the cohort the page shows. */
 export interface CohortStudy {
     task: Requirement;
+    milestones?: MilestoneModel & { needsHistory?: boolean };
     cohort: string;
     /** For a workbook, done and total count from the task's start, in its unit. */
     done: number;
@@ -57,6 +73,7 @@ export interface CohortStudy {
 /** A custom task with material. */
 export interface StudyRow {
     task: CustomTask;
+    milestones?: MilestoneModel & { needsHistory?: boolean };
     done: number;
     total: number;
     source: TaskMaterial;
@@ -102,6 +119,30 @@ function nextItem(book: StudyBook | undefined, lastEntry: StudyEntry | undefined
     return items[index + 1] ?? items[0];
 }
 
+function taskMilestones(
+    input: OverviewInput,
+    task: Requirement | CustomTask,
+    cohort: string,
+    pointer: number,
+    browse = false,
+) {
+    const book = input.books?.get(task.id);
+    if (!book?.chapters.some((chapter) => chapter.milestones) || book.partial) return undefined;
+    const all = itemsOf(book);
+    const mapping = bookMapping(task, all.length);
+    const items = cohortSlice(all, task, cohort, mapping);
+    const visible = sliceBook(book, items);
+    if (browse) return buildMilestones(visible);
+    const marks = doneKeys(input.entries, task.id);
+    for (const key of pointerDone(items, pointer, mapping, marks)) marks.add(key);
+    return taskMilestonePath(
+        visible,
+        { task, mapping, currentCount: pointer },
+        marks,
+        input.historyComplete === true,
+    );
+}
+
 /** Build the Reader overview from loaded data without making requests. */
 export function buildOverview(input: OverviewInput): OverviewModel {
     const { user, requirements, courses } = input;
@@ -130,6 +171,7 @@ export function buildOverview(input: OverviewInput): OverviewModel {
             return {
                 task,
                 cohort,
+                milestones: taskMilestones(input, task, cohort, pointer, browse),
                 name: taskTitle(task, cohort),
                 done: Math.min(totalUnits, Math.max(0, pointer - start)),
                 total: totalUnits,
@@ -161,15 +203,17 @@ export function buildOverview(input: OverviewInput): OverviewModel {
             if (!source) return [];
             const cohort = taskCohort(task, user);
             const progress = user.progress[task.id];
+            const done = getCurrentCount({
+                cohort,
+                requirement: task,
+                progress,
+                timeline: entries,
+            });
             return [
                 {
                     task,
-                    done: getCurrentCount({
-                        cohort,
-                        requirement: task,
-                        progress,
-                        timeline: entries,
-                    }),
+                    done,
+                    milestones: taskMilestones(input, task, cohort, done),
                     total: total(task, cohort),
                     source,
                     sourceName: courseOf(courses, source)?.name,

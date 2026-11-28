@@ -2,15 +2,16 @@ import { useApi } from '@/api/Api';
 import { useCache } from '@/api/cache/Cache';
 import { useRequirements } from '@/api/cache/requirements';
 import { Request, useRequest } from '@/api/Request';
+import type { ListUserTimelineResponse } from '@/api/userApi';
 import { AuthStatus, useAuth } from '@/auth/Auth';
 import { Course } from '@/database/course';
-import { hasMaterial } from '@/database/requirement';
+import { hasMaterial, TaskMaterial } from '@/database/requirement';
 import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, User } from '@/database/user';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { concatBooks, courseBook, itemsOf, StudyBook } from './book';
-import { courseStore } from './courseEditor';
-import { buildOverview, OverviewModel } from './overview';
+import { courseStore, type CourseRef, type CourseSummary } from './courseEditor';
+import { buildOverview, type OverviewBook, type OverviewModel } from './overview';
 import { isWorkbook, studyEntry, taskCohort } from './selectors';
 
 /** Maximum timeline pages to search for each set's latest study entry. */
@@ -25,8 +26,59 @@ export type ReaderOverviewState =
           model: OverviewModel;
           /** The displayed cohort. Defaults to the member's cohort on each visit. */
           viewCohort: string;
+          onCoursesLoaded: (courses: CourseSummary[]) => void;
           setViewCohort: (cohort: string) => void;
       };
+
+interface TaskBookRequest {
+    id: string;
+    material: Extract<TaskMaterial, { kind: 'COURSE' }>[];
+    onlyCourses: boolean;
+    milestones: boolean;
+    /** Ordinary workbooks prefetch only as far as their next exercise. */
+    need?: number;
+}
+
+function watchTaskBook(
+    study: TaskBookRequest,
+    read: (ref: CourseRef) => Promise<StudyBook | undefined>,
+    onChange: (ref: CourseRef, course?: Course) => void,
+    update: (book?: OverviewBook) => void,
+) {
+    let version = 0;
+    const load = async () => {
+        const requested = ++version;
+        const parts: StudyBook[] = [];
+        for (const [index, part] of study.material.entries()) {
+            const book = await read({ type: part.courseType, id: part.courseId });
+            if (requested !== version) return;
+            if (!book) {
+                if (!parts.length) update();
+                return;
+            }
+            parts.push(book);
+            const prefix = concatBooks(parts[0].title, parts);
+            update({ ...prefix, partial: !study.onlyCourses || index + 1 < study.material.length });
+            if (study.need !== undefined && itemsOf(prefix).length >= study.need) return;
+        }
+    };
+    const stops = study.material.map(({ courseType: type, courseId: id }) => {
+        const ref = { type, id };
+        return courseStore.subscribe(
+            ref,
+            (course) => {
+                onChange(ref, course);
+                void load();
+            },
+            { refreshOnVisible: study.milestones },
+        );
+    });
+    void load();
+    return () => {
+        version++;
+        stops.forEach((stop) => stop());
+    };
+}
 
 /** Loads the overview data, updates the model, and prefetches books for the study page. */
 export function useReaderOverview(): ReaderOverviewState {
@@ -36,32 +88,37 @@ export function useReaderOverview(): ReaderOverviewState {
     const { requirements, request: requirementsRequest } = useRequirements(ALL_COHORTS, false);
     const request = useRequest<never>();
     const [courses, setCourses] = useState<Course[]>();
-    const [entries, setEntries] = useState<TimelineEntry[]>();
+    const [ownCourses, setOwnCourses] = useState<{ owner: string; courses: CourseSummary[] }>();
+    const [history, setHistory] = useState<{
+        owner: string;
+        entries: TimelineEntry[];
+        pages: number;
+        cursor?: string;
+        failedPage?: boolean;
+    }>();
     const [chosenCohort, setViewCohort] = useState<string>();
     // Associate prefetched books with the request key to exclude results for previous inputs.
-    const [walked, setWalked] = useState<{ key: string; books: Map<string, StudyBook> }>();
+    const [walked, setWalked] = useState<{
+        key: string;
+        books: Map<string, OverviewBook>;
+    }>();
     const username = user?.username;
+    const onCoursesLoaded = useCallback(
+        (list: CourseSummary[]) => {
+            if (username) setOwnCourses({ owner: username, courses: list });
+        },
+        [username],
+    );
     const viewCohort = chosenCohort ?? user?.dojoCohort ?? '';
+    const entries = history?.owner === username ? history?.entries : undefined;
+    const historyComplete = !!entries && !history?.cursor;
     // Read the API through a ref so user updates do not restart these requests.
     const apiRef = useRef(api);
-    apiRef.current = api;
+    useEffect(() => {
+        apiRef.current = api;
+    }, [api]);
 
     const allLoaded = cache.requirements.isFetched(ALL_COHORTS) && !requirementsRequest.isLoading();
-    // Sets use their latest study entry to choose the next item. Workbooks use the count.
-    // Compare task IDs by value so refetching the requirements does not reload the timeline.
-    const studyTaskIds = JSON.stringify(
-        allLoaded && user
-            ? requirements
-                  .filter(
-                      (task) =>
-                          hasMaterial(task) &&
-                          !isWorkbook(task) &&
-                          taskCohort(task, user) === user.dojoCohort,
-                  )
-                  .map((task) => task.id)
-            : null,
-    );
-
     const { onFailure } = request;
     useEffect(() => {
         if (!username) return;
@@ -79,37 +136,6 @@ export function useReaderOverview(): ReaderOverviewState {
         };
     }, [username, onFailure]);
 
-    // Render after the first timeline page. Load older pages until each set has a study entry,
-    // the timeline ends, or the page limit is reached.
-    useEffect(() => {
-        const taskIds = JSON.parse(studyTaskIds) as string[] | null;
-        if (!username || !taskIds) return;
-        let cancelled = false;
-        const load = async () => {
-            const missing = new Set(taskIds);
-            const loaded: TimelineEntry[] = [];
-            let startKey: string | undefined;
-            let pages = 0;
-            do {
-                const resp = await apiRef.current.listUserTimeline(username, startKey);
-                if (cancelled) return;
-                loaded.push(...resp.entries);
-                setEntries([...loaded]);
-                for (const entry of resp.entries) {
-                    if (studyEntry(entry)) missing.delete(entry.requirementId);
-                }
-                startKey = resp.lastEvaluatedKey || undefined;
-                pages += 1;
-            } while (startKey && missing.size > 0 && pages < TIMELINE_PAGE_CAP);
-        };
-        load().catch((err: unknown) => {
-            if (!cancelled) onFailure(err);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [username, studyTaskIds, onFailure]);
-
     const base = useMemo(
         () =>
             user && courses && entries && allLoaded
@@ -118,62 +144,154 @@ export function useReaderOverview(): ReaderOverviewState {
         [user, requirements, courses, entries, allLoaded, viewCohort],
     );
 
-    // Load every part of a set to find the next item's name. For workbooks, prefetch through
-    // the next item. Compare inputs by value so unrelated user updates do not repeat requests.
-    const walkKey = JSON.stringify(
-        (base?.cohortStudies ?? []).map((study) => ({
+    const enabled = new Set([
+        ...(courses ?? [])
+            .filter((c) => (c.milestoneCount ?? 0) > 0)
+            .map((c) => `${c.type}/${c.id}`),
+        ...(ownCourses?.owner === username ? (ownCourses?.courses ?? []) : [])
+            .filter((c) => (c.milestoneCount ?? 0) > 0)
+            .map((c) => `${c.ref.type}/${c.ref.id}`),
+    ]);
+    const studies: TaskBookRequest[] = [];
+    for (const study of [...(base?.cohortStudies ?? []), ...(base?.studies ?? [])]) {
+        const material = study.task.material ?? [];
+        const parts = material.filter((part) => part.kind === 'COURSE');
+        if (!parts.length) continue;
+        const onlyCourses = parts.length === material.length;
+        const milestones =
+            onlyCourses &&
+            parts.every((part) => enabled.has(`${part.courseType}/${part.courseId}`));
+        if (!milestones && !('workbook' in study)) continue;
+        studies.push({
             id: study.task.id,
-            material: study.task.material,
-            need: isWorkbook(study.task) ? study.done + 1 : Infinity,
-        })),
-    );
+            material: parts,
+            onlyCourses,
+            milestones,
+            need: !milestones && 'workbook' in study && study.workbook ? study.done + 1 : undefined,
+        });
+    }
+    const walkKey = JSON.stringify({ username, studies });
+    // The same course may back several tasks. Share the pending read and the accessible
+    // prefix across these walks, including when the member list arrives after the public list.
+    const [reads] = useState(() => new Map<string, Promise<StudyBook | undefined>>());
     useEffect(() => {
-        const studies = JSON.parse(walkKey) as {
-            id: string;
-            material: NonNullable<OverviewModel['cohortStudies'][number]['task']['material']>;
-            need: number | null;
-        }[];
-        let cancelled = false;
-        const walk = async () => {
-            for (const study of studies) {
-                const parts: StudyBook[] = [];
-                for (const material of study.material) {
-                    if (material.kind !== 'COURSE') continue;
-                    const data = await courseStore.load(apiRef.current, {
-                        type: material.courseType,
-                        id: material.courseId,
-                    });
-                    if (cancelled) return;
-                    if (data.isBlocked || !data.course) break;
-                    parts.push(courseBook(data.course));
-                    const book = concatBooks(data.course.name, parts);
-                    setWalked((prev) => ({
-                        key: walkKey,
-                        books: new Map(prev?.key === walkKey ? prev.books : []).set(study.id, book),
-                    }));
-                    // JSON turned Infinity into null. That marks a set, which reads every part.
-                    if (study.need !== null && itemsOf(book).length >= study.need) break;
-                }
+        const { username, studies } = JSON.parse(walkKey) as {
+            username?: string;
+            studies: TaskBookRequest[];
+        };
+        const key = ({ type, id }: CourseRef) => JSON.stringify([username, type, id]);
+        const active = new Set(
+            studies.flatMap((s) =>
+                s.material.map((m) => key({ type: m.courseType, id: m.courseId })),
+            ),
+        );
+        for (const id of reads.keys()) {
+            if (!active.has(id)) reads.delete(id);
+        }
+        const read = (ref: CourseRef) => {
+            const id = key(ref);
+            let pending = reads.get(id);
+            if (!pending) {
+                pending = courseStore
+                    .load(apiRef.current, ref)
+                    .then(({ course, isBlocked }) => (isBlocked ? undefined : courseBook(course)))
+                    .catch(() => undefined);
+                reads.set(id, pending);
             }
+            return pending;
         };
-        walk().catch(() => undefined);
-        return () => {
-            cancelled = true;
+        const onChange = (ref: CourseRef, course?: Course) => {
+            reads.set(key(ref), Promise.resolve(course && courseBook(course)));
         };
-    }, [walkKey]);
-
-    const books = walked?.key === walkKey ? walked.books : undefined;
+        const stops = studies.map((study) =>
+            watchTaskBook(study, read, onChange, (book) => {
+                setWalked((prev) => {
+                    const books = new Map(prev?.key === walkKey ? prev.books : []);
+                    if (book) books.set(study.id, book);
+                    else books.delete(study.id);
+                    return { key: walkKey, books };
+                });
+            }),
+        );
+        return () => stops.forEach((stop) => stop());
+    }, [walkKey, reads]);
+    const loaded = walked?.key === walkKey ? walked : undefined;
     const model = useMemo(
         () =>
             user && courses && entries && base
-                ? buildOverview({ user, requirements, courses, entries, viewCohort, books })
+                ? buildOverview({
+                      user,
+                      requirements,
+                      courses,
+                      entries,
+                      viewCohort,
+                      books: loaded?.books,
+                      historyComplete,
+                  })
                 : undefined,
-        [user, requirements, courses, entries, base, viewCohort, books],
+        [user, requirements, courses, entries, base, viewCohort, loaded, historyComplete],
     );
+
+    const previous = history?.owner === username ? history : undefined;
+    const needMarks =
+        model?.cohortStudies.some((s) => s.milestones?.needsHistory) ||
+        model?.studies.some((s) => s.milestones?.needsHistory);
+    // Ordinary sets need just their latest Reader entry. A milestone path can ask for
+    // the remaining pages when its state depends on older marks.
+    const studied = new Set(
+        (previous?.entries ?? []).filter(studyEntry).map((entry) => entry.requirementId),
+    );
+    const missingSet =
+        user &&
+        requirements.some(
+            (task) =>
+                hasMaterial(task) &&
+                !isWorkbook(task) &&
+                taskCohort(task, user) === user.dojoCohort &&
+                !studied.has(task.id),
+        );
+    const searchSet = !!previous && previous.pages < TIMELINE_PAGE_CAP && !!missingSet;
+    const needOlder = !!previous?.cursor && !previous.failedPage && (needMarks || searchSet);
+    const needPage = allLoaded && (!previous || needOlder);
+    const pageRequest = useRef<{
+        owner: string;
+        cursor?: string;
+        result: Promise<ListUserTimelineResponse>;
+    }>(undefined);
+    useEffect(() => {
+        if (!username || !needPage) return;
+        let cancelled = false;
+        const cursor = previous?.cursor;
+        if (pageRequest.current?.owner !== username || pageRequest.current.cursor !== cursor) {
+            pageRequest.current = {
+                owner: username,
+                cursor,
+                result: apiRef.current.listUserTimeline(username, cursor),
+            };
+        }
+        pageRequest.current.result
+            .then((page) => {
+                if (!cancelled)
+                    setHistory({
+                        owner: username,
+                        entries: [...(previous?.entries ?? []), ...page.entries],
+                        cursor: page.lastEvaluatedKey || undefined,
+                        pages: (previous?.pages ?? 0) + 1,
+                    });
+            })
+            .catch((err: unknown) => {
+                if (cancelled) return;
+                if (previous && !searchSet) setHistory({ ...previous, failedPage: true });
+                else onFailure(err);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [username, previous, needPage, searchSet, onFailure]);
 
     if (request.isFailure()) return { status: 'error', request };
     if (requirementsRequest.isFailure()) return { status: 'error', request: requirementsRequest };
     if (authStatus === AuthStatus.Loading || !user) return { status: 'loading' };
     if (!model) return { status: 'loading' };
-    return { status: 'ready', user, model, viewCohort, setViewCohort };
+    return { status: 'ready', user, model, viewCohort, setViewCohort, onCoursesLoaded };
 }

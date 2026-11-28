@@ -369,7 +369,7 @@ describe('useStudy: book, current item and done marks', () => {
         mocks.api.listUserTimeline.mockRejectedValue(new Error('offline'));
         const { study } = await ready();
         expect(study().current.key).toBe(KEY_A);
-        expect(study().session?.historyComplete).toBe(true);
+        expect(study().session?.historyStatus).toBe('failed');
     });
 
     it('times a study board, pauses when the chapter editor replaces it, and resumes the remainder', async () => {
@@ -497,7 +497,7 @@ describe('useStudy: book, current item and done marks', () => {
             data: { user: mocks.user, timelineEntry: { id: 'e', requirementId: 'task-1' } },
         });
         const { study } = await ready();
-        await waitFor(() => expect(study().session?.historyComplete).toBe(true));
+        await waitFor(() => expect(study().session?.historyStatus).toBe('complete'));
         expect([...(study().session?.done ?? [])]).toEqual([KEY_A]);
 
         await act(() => study().session?.markItemDone(study().book.chapters[1].items[0]));

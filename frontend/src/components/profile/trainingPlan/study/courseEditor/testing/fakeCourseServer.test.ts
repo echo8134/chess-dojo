@@ -196,6 +196,31 @@ const memberB = CASES.users.memberB;
 const admin = CASES.users.admin;
 
 describe('what the server stores (S14)', () => {
+    it.each([
+        ['chapter', '', '', 'StudyMilestoneTasks', '%25'.repeat(2000), 200],
+        ['section', '😀'.repeat(1000), '', '', '', 200],
+        ['off', '', '', 'StudyMilestoneDescription', '%0A'.repeat(2001), 400],
+        ['section', '', '😀'.repeat(1001), '', '', 400],
+        ['off', 'x'.repeat(2001), '', '', '', 400],
+        ['position', '', '', '', '', 400],
+    ] as const)(
+        'validates a member milestone body (%#)',
+        (milestoneMode, milestoneDescription, milestoneTasks, tag, value, status) => {
+            const server = createFakeCourseServer();
+            const sent = body('memberDraftA', {
+                milestoneMode,
+                chapters: [
+                    {
+                        name: 'One',
+                        milestoneDescription,
+                        milestoneTasks,
+                        modules: [{ id: 'a1', pgns: [tag ? `[${tag} "${value}"]\n\n*` : '*'] }],
+                    },
+                ],
+            });
+            expect(server.put(memberA, sent).status).toBe(status);
+        },
+    );
     it('drops unknown fields on the course, a chapter and a module, in the answer and the next read', () => {
         const server = createFakeCourseServer();
         server.seed(body('memberDraftA'));
