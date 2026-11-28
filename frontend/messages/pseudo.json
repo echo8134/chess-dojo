@@ -4477,6 +4477,29 @@
         "randomColor": "[PlayMaia.randomColor]"
     },
     "study": {
+        "admin": {
+            "title": "Study courses",
+            "catalogue": "Course catalogue",
+            "dojoCourses": "Dojo courses",
+            "memberCourses": "Member courses",
+            "username": "Username",
+            "findCourses": "Find courses",
+            "byMember": "Courses by {username}",
+            "create": "Create",
+            "createFailed": "The course could not be created.",
+            "retry": "Retry",
+            "loadFailed": "Courses could not be loaded.",
+            "detailsFailed": "Some course details could not be loaded.",
+            "search": "Search by name",
+            "allKinds": "All kinds",
+            "allAudiences": "All audiences",
+            "unsetKind": "Unspecified",
+            "unavailable": "Unavailable",
+            "chapters": "Chapters",
+            "actions": "Actions",
+            "empty": "No courses found.",
+            "noMatches": "No courses match these filters."
+        },
         "browse": {
             "notice": "[T] You are browsing. Your notes are saved to your copies; progress counts only on your own cohort's task.",
             "toReader": "[T] Back to the Reader"

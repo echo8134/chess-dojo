@@ -24,9 +24,11 @@ import {
     Stack,
     Typography,
 } from '@mui/material';
+import { useTranslations } from 'next-intl';
 import { useEffect } from 'react';
 
 export default function AdminCourseListPage() {
+    const t = useTranslations('study.admin');
     const request = useRequest<Course[]>();
 
     useEffect(() => {
@@ -59,14 +61,19 @@ export default function AdminCourseListPage() {
                         </IconButton>
                         <Typography variant='h5'>Courses</Typography>
                     </Stack>
-                    <Button
-                        component={Link}
-                        href='/admin/courses/new'
-                        variant='contained'
-                        startIcon={<AddIcon />}
-                    >
-                        New course
-                    </Button>
+                    <Stack direction='row' sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                        <Button component={Link} href='/admin/courses/study' variant='outlined'>
+                            {t('title')}
+                        </Button>
+                        <Button
+                            component={Link}
+                            href='/admin/courses/new'
+                            variant='contained'
+                            startIcon={<AddIcon />}
+                        >
+                            New course
+                        </Button>
+                    </Stack>
                 </Stack>
 
                 {request.isLoading() && courses.length === 0 ? (
