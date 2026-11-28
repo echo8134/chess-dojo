@@ -5,6 +5,7 @@ import { useAuth } from '@/auth/Auth';
 import { Link } from '@/components/navigation/Link';
 import { canCreateCourse, newCourse } from '@/components/profile/trainingPlan/study/courseEditor';
 import { handOver } from '@/components/profile/trainingPlan/study/manage/sessionHandoff';
+import { ALL_COHORTS } from '@/database/user';
 import { useRouter } from '@/hooks/useRouter';
 import { Add, ArrowBack } from '@mui/icons-material';
 import {
@@ -22,7 +23,8 @@ import {
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { CourseAssignments, indexCourseAssignments } from './courseAssignments';
 import { CourseResults } from './CourseResults';
 
 export default function StudyCoursesPage() {
@@ -35,6 +37,17 @@ export default function StudyCoursesPage() {
     const [owner, setOwner] = useState('');
     const [name, setName] = useState<string | null>(null);
     const [creationError, setCreationError] = useState(false);
+    const assignments = useRef<{ username: string; request: Promise<CourseAssignments> }>(null);
+
+    const loadAssignments = (username: string) => {
+        if (assignments.current?.username === username) return assignments.current.request;
+        const request = api.listRequirements(ALL_COHORTS, false).then(indexCourseAssignments);
+        assignments.current = { username, request };
+        void request.catch(() => {
+            if (assignments.current?.request === request) assignments.current = null;
+        });
+        return request;
+    };
 
     const create = () => {
         const title = name?.trim();
@@ -138,6 +151,7 @@ export default function StudyCoursesPage() {
                             key={JSON.stringify([user.username, view, owner])}
                             user={user}
                             owner={view === 'member' ? owner : undefined}
+                            loadAssignments={loadAssignments}
                         />
                     )}
                 </Stack>

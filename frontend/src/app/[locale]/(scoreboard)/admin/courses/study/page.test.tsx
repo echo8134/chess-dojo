@@ -1,11 +1,15 @@
 import { Course, CourseModuleType, CourseStatus, CourseType } from '@/database/course';
+import { Requirement, RequirementStatus } from '@/database/requirement';
+import { ALL_COHORTS } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import StudyCoursesPage from './page';
 
 const api = vi.hoisted(() => ({
     listCourses: vi.fn(),
+    listRequirements: vi.fn(),
     getCourse:
         vi.fn<
             (
@@ -74,6 +78,34 @@ const published = {
     chapters: [],
 };
 
+function task(
+    id: string,
+    name: string,
+    counts: Requirement['counts'],
+    courseIds: string[],
+    sortPriority = '1',
+) {
+    return {
+        id,
+        name,
+        counts,
+        status: RequirementStatus.Active,
+        sortPriority,
+        material: courseIds.map((courseId) => ({
+            kind: 'COURSE' as const,
+            courseType: CourseType.Study,
+            courseId,
+        })),
+    };
+}
+
+function orderedNames() {
+    return screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((element) => within(element).getAllByRole('gridcell')[0].textContent);
+}
+
 function row(name: string) {
     const element = screen.getByText(name).closest<HTMLElement>('[role="row"]');
     if (!element) throw new Error('Missing row for ' + name);
@@ -88,6 +120,7 @@ function select(label: string, option: string) {
 describe('Study course administration', () => {
     beforeEach(() => {
         vi.resetAllMocks();
+        api.listRequirements.mockResolvedValue([]);
         api.listCourses.mockResolvedValue(
             [draft, published].map(({ id, type, status, name }) => ({ id, type, status, name })),
         );
@@ -103,6 +136,117 @@ describe('Study course administration', () => {
         );
     });
     afterEach(cleanup);
+
+    it('shows the active tasks and their cohorts, and distinguishes courses with no task', async () => {
+        const lower = task(
+            'lower',
+            'Workbook through {{count}}',
+            { '900-1000': 0, '1100-1200': 30 },
+            ['draft', 'draft'],
+        );
+        api.listRequirements.mockResolvedValue([
+            lower,
+            task('upper', 'Master games', { '2400+': 4 }, ['draft']),
+            {
+                ...lower,
+                id: 'archived',
+                name: 'Archived task',
+                status: RequirementStatus.Archived,
+                material: [{ kind: 'COURSE', courseType: 'STUDY', courseId: 'legacy' }],
+            },
+            {
+                ...lower,
+                id: 'other-type',
+                name: 'A catalogue task',
+                material: [
+                    { kind: 'COURSE', courseType: 'OPENING', courseId: 'legacy' },
+                    { kind: 'DIRECTORY', directoryId: 'legacy', owner: 'admin' },
+                ],
+            },
+        ]);
+        renderWithIntl(<StudyCoursesPage />);
+        await screen.findByText('Lesson');
+        expect(screen.getByRole('heading', { name: 'Courses for Reader' })).toBeVisible();
+        expect(screen.getByText(/seed script/i)).toBeVisible();
+        expect(screen.getByRole('combobox', { name: 'Cohort' })).toHaveTextContent('All cohorts');
+        expect(row('Alpha').getByText('Workbook through 0–30')).toBeVisible();
+        expect(row('Alpha').getByText('Master games')).toBeVisible();
+        expect(row('Alpha').getByText(/900-1000.*1100-1200.*2400\+/)).toBeVisible();
+        expect(row('Bravo').getByText('No task')).toBeVisible();
+        select('Cohort', 'No task');
+        expect(screen.queryByText('Alpha')).toBeNull();
+        expect(row('Bravo').getByRole('link', { name: 'Manage' })).toBeVisible();
+    });
+
+    it('lists each course at its first appearance for the selected cohort and reads tasks once', async () => {
+        api.listRequirements.mockResolvedValue([
+            task(
+                'later',
+                'Workbook through {{count}}',
+                { '900-1000': 2, '1100-1200': 4 },
+                ['legacy', 'draft'],
+                '3',
+            ),
+            task('early', 'Early training', { '1100-1200': 0 }, ['draft'], '1'),
+        ]);
+        renderWithIntl(
+            <StrictMode>
+                <StudyCoursesPage />
+            </StrictMode>,
+        );
+        await screen.findByText('Lesson');
+        fireEvent.click(screen.getByRole('columnheader', { name: /^Name/ }));
+        select('Cohort', '900-1000');
+        expect(orderedNames()).toEqual(['Bravo', 'Alpha']);
+        expect(row('Alpha').getByText('Workbook through 2')).toBeVisible();
+        expect(screen.queryByText('Early training')).toBeNull();
+        select('Cohort', '1100-1200');
+        expect(orderedNames()).toEqual(['Alpha', 'Bravo']);
+        expect(row('Alpha').getByText('Workbook through 4')).toBeVisible();
+        expect(row('Alpha').getByText('Early training')).toBeVisible();
+        fireEvent.click(screen.getByRole('tab', { name: 'Member courses' }));
+        expect(screen.queryByRole('combobox', { name: 'Cohort' })).toBeNull();
+        fireEvent.click(screen.getByRole('tab', { name: 'Dojo courses' }));
+        await screen.findByText('Lesson');
+        expect(api.listRequirements.mock.calls).toEqual([[ALL_COHORTS, false]]);
+    });
+
+    it('sorts by cohort in rating order and includes a task for all cohorts', async () => {
+        api.listRequirements.mockResolvedValue([
+            task('upper', 'Advanced book', { '1100-1200': 5 }, ['draft']),
+            task('all', 'Everyone reads', { [ALL_COHORTS]: 1 }, ['legacy']),
+        ]);
+        renderWithIntl(<StudyCoursesPage />);
+        await screen.findByText('Lesson');
+        const header = screen.getByRole('columnheader', { name: 'Cohorts' });
+        fireEvent.click(header);
+        await waitFor(() => expect(header).toHaveAttribute('aria-sort', 'ascending'));
+        expect(orderedNames()).toEqual(['Bravo', 'Alpha']);
+        fireEvent.click(header);
+        await waitFor(() => expect(orderedNames()).toEqual(['Alpha', 'Bravo']));
+        select('Cohort', '2400+');
+        expect(orderedNames()).toEqual(['Bravo']);
+        expect(row('Bravo').getByText('Everyone reads')).toBeVisible();
+    });
+
+    it('keeps unknown assignments distinct from courses with no task and retries a failed task list', async () => {
+        const request = Promise.withResolvers<Requirement[]>();
+        api.listRequirements.mockReturnValueOnce(request.promise).mockResolvedValueOnce([]);
+        renderWithIntl(<StudyCoursesPage />);
+        await screen.findByText('Lesson');
+        expect(screen.queryByText('No task')).toBeNull();
+        await act(() => {
+            request.reject(new Error('Unavailable'));
+            return request.promise.catch(() => undefined);
+        });
+        const warning = await screen.findByRole('alert');
+        expect(warning).toHaveTextContent(/task assignments could not be loaded/i);
+        expect(screen.queryByText('No task')).toBeNull();
+        expect(row('Bravo').getByRole('link', { name: 'Manage' })).toBeVisible();
+        fireEvent.click(within(warning).getByRole('button', { name: 'Retry' }));
+        await waitFor(() => expect(row('Bravo').getByText('No task')).toBeVisible());
+        expect(api.listRequirements).toHaveBeenCalledTimes(2);
+    });
 
     it('lists study summaries with reader chapter counts, legacy audiences and both destinations', async () => {
         renderWithIntl(<StudyCoursesPage />);

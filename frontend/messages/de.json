@@ -4478,7 +4478,14 @@
     },
     "study": {
         "admin": {
-            "title": "Study courses",
+            "title": "Courses for Reader",
+            "cohort": "Cohort",
+            "cohorts": "Cohorts",
+            "task": "Training plan task",
+            "allCohorts": "All cohorts",
+            "noTask": "No task",
+            "assignmentHelp": "Use the seed script to change which courses a training plan task includes.",
+            "assignmentsFailed": "Task assignments could not be loaded.",
             "catalogue": "Course catalogue",
             "dojoCourses": "Dojo courses",
             "memberCourses": "Member courses",

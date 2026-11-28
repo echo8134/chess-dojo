@@ -11,6 +11,7 @@ import { Alert, Button, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { CourseRow, CourseTable } from './CourseTable';
+import type { CourseAssignments } from './courseAssignments';
 
 async function withDetails(
     summary: CourseSummary,
@@ -36,11 +37,39 @@ async function withDetails(
     return { ...summary, details: 'failed' };
 }
 
-export function CourseResults({ user, owner }: { user: User; owner?: string }) {
+export function CourseResults({
+    user,
+    owner,
+    loadAssignments,
+}: {
+    user: User;
+    owner?: string;
+    loadAssignments: (username: string) => Promise<CourseAssignments>;
+}) {
     const t = useTranslations('study.admin');
     const api = useApi();
     const [rows, setRows] = useState<CourseRow[] | 'failed'>();
     const [attempt, setAttempt] = useState(0);
+    const [assignments, setAssignments] = useState<CourseAssignments | 'loading' | 'failed'>(
+        'loading',
+    );
+    const [assignmentAttempt, setAssignmentAttempt] = useState(0);
+    const fetchAssignments = useEffectEvent(() => loadAssignments(user.username));
+    useEffect(() => {
+        if (owner) return;
+        let cancelled = false;
+        void fetchAssignments().then(
+            (index) => {
+                if (!cancelled) setAssignments(index);
+            },
+            () => {
+                if (!cancelled) setAssignments('failed');
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [assignmentAttempt, owner]);
     const listSummaries = useEffectEvent(async (): Promise<CourseSummary[] | undefined> => {
         if (owner) {
             const result = await listMyCourses({ api, user }, owner);
@@ -114,7 +143,29 @@ export function CourseResults({ user, owner }: { user: User; owner?: string }) {
                             {t('detailsFailed')}
                         </Alert>
                     )}
-                    <CourseTable rows={rows ?? []} loading={!rows} personal={!!owner} />
+                    {!owner && assignments === 'failed' && (
+                        <Alert
+                            severity='warning'
+                            action={
+                                <Button
+                                    color='inherit'
+                                    onClick={() => {
+                                        setAssignments('loading');
+                                        setAssignmentAttempt(assignmentAttempt + 1);
+                                    }}
+                                >
+                                    {t('retry')}
+                                </Button>
+                            }
+                        >
+                            {t('assignmentsFailed')}
+                        </Alert>
+                    )}
+                    <CourseTable
+                        rows={rows ?? []}
+                        loading={!rows}
+                        assignments={owner ? undefined : assignments}
+                    />
                 </>
             )}
         </Stack>
