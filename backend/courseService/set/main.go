@@ -287,6 +287,11 @@ func conflict(user *database.User, course *database.Course, cause *errors.Error)
 }
 
 func checkCourse(course *database.Course) error {
+	for i, mode := range course.OfferedModes {
+		if (mode != "read" && mode != "solve") || slices.Contains(course.OfferedModes[:i], mode) {
+			return invalidField("offeredModes", "must contain only read or solve, each at most once")
+		}
+	}
 	if err := checkMilestones(course); err != nil {
 		return err
 	}
@@ -467,6 +472,7 @@ func normalizeMemberCourse(course *database.Course) {
 		AllowExport:      course.AllowExport,
 		Revision:         course.Revision,
 		DefaultMode:      course.DefaultMode,
+		OfferedModes:     course.OfferedModes,
 		Kind:             course.Kind,
 		ItemsKeyed:       course.ItemsKeyed,
 		MilestoneMode:    course.MilestoneMode,

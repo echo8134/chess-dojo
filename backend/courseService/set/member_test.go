@@ -127,7 +127,7 @@ func TestMemberCourseClearedFields(t *testing.T) {
 			})
 			checkOnlyKeys(t, "course", stored, []string{
 				"type", "id", "owner", "ownerDisplayName", "name", "color", "status",
-				"allowExport", "revision", "defaultMode", "kind", "chapters",
+				"allowExport", "revision", "defaultMode", "offeredModes", "kind", "chapters",
 			})
 			for _, chapter := range stored.Chapters {
 				checkOnlyKeys(t, "chapter", chapter, []string{"name", "modules"})

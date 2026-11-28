@@ -94,6 +94,34 @@ func TestWriteAuthorization(t *testing.T) {
 	}
 }
 
+func TestOfferedModes(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	for name, caller := range map[string]string{"dojoCourse": "admin", "memberDraftA": "memberA"} {
+		for _, tc := range []struct {
+			modes  []string
+			status int
+		}{
+			{[]string{}, 200},
+			{[]string{"solve"}, 200},
+			{[]string{"lesson"}, 400},
+			{[]string{"read", "read"}, 400},
+		} {
+			t.Run(name+mustJSON(t, tc.modes), func(t *testing.T) {
+				r := cases.Repository(t, name)
+				useRepository(t, r)
+				resp := put(t, caller, cases.Body(t, name, map[string]any{"offeredModes": tc.modes}))
+				coursetest.CheckResponse(t, resp, coursetest.Want{Status: tc.status, MessageIncludes: "offeredModes"})
+				if tc.status == 200 {
+					got := decodeCourse(t, resp.Body)
+					if diff := cmp.Diff(tc.modes, got.OfferedModes); diff != "" {
+						t.Errorf("offeredModes mismatch (-want +got):\n%s", diff)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestOtherTypesAreValidatedAsToday(t *testing.T) {
 	cases := coursetest.LoadCases(t)
 	r := cases.Repository(t, "coachCourse")

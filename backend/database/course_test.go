@@ -328,10 +328,43 @@ func TestNewCourseFieldsAreOmittedWhenEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"revision", "defaultMode", "kind", "itemsKeyed", "milestoneMode", "milestoneCount"} {
+	for _, name := range []string{"revision", "defaultMode", "offeredModes", "kind", "itemsKeyed", "milestoneMode", "milestoneCount"} {
 		if _, ok := item[name]; ok {
 			t.Errorf("empty %s was stored", name)
 		}
+	}
+}
+
+func TestOfferedModesSurviveSaveAndRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantJSON string
+		modes          []string
+	}{
+		{"legacy", "", nil},
+		{"chapterOnly", "[]", []string{}},
+		{"solve", `["solve"]`, []string{"solve"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input, err := putCourseInput(&Course{OfferedModes: tc.modes}, "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var read Course
+			if err := dynamodbattribute.UnmarshalMap(input.Item, &read); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(fields["offeredModes"]); got != tc.wantJSON {
+				t.Errorf("offeredModes after storage = %q, want %q", got, tc.wantJSON)
+			}
+		})
 	}
 }
 

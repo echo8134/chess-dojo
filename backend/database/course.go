@@ -117,6 +117,9 @@ type Course struct {
 	// The mode of items that do not set their own. Stored, not interpreted.
 	DefaultMode string `dynamodbav:"defaultMode,omitempty" json:"defaultMode,omitempty"`
 
+	// Nil offers every mode. An explicit empty list allows only the chapter's own mode.
+	OfferedModes []string `dynamodbav:"offeredModes,omitempty" json:"offeredModes,omitzero"`
+
 	// A client label for the course, such as games, opening, tactics or lesson.
 	// Stored, not interpreted.
 	Kind string `dynamodbav:"kind,omitempty" json:"kind,omitempty"`
@@ -482,6 +485,11 @@ func putCourseInput(course *Course, baseRevision string, requireOwner bool) (*dy
 	item, err := dynamodbattribute.MarshalMap(course)
 	if err != nil {
 		return nil, errors.New(500, "Temporary server error", "Unable to marshal course")
+	}
+
+	// MarshalMap omits an empty slice. The reader must distinguish [] from an absent policy.
+	if course.OfferedModes != nil && len(course.OfferedModes) == 0 {
+		item["offeredModes"] = &dynamodb.AttributeValue{L: []*dynamodb.AttributeValue{}}
 	}
 
 	names := map[string]*string{"#revision": new("revision")}

@@ -71,6 +71,7 @@ func everyFieldSet(t *testing.T) database.Course {
 		AllowExport:              true,
 		Revision:                 "0123456789abcdef",
 		DefaultMode:              "solve",
+		OfferedModes:             []string{"solve"},
 		Kind:                     "opening",
 		ItemsKeyed:               true,
 		MilestoneMode:            "chapter",
