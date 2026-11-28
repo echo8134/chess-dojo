@@ -1,5 +1,5 @@
 import { Alert, AlertTitle, Button, Stack, Typography } from '@mui/material';
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 import { ReactNode, useState } from 'react';
 import {
     CourseEditor,
@@ -113,6 +113,7 @@ function outlineNames(
 function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeof outlineNames>) {
     const missing = new Set<ItemId>();
     const unidentified = new Set<ItemId>();
+    const changed = new Map<ItemId, string>();
     const messages = new Set<string>();
     for (const { error } of report.skipped) {
         switch (error.kind) {
@@ -121,6 +122,9 @@ function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeo
                 break;
             case 'unidentifiedItem':
                 unidentified.add(error.item);
+                break;
+            case 'itemChanged':
+                changed.set(error.item, shortTitle(error.title) || t('untitledChapter'));
                 break;
             case 'sectionChanged':
             case 'missingSection':
@@ -145,7 +149,46 @@ function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeo
         messages.add(t('report.missingItems', { count: missing.size, titles: titles(missing) }));
     if (unidentified.size)
         messages.add(t('report.unidentifiedItems', { titles: titles(unidentified) }));
+    if (changed.size)
+        messages.add(
+            t('report.changedItems', {
+                count: changed.size,
+                titles: [...changed.values()].join(', '),
+            }),
+        );
     return [...messages].join(' ');
+}
+
+function fieldConflictText(
+    t: Translate,
+    list: ReturnType<typeof useFormatter>['list'],
+    fields: NonNullable<RebaseReport['overwrittenFields']>,
+    names: ReturnType<typeof outlineNames>,
+    phase: 'conflict' | 'report',
+) {
+    const chapters = new Map<ItemId, { name: string; fields: Set<string> }>();
+    for (const { item, field, title } of fields) {
+        const label = t(`report.fields.${field}`);
+        const chapter = chapters.get(item);
+        if (chapter) chapter.fields.add(label);
+        else {
+            const name =
+                (phase === 'report' && names.items.get(item)) ||
+                shortTitle(title) ||
+                t('untitledChapter');
+            chapters.set(item, { name, fields: new Set([label]) });
+        }
+    }
+    const groups = new Map<string, string[]>();
+    for (const chapter of chapters.values()) {
+        const labels = list(chapter.fields);
+        const titles = groups.get(labels);
+        if (titles) titles.push(chapter.name);
+        else groups.set(labels, [chapter.name]);
+    }
+    return [...groups]
+        .map(([fields, titles]) => t(`${phase}.fieldOverwrite`, { fields, titles: list(titles) }))
+        .join(' ');
 }
 
 interface Notice {
@@ -180,6 +223,7 @@ export function CourseNotice({
     onDiscard?: () => void;
 }) {
     const t = useTranslations('study.manage');
+    const { list } = useFormatter();
     const { save, report, outline } = state;
     const [names, setNames] = useState(() => outlineNames(outline));
     if (names.outline !== outline) {
@@ -194,7 +238,7 @@ export function CourseNotice({
     const notices: Notice[] = [];
 
     if (save.status === 'conflict') {
-        const { skipped, overwritten } = save.report;
+        const { skipped, overwritten, overwrittenFields } = save.report;
         notices.push({
             key: 'conflict',
             title: t('conflict.title'),
@@ -202,6 +246,8 @@ export function CourseNotice({
                 skipped.length > 0 && skippedText(t, save.report, names),
                 overwritten.length > 0 &&
                     t('conflict.overwritten', { titles: titles(overwritten) }),
+                overwrittenFields?.length &&
+                    fieldConflictText(t, list, overwrittenFields, names, 'conflict'),
                 save.uncertain && t('conflict.uncertain'),
                 t('conflict.choices'),
             ]
@@ -315,7 +361,7 @@ export function CourseNotice({
         }
     }
 
-    if (report.skipped.length > 0 || report.overwritten.length > 0) {
+    if (report.skipped.length || report.overwritten.length || report.overwrittenFields?.length) {
         notices.push({
             key: 'report',
             title:
@@ -324,6 +370,8 @@ export function CourseNotice({
                 report.skipped.length > 0 && skippedText(t, report, names),
                 report.overwritten.length > 0 &&
                     t('report.overwritten', { titles: titles(report.overwritten) }),
+                report.overwrittenFields?.length &&
+                    fieldConflictText(t, list, report.overwrittenFields, names, 'report'),
             ]
                 .filter(Boolean)
                 .join(' '),

@@ -4632,6 +4632,7 @@
                 "title": "[T] Someone else changed this course while you edited it",
                 "skipped": "[T] {count, plural, =1 {One of your changes no longer applies to their version, because they removed what it changes.} other {# of your changes no longer apply to their version, because they removed what they change.}}",
                 "overwritten": "[T] Keeping yours replaces their moves in {titles}.",
+                "fieldOverwrite": "For {titles}, keeping your version would replace their edits to {fields}.",
                 "uncertain": "[T] A save of yours may already be part of their version.",
                 "choices": "[T] Keep my changes saves your changes on top of their version. Take their version shows their version and drops your unsaved changes.",
                 "keepMine": "[T] Keep my changes",
@@ -4662,10 +4663,18 @@
             },
             "report": {
                 "skippedTitle": "[T] Review the chapters and sections that changed",
-                "overwrittenTitle": "[T] Your moves replaced someone else's",
+                "overwrittenTitle": "[T] You kept your changes",
+                "fieldOverwrite": "For {titles}, you kept your changes to {fields}.",
+                "fields": {
+                    "title": "the chapter title",
+                    "mode": "the study mode",
+                    "side": "the side the student plays",
+                    "placement": "the chapter placement"
+                },
                 "skipped": "[T] Someone else removed what it changed. Your other changes are saved.",
                 "overwritten": "[T] Your version replaced theirs in {titles}.",
                 "dismiss": "[T] OK",
+                "changedItems": "Someone else changed {titles}, so {count, plural, one {the chapter was kept. Review it before deleting it again.} other {these # chapters were kept. Review them before deleting them again.}}",
                 "sectionChanged": "[T] {name} was kept because someone else changed the section or its chapters. Review it before deleting it again.",
                 "missingItems": "[T] {count, plural, one {Someone else removed this chapter} other {Someone else removed these # chapters}}: {titles}. Your changes skip {count, plural, one {this chapter} other {these chapters}}. Review the remaining chapters.",
                 "unidentifiedItems": "[T] These chapters could not be matched to the other version: {titles}. Review the remaining chapters and make those edits again if needed.",

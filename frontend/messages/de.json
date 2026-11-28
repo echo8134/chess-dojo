@@ -4632,6 +4632,7 @@
                 "title": "Someone else changed this course while you edited it",
                 "skipped": "{count, plural, =1 {One of your changes no longer applies to their version, because they removed what it changes.} other {# of your changes no longer apply to their version, because they removed what they change.}}",
                 "overwritten": "Keeping yours replaces their moves in {titles}.",
+                "fieldOverwrite": "For {titles}, keeping your version would replace their edits to {fields}.",
                 "uncertain": "A save of yours may already be part of their version.",
                 "choices": "Keep my changes saves your changes on top of their version. Take their version shows their version and drops your unsaved changes.",
                 "keepMine": "Keep my changes",
@@ -4662,10 +4663,18 @@
             },
             "report": {
                 "skippedTitle": "Review the chapters and sections that changed",
-                "overwrittenTitle": "Your moves replaced someone else's",
+                "overwrittenTitle": "You kept your changes",
+                "fieldOverwrite": "For {titles}, you kept your changes to {fields}.",
+                "fields": {
+                    "title": "the chapter title",
+                    "mode": "the study mode",
+                    "side": "the side the student plays",
+                    "placement": "the chapter placement"
+                },
                 "skipped": "Someone else removed what it changed. Your other changes are saved.",
                 "overwritten": "Your version replaced theirs in {titles}.",
                 "dismiss": "OK",
+                "changedItems": "Someone else changed {titles}, so {count, plural, one {the chapter was kept. Review it before deleting it again.} other {these # chapters were kept. Review them before deleting them again.}}",
                 "sectionChanged": "{name} was kept because someone else changed the section or its chapters. Review it before deleting it again.",
                 "missingItems": "{count, plural, one {Someone else removed this chapter} other {Someone else removed these # chapters}}: {titles}. Your changes skip {count, plural, one {this chapter} other {these chapters}}. Review the remaining chapters.",
                 "unidentifiedItems": "These chapters could not be matched to the other version: {titles}. Review the remaining chapters and make those edits again if needed.",

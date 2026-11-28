@@ -108,6 +108,107 @@ describe('CourseNotice', () => {
         expect(stored().sections[0].items.at(-1)?.title).toBe('English');
     });
 
+    it('shows the current title and the reason before and after keeping the other deletions', async () => {
+        const { local, remote, items, stored } = await sharedCourse();
+        local.apply({ type: 'deleteItems', items: items.slice(0, 2) });
+        remote.apply({ type: 'renameItem', item: items[1], title: 'Modern Benoni' });
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('conflict');
+        renderWithIntl(<Notice editor={local} />);
+        const expected =
+            /Someone else changed Modern Benoni, so the chapter was kept\. Review it before deleting it again/;
+        expect(screen.getByRole('alert')).toHaveTextContent(expected);
+        await act(async () => {
+            expect((await local.resolveConflict('keepMine')).status).toBe('saved');
+        });
+        expect(screen.getByRole('alert')).toHaveTextContent(expected);
+        expect(stored().sections[0].items.map((item) => item.title)).toEqual([
+            'Modern Benoni',
+            'Grünfeld',
+        ]);
+    });
+
+    it('counts retained chapters even when two chapters have the same title', async () => {
+        const { local, remote, items } = await sharedCourse();
+        local.apply({ type: 'deleteItems', items });
+        for (const item of items.slice(0, 2)) {
+            remote.apply({ type: 'renameItem', item, title: 'Modern Benoni' });
+        }
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('conflict');
+        renderWithIntl(<Notice editor={local} />);
+        expect(screen.getByRole('alert')).toHaveTextContent(
+            /Modern Benoni, Modern Benoni.*2 chapters were kept/,
+        );
+    });
+
+    it('names the changed fields once per chapter before and after keeping local edits', async () => {
+        const {
+            local,
+            remote,
+            items: [nimzo, benoni, grunfeld],
+            id,
+        } = await sharedCourse();
+        local.apply({ type: 'renameItem', item: nimzo, title: 'Local Nimzo' });
+        local.apply({
+            type: 'setItemSettings',
+            items: [nimzo],
+            settings: { mode: 'lesson', side: 'white' },
+        });
+        local.apply({ type: 'moveItems', items: [nimzo], to: { section: id } });
+        local.apply({ type: 'deleteItems', items: [benoni] });
+        remote.apply({ type: 'renameItem', item: nimzo, title: 'Remote Nimzo' });
+        remote.apply({
+            type: 'setItemSettings',
+            items: [nimzo],
+            settings: { mode: 'solve', side: 'black' },
+        });
+        remote.apply({ type: 'moveItems', items: [nimzo], to: { section: id, before: grunfeld } });
+        remote.apply({ type: 'renameItem', item: benoni, title: 'Modern Benoni' });
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('conflict');
+        renderWithIntl(<Notice editor={local} />);
+
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(
+            'Someone else changed Modern Benoni, so the chapter was kept.',
+        );
+        expect(alert).toHaveTextContent(
+            'For Remote Nimzo, keeping your version would replace their edits to the chapter title, the study mode, the side the student plays, and the chapter placement.',
+        );
+        expect(alert.textContent?.match(/Remote Nimzo/g)).toHaveLength(1);
+        await act(async () => {
+            expect((await local.resolveConflict('keepMine')).status).toBe('saved');
+        });
+        const report = screen.getByRole('alert');
+        expect(report).toHaveTextContent(
+            'Someone else changed Modern Benoni, so the chapter was kept.',
+        );
+        expect(report).toHaveTextContent(
+            'For Local Nimzo, you kept your changes to the chapter title, the study mode, the side the student plays, and the chapter placement.',
+        );
+        expect(report.textContent?.match(/Local Nimzo/g)).toHaveLength(1);
+    });
+
+    it('groups chapters that share the same field conflicts in a bulk edit', async () => {
+        const { local, remote, items } = await sharedCourse();
+        local.apply({ type: 'setItemSettings', items, settings: { side: 'white' } });
+        remote.apply({ type: 'setItemSettings', items, settings: { side: 'black' } });
+        local.apply({ type: 'setItemSettings', items: [items[1]], settings: { mode: 'lesson' } });
+        remote.apply({ type: 'setItemSettings', items: [items[1]], settings: { mode: 'solve' } });
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('conflict');
+        renderWithIntl(<Notice editor={local} />);
+
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(
+            'For Nimzo and Grünfeld, keeping your version would replace their edits to the side the student plays.',
+        );
+        expect(alert).toHaveTextContent(
+            'For Benoni, keeping your version would replace their edits to the study mode and the side the student plays.',
+        );
+    });
+
     it('names each missing chapter and distinguishes the rest of the bulk edit after saving', async () => {
         const { local, remote, id, items, stored } = await sharedCourse();
         renderWithIntl(<Notice editor={local} />);
