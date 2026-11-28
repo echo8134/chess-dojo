@@ -7,13 +7,14 @@ import { toColor } from '@/board/Board';
 import PgnBoard, { PgnBoardSlots } from '@/board/pgn/PgnBoard';
 import { CustomUnderboardTab } from '@/board/pgn/boardTools/underboard/underboardTabs';
 import { EngineControlContext } from '@/board/pgn/pgnText/engine/EngineControl';
-import { AreaSizes, getSizes } from '@/board/pgn/resize';
 import { Link } from '@/components/navigation/Link';
+import { LessonBoard } from '@/components/profile/trainingPlan/study/LessonBoard';
+import { PracticeLayout } from '@/components/profile/trainingPlan/study/PracticeLayout';
 import { SolveBoard, SolveStatus } from '@/components/profile/trainingPlan/study/SolveBoard';
 import { StudyBoardActions } from '@/components/profile/trainingPlan/study/StudyBoardActions';
 import { StudyCatalog } from '@/components/profile/trainingPlan/study/StudyCatalog';
 import { StudyLayout } from '@/components/profile/trainingPlan/study/StudyLayout';
-import { StudyPanel } from '@/components/profile/trainingPlan/study/StudyPanel';
+import { PracticeStatus, StudyPanel } from '@/components/profile/trainingPlan/study/StudyPanel';
 import { StudyItem } from '@/components/profile/trainingPlan/study/book';
 import { taskTitle } from '@/components/profile/trainingPlan/study/selectors';
 import {
@@ -27,14 +28,10 @@ import { GameContext } from '@/context/useGame';
 import PgnErrorBoundary from '@/games/view/PgnErrorBoundary';
 import { useNextSearchParams } from '@/hooks/useNextSearchParams';
 import LoadingPage from '@/loading/LoadingPage';
-import { useLightMode } from '@/style/useLightMode';
-import { useWindowSizeEffect } from '@/style/useWindowSizeEffect';
 import { Chess } from '@jackstenglein/chess';
 import { MenuBook } from '@mui/icons-material';
 import {
-    Box,
     Button,
-    Card,
     Container,
     Dialog,
     DialogActions,
@@ -45,7 +42,7 @@ import {
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useNavigationGuard } from 'next-navigation-guard';
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalStorage } from 'usehooks-ts';
 
 const READER_TAB = 'reader';
@@ -167,14 +164,15 @@ function StudyReadyView({ study }: { study: StudyReady }) {
         session.undoMark(current.key).then(() => markRequest.onSuccess(), markRequest.onFailure);
     };
 
-    const renderPanel = (status?: SolveStatus) => (
+    const renderPanel = (status?: PracticeStatus) => (
         <StudyPanel
             book={book}
             current={current}
             session={session}
             hasCopy={hasCopy}
             isDone={isDone}
-            solveStatus={status}
+            status={status}
+            isLesson={board?.isLesson}
             mark={
                 session && {
                     canUndo: session.canUndo,
@@ -222,7 +220,13 @@ function StudyReadyView({ study }: { study: StudyReady }) {
                     <LoadingPage />
                 ) : (
                     <PgnErrorBoundary key={board.key} pgn={board.pgn}>
-                        {board.mode.kind === 'solve' ? (
+                        {board.mode.kind === 'lesson' ? (
+                            <LessonBoard
+                                board={board}
+                                panel={renderPanel}
+                                onComplete={onSolveComplete}
+                            />
+                        ) : board.mode.kind === 'solve' ? (
                             <SolvePane
                                 board={board}
                                 playBothSides={board.mode.playBothSides}
@@ -331,9 +335,6 @@ function SolvePane({
     panel: (status: SolveStatus) => ReactNode;
     onComplete: () => void;
 }) {
-    const light = useLightMode();
-    const paneRef = useRef<HTMLDivElement>(null);
-    const [sizes, setSizes] = useState<AreaSizes>();
     const [pgn] = useState(board.latestPgn);
     // The board reports the side to move once it mounts. Until then the PGN's start names it.
     const [status, setStatus] = useState<SolveStatus>(() => {
@@ -347,52 +348,19 @@ function SolvePane({
         completed.current = true;
         onComplete();
     };
-    const measure = useCallback(() => {
-        const width = paneRef.current?.getBoundingClientRect().width ?? 0;
-        setSizes(getSizes(width, false, true, { showPgn: true }));
-    }, []);
-    useEffect(measure, [measure]);
-    useWindowSizeEffect(measure);
-
     return (
-        <Stack
-            ref={paneRef}
-            direction='row'
-            data-testid='study-solve-pane'
-            data-board-key={board.key}
-            sx={{
-                width: 1,
-                justifyContent: 'center',
-                flexWrap: 'wrap',
-                rowGap: 0.5,
-                columnGap: { xs: 0.5, md: 1 },
-            }}
-        >
-            {sizes && (
-                <>
-                    <Box sx={{ width: sizes.board.width, height: sizes.board.width }}>
-                        <SolveBoard
-                            pgn={pgn}
-                            playBothSides={playBothSides}
-                            onStatus={setStatus}
-                            onComplete={onSolved}
-                        />
-                    </Box>
-                    <Card
-                        elevation={light ? undefined : 3}
-                        variant={light ? 'outlined' : 'elevation'}
-                        sx={{
-                            width: sizes.pgn.width,
-                            height: sizes.pgn.height,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            boxShadow: 'none',
-                        }}
-                    >
-                        {panel(status)}
-                    </Card>
-                </>
-            )}
-        </Stack>
+        <PracticeLayout
+            mode='solve'
+            boardKey={board.key}
+            board={
+                <SolveBoard
+                    pgn={pgn}
+                    playBothSides={playBothSides}
+                    onStatus={setStatus}
+                    onComplete={onSolved}
+                />
+            }
+            panel={panel(status)}
+        />
     );
 }

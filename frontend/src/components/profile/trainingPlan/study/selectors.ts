@@ -154,14 +154,16 @@ export function pointerDone(
     return keys;
 }
 
-/** How the reader opens an item: as a game to read or as a puzzle to solve. */
-export type StudyMode = { kind: 'read' } | { kind: 'solve'; playBothSides: boolean };
+/** How the reader opens an item. */
+export type StudyMode =
+    { kind: 'read' } | { kind: 'lesson' } | { kind: 'solve'; playBothSides: boolean };
 
 const READ: StudyMode = { kind: 'read' };
+const LESSON: StudyMode = { kind: 'lesson' };
 const SOLVE: StudyMode = { kind: 'solve', playBothSides: false };
 const MEMORIZE: StudyMode = { kind: 'solve', playBothSides: true };
 
-/** How the reader opens an item with this plan. A lesson opens as solve until the lesson player exists. */
+/** How the reader opens an item with this plan. */
 export function planMode(plan: ItemPlan): StudyMode {
     switch (plan.mode) {
         case 'read':
@@ -169,8 +171,9 @@ export function planMode(plan: ItemPlan): StudyMode {
         case 'memorize':
             return MEMORIZE;
         case 'solve':
-        case 'lesson':
             return SOLVE;
+        case 'lesson':
+            return LESSON;
     }
 }
 
@@ -179,5 +182,6 @@ export function resolveMode(preset: StudyMode, override?: StudyMode['kind']): St
     if (!override || override === preset.kind) {
         return preset;
     }
-    return override === 'read' ? READ : SOLVE;
+    if (override === 'read') return READ;
+    return override === 'solve' && preset.kind === 'read' ? SOLVE : preset;
 }

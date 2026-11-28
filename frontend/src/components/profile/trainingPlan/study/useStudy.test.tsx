@@ -1000,14 +1000,23 @@ describe('useStudy: the plan of a course item', () => {
         mocks.api.getCourse.mockResolvedValue({ data: { course: single, isBlocked: false } });
     }
 
-    it('opens a lesson as solve until the lesson player exists', async () => {
-        serve('[Event "Lesson"]\n[StudyMode "lesson"]\n\n1. e4 e5 *');
+    it('opens a black lesson and lets the member switch to Read and back', async () => {
+        serve('[Event "Lesson"]\n[StudyMode "lesson"]\n[StudySide "black"]\n\n1. e4 e5 *');
         const { study } = await ready(KEY_A, COURSE_SOURCE);
         await waitFor(() => expect(study().board).toBeDefined());
         expect(study().board).toMatchObject({
-            key: `${KEY_A}:solve`,
-            mode: { kind: 'solve', playBothSides: false },
+            key: `${KEY_A}:lesson`,
+            mode: { kind: 'lesson' },
+            orientation: 'black',
         });
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        expect(study().board).toMatchObject({ key: `${KEY_A}:read`, isLesson: true });
+        act(() => {
+            study().setMode(study().current, 'lesson');
+        });
+        expect(study().board?.key).toBe(`${KEY_A}:lesson`);
     });
 
     it("takes the mode from the course item, not from the member's copy of it", async () => {

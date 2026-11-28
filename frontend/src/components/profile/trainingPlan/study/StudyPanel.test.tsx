@@ -46,7 +46,7 @@ function renderPanel(overrides: Partial<StudyPanelProps> = {}, timerValue = time
         session,
         hasCopy: false,
         isDone: false,
-        solveStatus: { kind: 'prompt', toMove: 'white' },
+        status: { kind: 'prompt', toMove: 'white' },
         mark: { canUndo: false, saving: false, onUndo: vi.fn() },
         onMarkDone: vi.fn(),
         onSelect: vi.fn(),
@@ -80,7 +80,7 @@ describe('StudyPanel in solve mode', () => {
 
     it("shows the author's feedback after a wrong move", () => {
         renderPanel({
-            solveStatus: { kind: 'wrong', toMove: 'black', feedback: 'The king slips away.' },
+            status: { kind: 'wrong', toMove: 'black', feedback: 'The king slips away.' },
         });
         expect(screen.getByText('Black to move')).toBeVisible();
         expect(screen.getByText('The king slips away.')).toBeVisible();
@@ -89,13 +89,13 @@ describe('StudyPanel in solve mode', () => {
 
     it('keeps Done off while the solve is posting and offers it once the post failed', () => {
         renderPanel({
-            solveStatus: { kind: 'complete' },
+            status: { kind: 'complete' },
             mark: { canUndo: false, saving: true, onUndo: vi.fn() },
         });
         expect(screen.getByTestId('study-mark-done')).toBeDisabled();
         cleanup();
 
-        const { props } = renderPanel({ solveStatus: { kind: 'complete' } });
+        const { props } = renderPanel({ status: { kind: 'complete' } });
         expect(screen.getByTestId('study-solve-card')).toHaveTextContent(/^Solved\.$/);
         expect(screen.getByTestId('study-mark-done')).toBeEnabled();
         expect(screen.queryByTestId('study-mark-next')).toBeNull();
@@ -107,7 +107,7 @@ describe('StudyPanel in solve mode', () => {
         const onUndo = vi.fn();
         const { props } = renderPanel({
             isDone: true,
-            solveStatus: { kind: 'complete' },
+            status: { kind: 'complete' },
             mark: { canUndo: true, saving: false, onUndo },
         });
         expect(screen.getByTestId('study-solve-card')).toHaveTextContent(/^Solved\.$/);
@@ -139,7 +139,7 @@ describe('StudyPanel in solve mode', () => {
 
 describe('StudyPanel in read mode', () => {
     it('keeps the move list and Prev, Done, Next before a mark', () => {
-        const { props } = renderPanel({ solveStatus: undefined });
+        const { props } = renderPanel({ status: undefined });
         expect(screen.getByTestId('pgn-text')).toBeInTheDocument();
         expect(screen.queryByTestId('study-solve-card')).toBeNull();
         expect(screen.getByTestId('study-prev')).toBeDisabled();
@@ -153,7 +153,7 @@ describe('StudyPanel in read mode', () => {
 
     it('keeps Done off while the mark posts', () => {
         renderPanel({
-            solveStatus: undefined,
+            status: undefined,
             mark: { canUndo: false, saving: true, onUndo: vi.fn() },
         });
         expect(screen.getByTestId('study-mark-done')).toBeDisabled();
@@ -163,7 +163,7 @@ describe('StudyPanel in read mode', () => {
     it('swaps Done for Undo and makes Next the primary action once marked', () => {
         const onUndo = vi.fn();
         const { props } = renderPanel({
-            solveStatus: undefined,
+            status: undefined,
             isDone: true,
             mark: { canUndo: true, saving: false, onUndo },
         });
@@ -181,7 +181,7 @@ describe('StudyPanel in read mode', () => {
 
     it('keeps Undo off while the undo posts', () => {
         renderPanel({
-            solveStatus: undefined,
+            status: undefined,
             isDone: true,
             mark: { canUndo: true, saving: true, onUndo: vi.fn() },
         });
@@ -192,7 +192,7 @@ describe('StudyPanel in read mode', () => {
     it('offers Undo with the chevron still off on the last item', () => {
         renderPanel({
             current: second,
-            solveStatus: undefined,
+            status: undefined,
             isDone: true,
             mark: { canUndo: true, saving: false, onUndo: vi.fn() },
         });
@@ -203,7 +203,7 @@ describe('StudyPanel in read mode', () => {
 
     it('brings Done and the chevron back once the mark is undone', () => {
         const { rerender } = renderPanel({
-            solveStatus: undefined,
+            status: undefined,
             isDone: true,
             mark: { canUndo: true, saving: false, onUndo: vi.fn() },
         });

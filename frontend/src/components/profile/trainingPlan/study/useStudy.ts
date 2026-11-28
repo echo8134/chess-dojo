@@ -126,6 +126,8 @@ export interface StudyBoard {
      */
     latestPgn: () => string;
     mode: StudyMode;
+    /** A lesson keeps the Read / Lesson switch when the reader selects Read. */
+    isLesson: boolean;
     orientation: 'white' | 'black';
     context: GameContextType;
     disableExport: boolean;
@@ -828,6 +830,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
                 pgn: game.pgn,
                 latestPgn: latest(game.pgn),
                 mode,
+                isLesson: plan.mode === 'lesson',
                 orientation: plan.side,
                 context: {
                     game,
@@ -855,6 +858,7 @@ export function useStudy(source: StudySource, urlItemKey: string | null): StudyS
             pgn: current.pgn,
             latestPgn: latest(current.pgn),
             mode,
+            isLesson: current.plan.mode === 'lesson',
             orientation: current.plan.side,
             context,
             disableExport: !current.allowExport,

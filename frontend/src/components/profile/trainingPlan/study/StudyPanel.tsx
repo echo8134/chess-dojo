@@ -14,6 +14,7 @@ import {
 import { useTranslations } from 'next-intl';
 import { use } from 'react';
 import { chapterOf, neighbours, StudyBook, StudyItem } from './book';
+import { LessonCard, LessonControls } from './LessonCard';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
 import { SolveCard } from './SolveCard';
@@ -29,6 +30,8 @@ export interface MarkView {
     onUndo: () => void;
 }
 
+export type PracticeStatus = SolveStatus | (LessonControls & { kind: 'lesson' });
+
 export interface StudyPanelProps {
     book: StudyBook;
     current: StudyItem;
@@ -37,8 +40,8 @@ export interface StudyPanelProps {
     /** The board shows the student's copy of a course game. */
     hasCopy: boolean;
     isDone: boolean;
-    /** Present in solve mode, where the card replaces the move list. */
-    solveStatus?: SolveStatus;
+    status?: PracticeStatus;
+    isLesson?: boolean;
     /** The last silent mark. Absent in browse mode. */
     mark?: MarkView;
     onMarkDone: () => void;
@@ -57,7 +60,8 @@ export function StudyPanel({
     session,
     hasCopy,
     isDone,
-    solveStatus,
+    status,
+    isLesson,
     mark,
     onMarkDone,
     onSelect,
@@ -66,14 +70,14 @@ export function StudyPanel({
     const t = useTranslations('study');
     const chapter = chapterOf(book, current);
     const { prev, next } = neighbours(book, current);
-    const mode: StudyMode['kind'] = solveStatus ? 'solve' : 'read';
+    const mode: StudyMode['kind'] =
+        status?.kind === 'lesson' ? 'lesson' : status ? 'solve' : 'read';
+    const practiceMode = isLesson ? 'lesson' : 'solve';
     const onNext = next ? () => onSelect(next) : undefined;
     const undo = mark?.canUndo ? mark : undefined;
-    // In solve mode Done is only the fallback for a solve that did not post.
-    const doneDisabled =
-        isDone ||
-        Boolean(mark?.saving) ||
-        (solveStatus !== undefined && solveStatus.kind !== 'complete');
+    const complete =
+        status?.kind === 'lesson' ? status.state.phase === 'complete' : status?.kind === 'complete';
+    const doneDisabled = isDone || Boolean(mark?.saving) || (status !== undefined && !complete);
 
     return (
         <Stack data-testid='study-panel' sx={{ flexGrow: 1, minHeight: 0 }}>
@@ -95,8 +99,15 @@ export function StudyPanel({
                 )}
             </Stack>
             <Stack sx={{ flexGrow: 1, minHeight: 0 }}>
-                {solveStatus ? (
-                    <SolveCard status={solveStatus} onShowSolution={() => onSetMode('read')} />
+                {status?.kind === 'lesson' ? (
+                    <LessonCard
+                        state={status.state}
+                        send={status.send}
+                        onNext={onNext}
+                        onRead={() => onSetMode('read')}
+                    />
+                ) : status ? (
+                    <SolveCard status={status} onShowSolution={() => onSetMode('read')} />
                 ) : (
                     <UnderboardPgnText />
                 )}
@@ -109,15 +120,18 @@ export function StudyPanel({
                         exclusive
                         value={mode}
                         onChange={(_, kind: StudyMode['kind'] | null) => kind && onSetMode(kind)}
-                        aria-label={t('solve.modeSwitch')}
+                        aria-label={isLesson ? t('lesson.modeSwitch') : t('solve.modeSwitch')}
                         data-testid='study-mode-switch'
                         sx={{ ml: 'auto', flexShrink: 0 }}
                     >
                         <ToggleButton value='read' data-testid='study-mode-read'>
                             {t('solve.read')}
                         </ToggleButton>
-                        <ToggleButton value='solve' data-testid='study-mode-solve'>
-                            {t('solve.solve')}
+                        <ToggleButton
+                            value={practiceMode}
+                            data-testid={`study-mode-${practiceMode}`}
+                        >
+                            {isLesson ? t('manage.modes.lesson') : t('solve.solve')}
                         </ToggleButton>
                     </ToggleButtonGroup>
                 </Stack>

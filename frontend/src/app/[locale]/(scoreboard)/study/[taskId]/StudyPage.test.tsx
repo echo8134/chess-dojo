@@ -5,8 +5,10 @@ import { BookMapping } from '@/components/profile/trainingPlan/study/selectors';
 import { StudyMode, StudySessionState } from '@/components/profile/trainingPlan/study/useStudy';
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
 import { renderWithIntl } from '@/i18n/intl.test';
+import { Chessground } from '@lichess-org/chessground';
+import { Key } from '@lichess-org/chessground/types';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { ReactNode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StudyPage } from './StudyPage';
@@ -18,6 +20,8 @@ const mocks = vi.hoisted(() => ({
     boardPgn: vi.fn(),
     solvePgn: vi.fn(),
 }));
+
+vi.mock('@lichess-org/chessground', { spy: true });
 
 vi.mock('@/auth/Auth', () => ({
     useAuth: () => ({ user: { username: 'student', dojoCohort: '1500-1600' } }),
@@ -36,7 +40,7 @@ vi.mock('@/loading/LoadingPage', () => ({ default: () => <div data-testid='loadi
 // malformed PGN throws here as it does from the board.
 vi.mock('@/board/pgn/PgnBoard', async () => {
     const { Chess } = await import('@jackstenglein/chess');
-    const { useContext } = await import('react');
+    const { createContext, useContext } = await import('react');
     const { EngineControlContext } = await import('@/board/pgn/pgnText/engine/EngineControl');
     const chess = new Chess();
     function PgnBoardMock({
@@ -60,7 +64,8 @@ vi.mock('@/board/pgn/PgnBoard', async () => {
             </>
         );
     }
-    return { useChess: () => ({ chess }), default: PgnBoardMock };
+    const ChessContext = createContext({ chess });
+    return { ChessContext, useChess: () => useContext(ChessContext), default: PgnBoardMock };
 });
 vi.mock('@/components/profile/trainingPlan/study/SolveBoard', () => ({
     SolveBoard: ({ pgn }: { pgn: string }) => {
@@ -138,7 +143,7 @@ const timer = {
 const theme = createTheme({ cssVariables: true, colorSchemes: { light: true, dark: true } });
 
 /** A ready study on the first of two items in read mode, with a session mapped as given. */
-function readyOn(mapping: BookMapping) {
+function readyOn(mapping: BookMapping, lesson?: { pgn: string; side: 'white' | 'black' }) {
     const session = {
         task: { id: 'task-1', name: 'Polgar', counts: { '1500-1600': 10 }, startCount: 0 },
         cohort: '1500-1600',
@@ -163,11 +168,12 @@ function readyOn(mapping: BookMapping) {
         onBoardUnsaved: vi.fn(),
         copyRequest: idle,
         board: {
-            key: 'k1:read',
-            pgn: '',
-            latestPgn: () => '',
-            mode: { kind: 'read' },
-            orientation: 'white',
+            key: lesson ? 'k1:lesson' : 'k1:read',
+            pgn: lesson?.pgn ?? '',
+            latestPgn: () => lesson?.pgn ?? '',
+            mode: { kind: lesson ? 'lesson' : 'read' },
+            isLesson: Boolean(lesson),
+            orientation: lesson?.side ?? 'white',
             context: {},
             disableExport: true,
         },
@@ -454,5 +460,80 @@ describe('StudyPage: the PGN a board loads', () => {
         );
         expect(await screen.findByText('Black to move')).toBeTruthy();
         expect(mocks.solvePgn).toHaveBeenLastCalledWith(puzzle);
+    });
+});
+
+describe('StudyPage: playing a lesson', () => {
+    afterEach(cleanup);
+    const mapping = { mapped: false, startCount: 0, unit: '' };
+    const button = (name: string) => screen.getByRole('button', { name });
+    function ground() {
+        const result = vi.mocked(Chessground).mock.results.at(-1);
+        if (result?.type !== 'return') throw new Error('Chessground did not mount');
+        return result.value.state;
+    }
+    function move(from: Key, to: Key) {
+        act(() => {
+            ground().movable.events.after?.(from, to, { premove: false });
+        });
+    }
+
+    it('plays the annotated line, takes back an alternative and records one mark across replays', async () => {
+        const session = readyOn(mapping, {
+            side: 'white',
+            pgn: '[Event "Training"]\n\n{Start here.} 1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 {Now develop.} 2. Nf3 *',
+        });
+        expect(await screen.findByText('Start here.')).toBeVisible();
+        expect(screen.getByTestId('study-mark-done')).toBeDisabled();
+        fireEvent.click(button('Start lesson'));
+        fireEvent.click(button('Hint'));
+        expect(screen.getByText('Advance')).toBeVisible();
+        fireEvent.click(button('Show the move'));
+        expect(ground().drawable.autoShapes).toContainEqual({
+            orig: 'e2',
+            dest: 'e4',
+            brush: 'green',
+        });
+
+        move('d2', 'd4');
+        expect(screen.getByText('Try the other pawn.')).toBeVisible();
+        expect(ground().pieces.has('d4')).toBe(true);
+        expect(ground().movable.color).toBeUndefined();
+        fireEvent.click(button('Try again'));
+        expect(ground().pieces.has('d2')).toBe(true);
+        move('e2', 'e4');
+        fireEvent.click(button('Continue'));
+        expect(ground().pieces.has('e5')).toBe(true);
+        fireEvent.click(button('Continue'));
+        expect(screen.getByText('Now develop.')).toBeVisible();
+        expect(screen.getByText('Central space.')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Hint' })).toBeNull();
+        move('g1', 'f3');
+
+        expect(await screen.findByText('Lesson complete')).toBeVisible();
+        expect(session.markItemDone).toHaveBeenCalledExactlyOnceWith(first);
+        expect(button('Next chapter')).toBeEnabled();
+        expect(button('Open in Read')).toBeEnabled();
+        fireEvent.click(button('Play again'));
+        fireEvent.click(button('Start lesson'));
+        move('e2', 'e4');
+        fireEvent.click(button('Continue'));
+        fireEvent.click(button('Continue'));
+        move('g1', 'f3');
+        expect(button('Play again')).toBeVisible();
+        expect(session.markItemDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('faces Black, plays White automatically and restores an unannotated wrong move', async () => {
+        readyOn(mapping, { side: 'black', pgn: '1. e4 e5 *' });
+        expect(await screen.findByText('Black to move')).toBeVisible();
+        expect(ground().orientation).toBe('black');
+        expect(ground().pieces.has('e4')).toBe(true);
+        move('d7', 'd5');
+        expect(screen.getByText('Not that one. Try again.')).toBeVisible();
+        await waitFor(() => expect(ground().pieces.has('d7')).toBe(true));
+        expect(ground().movable.color).toBe('black');
+        move('e7', 'e5');
+        expect(screen.getByText('Lesson complete')).toBeVisible();
     });
 });

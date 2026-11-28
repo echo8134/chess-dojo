@@ -4731,6 +4731,17 @@
             "unsavedBody": "[T] Your edits could not be saved yet. Make another edit to retry, or reload the page to discard them.",
             "targetReached": "[T] Target reached: {total} {unit}"
         },
+        "lesson": {
+            "modeSwitch": "[T] Read or play the lesson",
+            "start": "[T] Start lesson",
+            "hint": "[T] Hint",
+            "showMove": "[T] Show the move",
+            "retry": "[T] Try again",
+            "complete": "[T] Lesson complete",
+            "next": "[T] Next chapter",
+            "replay": "[T] Play again",
+            "read": "[T] Open in Read"
+        },
         "solve": {
             "whiteToMove": "[T] White to move",
             "blackToMove": "[T] Black to move",

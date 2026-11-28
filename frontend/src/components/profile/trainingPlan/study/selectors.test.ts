@@ -394,15 +394,11 @@ describe('planMode: the mode a course item opens in, from its plan', () => {
         });
     });
 
-    it('opens a lesson as solve until the lesson player exists', () => {
-        expect(opens('[StudyMode "lesson"]\n' + GAME)).toEqual({
-            kind: 'solve',
-            playBothSides: false,
-        });
-        expect(planMode({ mode: 'lesson', side: 'black' })).toEqual({
-            kind: 'solve',
-            playBothSides: false,
-        });
+    it('opens a lesson in the lesson player and allows Read', () => {
+        const lesson = opens('[StudyMode "lesson"]\n' + GAME);
+        expect(lesson).toEqual({ kind: 'lesson' });
+        expect(resolveMode(lesson, 'read')).toEqual({ kind: 'read' });
+        expect(resolveMode(lesson, 'lesson')).toEqual({ kind: 'lesson' });
     });
 
     it('reads a tag only from the header block', () => {
