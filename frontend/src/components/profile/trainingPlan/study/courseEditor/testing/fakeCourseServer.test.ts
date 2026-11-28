@@ -271,6 +271,38 @@ describe('what the server stores (S14)', () => {
         expect(stored.includedWithSubscription).toBe(false);
     });
 
+    it('reads an empty list back as null, because dynamodbattribute stores it as NULL', () => {
+        const server = createFakeCourseServer();
+
+        const put = server.put(memberA, body('memberDraftA', { chapters: [] }));
+        const read = server.get(memberA, 'MEMBER', 'memberA.draft-0001');
+
+        expect(put).toMatchObject({ status: 200, body: { chapters: [] } });
+        expect(read).toMatchObject({ status: 200, body: { course: { chapters: null } } });
+    });
+
+    it('budgets an empty list as the NULL Go writes for it', () => {
+        const sized = (length: number, modules: unknown[] | null) =>
+            body('memberDraftA', {
+                chapters: [
+                    { name: 'One', modules: [{ id: 'a1', pgns: ['x'.repeat(length)] }] },
+                    { name: 'Two', modules },
+                ],
+            });
+        const fits = (length: number, modules: unknown[] | null) =>
+            createFakeCourseServer().put(memberA, sized(length, modules)).status === 200;
+        let low = 400_000;
+        let high = 409_600;
+        while (high - low > 1) {
+            const middle = Math.floor((low + high) / 2);
+            if (fits(middle, null)) low = middle;
+            else high = middle;
+        }
+
+        expect(fits(low, null)).toBe(true);
+        expect(fits(low, [])).toBe(true);
+    });
+
     it('computes the revision from the base it was sent on and the content, never from the body (A13)', () => {
         const server = createFakeCourseServer();
         server.seed(body('memberDraftA'));
@@ -485,7 +517,7 @@ describe('lists', () => {
 
     it('cut pages before the owner filter, so a page can be empty, and the last page has no key', () => {
         const server = seededAll(1);
-        const pages: { courses: Course[] | null; lastEvaluatedKey?: string }[] = [];
+        const pages: { courses: Course[]; lastEvaluatedKey?: string }[] = [];
         let startKey: string | undefined;
         do {
             const page = server.list(memberA, { type: 'MEMBER', startKey })
@@ -494,12 +526,12 @@ describe('lists', () => {
             startKey = page.lastEvaluatedKey;
         } while (startKey && pages.length < 10);
 
-        expect(pages.flatMap((page) => (page.courses ?? []).map((course) => course.id))).toEqual([
+        expect(pages.flatMap((page) => page.courses.map((course) => course.id))).toEqual([
             'memberA.draft-0001',
             'memberA.published-0001',
         ]);
         expect(pages.length).toBeGreaterThan(2);
-        expect(pages.some((page) => page.courses === null && page.lastEvaluatedKey)).toBe(true);
+        expect(pages.some((page) => page.courses.length === 0 && page.lastEvaluatedKey)).toBe(true);
         expect(pages[pages.length - 1]).not.toHaveProperty('lastEvaluatedKey');
     });
 
@@ -508,6 +540,29 @@ describe('lists', () => {
 
         expect(listed).not.toHaveProperty('lastEvaluatedKey');
         expect((listed as { courses: Course[] }).courses).toHaveLength(2);
+    });
+
+    it('answer an empty list as Go encodes the slice UnmarshalListOfMaps fills: []', () => {
+        const listed = createFakeCourseServer().list(memberA, { type: 'MEMBER' });
+
+        expect(listed).toEqual({ status: 200, body: { courses: [] } });
+    });
+
+    it('refuse a start key that is not the JSON of a key with 400, as the repository does', () => {
+        const server = seededAll(1);
+        const first = server.list(memberA, { type: 'MEMBER' }).body as { lastEvaluatedKey: string };
+
+        expect(server.list(memberA, { type: 'MEMBER', startKey: 'invalid cursor' })).toMatchObject({
+            status: 400,
+            body: { code: 400, message: 'Invalid request: startKey is not valid' },
+        });
+        expect(server.list(memberA, { type: 'MEMBER', startKey: '{}' }).status).toBe(500);
+        expect(first.lastEvaluatedKey).toMatch(
+            /^\{"id":\{"S":"[^"]+"\},"type":\{"S":"MEMBER"\}\}$/,
+        );
+        expect(
+            server.list(memberA, { type: 'MEMBER', startKey: first.lastEvaluatedKey }).status,
+        ).toBe(200);
     });
 });
 
@@ -518,6 +573,20 @@ describe('reads', () => {
 
         expect(server.get(memberA, 'OPENING', 'dojo-opening').status).toBe(404);
         expect(server.get(admin, 'OPENING', 'dojo-opening').status).toBe(200);
+    });
+
+    it('refuse a request without a type or an id with 400 before the lookup, as the handler does', () => {
+        const server = createFakeCourseServer();
+
+        for (const [type, courseId] of [
+            ['MEMBER', ''],
+            ['', 'memberA.draft-0001'],
+        ]) {
+            expect(server.get(memberA, type, courseId)).toMatchObject({
+                status: 400,
+                body: { message: 'Invalid request: type and id are required' },
+            });
+        }
     });
 });
 

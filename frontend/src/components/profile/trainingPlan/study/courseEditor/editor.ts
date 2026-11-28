@@ -22,6 +22,7 @@ import {
     LoggedOp,
     readCourse,
     rebase,
+    replayOp,
     sealOp,
     storedBytes,
 } from './courseDoc';
@@ -167,7 +168,7 @@ export interface Mint {
 /** What a session talks to. `openCourse` and `newCourse` build the browser's. */
 export interface SessionEnv {
     gateway: CourseGateway;
-    store: Pick<WritableCourseStore, 'mark' | 'put'>;
+    store: Pick<WritableCourseStore, 'mark' | 'put' | 'drop'>;
     mint: Mint;
 }
 
@@ -204,15 +205,24 @@ export async function listMyCourses(
         : { ok: false, error: list.kind };
 }
 
-/** Deletes a member course. Only its owner or an admin may. */
-export async function deleteCourse(
-    deps: EditorDeps,
+type DeleteResult =
+    { ok: true } | { ok: false; error: 'notFound' | 'invalid' | 'forbidden' | 'unavailable' };
+
+/** Deletes a member course. Only its owner or an admin may. Open readers lose the course. */
+export function deleteCourse(deps: EditorDeps, ref: CourseRef): Promise<DeleteResult> {
+    return deleteCourseVia(browserEnv(deps), ref);
+}
+
+/** `deleteCourse` with its environment passed in. index.ts does not export it. */
+export async function deleteCourseVia(
+    env: Pick<SessionEnv, 'gateway' | 'store'>,
     ref: CourseRef,
-): Promise<
-    { ok: true } | { ok: false; error: 'notFound' | 'invalid' | 'forbidden' | 'unavailable' }
-> {
-    const result = await browserEnv(deps).gateway.remove(ref);
-    return result.kind === 'deleted' ? { ok: true } : { ok: false, error: result.kind };
+): Promise<DeleteResult> {
+    const mark = env.store.mark();
+    const result = await env.gateway.remove(ref);
+    if (result.kind !== 'deleted') return { ok: false, error: result.kind };
+    env.store.drop(ref, mark);
+    return { ok: true };
 }
 
 /** `openCourse` with its environment passed in. index.ts does not export it. */
@@ -418,7 +428,9 @@ function createSession(
         if (board) return { status: 'blocked', reason: board };
         switch (phase.kind) {
             case 'idle':
-                return pending.length ? { status: 'unsaved' } : { status: 'saved' };
+                return pending.length || bound?.snapshot.kind === 'waiting'
+                    ? { status: 'unsaved' }
+                    : { status: 'saved' };
             case 'sending':
                 return { status: 'saving' };
             case 'waiting':
@@ -527,14 +539,14 @@ function createSession(
             notify();
             return;
         }
-        const unblocked = binding.snapshot.kind === 'unreadable';
+        const before = binding.snapshot.kind;
         const unstranded = stranded.delete(binding.item);
         if (binding.snapshot.kind === 'waiting') clearTimeout(binding.snapshot.timer);
         binding.snapshot =
             pgn === binding.taken
                 ? { kind: 'held' }
                 : { kind: 'waiting', pgn, timer: setTimeout(() => take(binding), BOARD_QUIET_MS) };
-        if (unblocked || unstranded) notify();
+        if (unstranded || binding.snapshot.kind !== before) notify();
     }
 
     /** Puts a waiting snapshot into the draft. */
@@ -633,14 +645,14 @@ function createSession(
         }
         const doubt = phase.doubt;
         const refusals = rules.problems(doc);
+        const body = { ...rules.completed(doc), revision: base.revision };
         if (pending.length === 0) {
             settle();
         } else if (refusals.length) {
             block({ kind: 'invalid', message: refusals.join(' ') }, doubt);
-        } else if (storedBytes(doc) > COURSE_BYTE_LIMIT) {
-            block(tooLarge(doc), doubt);
+        } else if (storedBytes(body) > COURSE_BYTE_LIMIT) {
+            block(tooLarge(body), doubt);
         } else {
-            const body = { ...doc, revision: base.revision };
             void send({ body, sent: pending.length, mark: 0, doubt }, 0);
         }
     }
@@ -663,6 +675,8 @@ function createSession(
                 addReport(replayed.report);
                 phase = { kind: 'idle', doubt: false };
                 env.store.put(base, outbox.mark);
+                // A waiter must not hear `saved` while the board holds a move the draft lacks.
+                if (bound) take(bound);
                 notify();
                 if (pending.length) trySave();
                 else settle();
@@ -671,12 +685,13 @@ function createSession(
             case 'conflict':
                 return merge(result.current, outbox);
             case 'tooLarge':
-                return block(tooLarge(doc), outbox.doubt);
+                return refuse(tooLarge(doc), outbox);
             case 'forbidden':
                 return block({ kind: 'forbidden' }, outbox.doubt);
             case 'invalid':
-                return block({ kind: 'invalid', message: result.message }, outbox.doubt);
+                return refuse({ kind: 'invalid', message: result.message }, outbox);
             case 'notFound':
+                env.store.drop(ref, outbox.mark);
                 return block({ kind: 'notFound' }, outbox.doubt);
             case 'unavailable': {
                 const wait = RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)];
@@ -700,6 +715,19 @@ function createSession(
         phase = { kind: 'blocked', reason, doubt };
         notify();
         settle();
+    }
+
+    /**
+     * A refusal of the content. Edits made during the request may correct it, and no later edit
+     * comes to send them, so the newer draft goes out once.
+     */
+    function refuse(reason: Extract<Phase, { kind: 'blocked' }>['reason'], outbox: Outbox) {
+        if (pending.length === outbox.sent) {
+            block(reason, outbox.doubt);
+            return;
+        }
+        phase = { kind: 'idle', doubt: outbox.doubt };
+        trySave();
     }
 
     /**
@@ -744,7 +772,7 @@ function createSession(
         },
 
         apply(op) {
-            const sealed = sealOp(op, env.mint);
+            const sealed = sealOp(op, env.mint, doc);
             const result = applyOp(doc, sealed);
             if (!result.ok) return result;
             const bytes = storedBytes(result.course);
@@ -783,9 +811,11 @@ function createSession(
             };
             chess.addObserver(binding.observer);
             bound = binding;
+            const released: TextResult = { ok: false, error: { kind: 'released' } };
             return {
-                setTexts: (move, patch) => writeMoveTexts(chess, move, patch),
-                setIntro: (text) => writeIntro(chess, text),
+                setTexts: (move, patch) =>
+                    bound === binding ? writeMoveTexts(chess, move, patch) : released,
+                setIntro: (text) => (bound === binding ? writeIntro(chess, text) : released),
                 release() {
                     if (bound === binding) {
                         endBinding(binding, true);
@@ -821,9 +851,10 @@ function createSession(
             } else {
                 pending = [];
                 doc = adopt(conflict.theirs);
-                env.store.put(conflict.theirs, conflict.mark);
             }
             base = conflict.theirs;
+            stored = true;
+            env.store.put(conflict.theirs, conflict.mark);
             remountIfChanged(before);
             phase = { kind: 'idle', doubt: false };
             notify();
@@ -861,20 +892,16 @@ function addsTo(shown: RebaseReport, next: RebaseReport): boolean {
     );
 }
 
-/** The ops applied in order. An op whose target is gone is skipped and reported. */
+/** The ops applied in order. What of an op did not apply is reported, see `replayOp`. */
 function replay(
     course: AdoptedCourse,
     ops: LoggedOp[],
 ): { course: AdoptedCourse; report: RebaseReport } {
     const report: RebaseReport = { skipped: [], overwritten: [] };
     for (const op of ops) {
-        const result = applyOp(course, op);
-        if (result.ok) {
-            course = result.course;
-        } else {
-            const listed = op.type === 'boardEdit' ? { type: op.type, item: op.item } : op;
-            report.skipped.push({ op: listed, error: result.error });
-        }
+        const result = replayOp(course, op);
+        course = result.course;
+        report.skipped.push(...result.skipped);
     }
     return { course, report };
 }

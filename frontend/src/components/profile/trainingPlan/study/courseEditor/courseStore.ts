@@ -7,7 +7,7 @@
  * repository's `GetCourseResponse`, as `loadCourse` does, and the reader hands the course to
  * `readCourse`.
  */
-import { CourseApiContextType, GetCourseResponse } from '@/api/courseApi';
+import { CourseApiContextType, GetCourseResponse, readCourseRequestError } from '@/api/courseApi';
 import { Course } from '@/database/course';
 import { logger } from '@/logging/logger';
 import { CourseRef } from './model';
@@ -15,20 +15,25 @@ import { CourseRef } from './model';
 type CourseReader = Pick<CourseApiContextType, 'getCourse'>;
 
 export interface CourseStore {
-    /** As `loadCourse` today: the held course, or one request. A blocked course is not held. */
+    /**
+     * As `loadCourse` today: the held course, or one request. A blocked course is not held.
+     * An answer of 404 or 403, or a blocked one, drops the held course, see `drop`.
+     */
     load(api: CourseReader, ref: CourseRef): Promise<GetCourseResponse>;
 
     /**
      * Fetches the course again and stores it when it is another version. The store calls it
      * itself when the tab becomes visible and its copy is five minutes old, and when another
      * tab announces a save. That is how a reader elsewhere sees a saved edit without a reload.
+     * It drops the course as `load` does, and keeps it on any other failure.
      */
     refresh(api: CourseReader, ref: CourseRef): Promise<void>;
 
     /**
-     * Calls the listener after each newer version of the course. The reader hooks then build
-     * their book from `load` again, which answers from the store. Item keys are stable, so the
-     * open item, the done marks and the working copies still match.
+     * Calls the listener after each newer version of the course, and after the course was
+     * dropped. The reader hooks then build their book from `load` again, which answers from the
+     * store or reads the course again. Item keys are stable, so the open item, the done marks
+     * and the working copies still match.
      */
     subscribe(ref: CourseRef, listener: () => void): () => void;
 }
@@ -46,6 +51,13 @@ export interface WritableCourseStore extends CourseStore {
      * holds what a later request returned. Never throws.
      */
     put(course: Course, mark: number): void;
+
+    /**
+     * Forgets the course after the server said it is gone or closed to the caller, and tells its
+     * listeners, unless the store holds what a later request returned. An answer to a request
+     * that went out before the drop does not bring the course back.
+     */
+    drop(ref: CourseRef, mark: number): void;
 }
 
 /** What one tab tells the others after a save. */
@@ -89,6 +101,8 @@ export function createCourseStore(
 ): WritableCourseStore {
     const now = options.now ?? Date.now;
     const held = new Map<string, Held>();
+    /** The request sequence at which each course was last dropped. */
+    const dropped = new Map<string, number>();
     const listeners = new Map<string, Set<{ listener: () => void }>>();
     const keyOf = (ref: CourseRef) => `${ref.type}/${ref.id}`;
     let sequence = 0;
@@ -127,16 +141,39 @@ export function createCourseStore(
         const key = keyOf(course);
         const previous = held.get(key);
         if (previous && previous.mark > mark) return false;
+        if ((dropped.get(key) ?? -1) > mark) return false;
+        dropped.delete(key);
         held.set(key, { course, fetchedAt: now(), mark });
         if (previous ? !sameVersion(previous.course, course) : isFirstPut) tell(key);
         return true;
     }
 
+    function drop(ref: CourseRef, mark: number) {
+        const key = keyOf(ref);
+        const previous = held.get(key);
+        if (previous && previous.mark > mark) return;
+        if ((dropped.get(key) ?? -1) > mark) return;
+        dropped.set(key, mark);
+        if (!previous) return;
+        held.delete(key);
+        tell(key);
+    }
+
     async function fetchInto(api: CourseReader, ref: CourseRef): Promise<GetCourseResponse> {
         reader = api;
         const mark = ++sequence;
-        const { data } = await api.getCourse(ref.type, ref.id);
-        if (data.isBlocked || !data.course) return data;
+        let data: GetCourseResponse;
+        try {
+            ({ data } = await api.getCourse(ref.type, ref.id));
+        } catch (error) {
+            const status = readCourseRequestError(error)?.status;
+            if (status === 404 || status === 403) drop(ref, mark);
+            throw error;
+        }
+        if (data.isBlocked || !data.course) {
+            drop(ref, mark);
+            return data;
+        }
         if (accept(data.course, mark)) return data;
         return { course: held.get(keyOf(ref))?.course ?? data.course, isBlocked: false };
     }
@@ -203,6 +240,8 @@ export function createCourseStore(
                 logger.error?.('The course store caught an error', error);
             }
         },
+
+        drop,
     };
     return store;
 }
@@ -255,7 +294,8 @@ export const courseStore: CourseStore = {
  * The tab's store as the editing session writes into it. Only the session uses it, so it is not
  * part of `CourseStore` and index.ts does not export it.
  */
-export const sessionCourseStore: Pick<WritableCourseStore, 'mark' | 'put'> = {
+export const sessionCourseStore: Pick<WritableCourseStore, 'mark' | 'put' | 'drop'> = {
     mark: () => tabStore.mark(),
     put: (course, mark) => tabStore.put(course, mark),
+    drop: (ref, mark) => tabStore.drop(ref, mark),
 };

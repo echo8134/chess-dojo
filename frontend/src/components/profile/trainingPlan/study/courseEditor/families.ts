@@ -37,6 +37,12 @@ export interface FamilyRules {
 
     /** Why the server would refuse the course, as sentences. Empty means the save may go out. */
     problems(course: Course): string[];
+
+    /**
+     * The course as a save sends it: with the fields the server requires that the editor does
+     * not edit.
+     */
+    completed(course: Course): Course;
 }
 
 /** `MEMBER` is personal. Every other type is a Dojo course, including types this build does not know. */
@@ -93,6 +99,10 @@ export const FAMILIES: Record<CourseFamily, FamilyRules> = {
             status: CourseStatus.Draft,
         }),
         problems: (course) => (course.name ? [] : ['The course needs a name.']),
+        // checkCourse refuses an empty description. `blank` copies the name, which is empty for a
+        // course started without one.
+        completed: (course) =>
+            course.description ? course : { ...course, description: course.name },
     },
     personal: {
         type: CourseType.Member,
@@ -135,5 +145,6 @@ export const FAMILIES: Record<CourseFamily, FamilyRules> = {
             }
             return problems;
         },
+        completed: (course) => course,
     },
 };

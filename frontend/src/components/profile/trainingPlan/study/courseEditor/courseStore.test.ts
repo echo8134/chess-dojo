@@ -2,7 +2,7 @@ import { GetCourseResponse } from '@/api/courseApi';
 import { Course, CourseStatus, CourseType } from '@/database/course';
 import { SubscriptionStatus, User } from '@/database/user';
 import { logger } from '@/logging/logger';
-import { AxiosHeaders, AxiosResponse } from 'axios';
+import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { CourseChannel, CourseNotice, createCourseStore, Visibility } from './courseStore';
 import { createFakeCourseServer } from './testing/fakeCourseServer';
@@ -431,5 +431,136 @@ describe('every held course can be refreshed (F6)', () => {
 
         expect(loaded.isBlocked).toBe(true);
         expect(server.requests).toHaveLength(2);
+    });
+});
+
+/** A refusal of getCourse with the status the server answered. */
+function refusal(status: number): AxiosError {
+    return new AxiosError('Refused', 'ERR_BAD_REQUEST', undefined, undefined, {
+        data: { message: 'Refused' },
+        status,
+        statusText: '',
+        headers: {},
+        config: { headers: new AxiosHeaders() },
+    });
+}
+
+/** A getCourse whose answers and refusals the test releases one by one, in any order. */
+function heldReads() {
+    const pending: { resolve: (course: Course) => void; reject: (error: unknown) => void }[] = [];
+    const api = {
+        getCourse: vi.fn(
+            () =>
+                new Promise<AxiosResponse<GetCourseResponse>>((resolve, reject) =>
+                    pending.push({ resolve: (answer) => resolve(response(answer)), reject }),
+                ),
+        ),
+    };
+    return {
+        api,
+        answer: (index: number, answer: Course) => pending[index].resolve(answer),
+        refuse: (index: number, status: number) => pending[index].reject(refusal(status)),
+    };
+}
+
+describe('a course that is gone (review 6)', () => {
+    it('drops a course a refresh finds deleted, tells its listeners, and reads it again on load', async () => {
+        const { server, api } = fixture();
+        const store = createCourseStore({ channel: null, visibility: null });
+        await store.load(api, REF);
+        const listener = vi.fn();
+        store.subscribe(REF, listener);
+
+        server.delete(memberA, REF.type, REF.id);
+
+        await expect(store.refresh(api, REF)).rejects.toBeTruthy();
+        expect(listener).toHaveBeenCalledTimes(1);
+        await expect(store.load(api, REF)).rejects.toBeTruthy();
+    });
+
+    it('drops a course when the caller may no longer read it', async () => {
+        const { api, refuse } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        store.put(version('Held', 'r1'), store.mark());
+        const listener = vi.fn();
+        store.subscribe(REF, listener);
+
+        const refreshing = store.refresh(api, REF);
+        refuse(0, 403);
+
+        await expect(refreshing).rejects.toBeTruthy();
+        expect(listener).toHaveBeenCalledTimes(1);
+        const loading = store.load(api, REF);
+        refuse(1, 403);
+        await expect(loading).rejects.toBeTruthy();
+    });
+
+    it('drops a course the caller may now see only without its content', async () => {
+        const server = createFakeCourseServer();
+        server.seed({
+            ...course('Included'),
+            type: 'OPENING',
+            id: 'paid',
+            status: 'PUBLISHED',
+            includedWithSubscription: true,
+        });
+        const caller = { ...memberA };
+        const api = server.api(() => caller);
+        const ref = { type: 'OPENING', id: 'paid' };
+        const store = createCourseStore({ channel: null, visibility: null });
+        expect((await store.load(api, ref)).isBlocked).toBe(false);
+        const listener = vi.fn();
+        store.subscribe(ref, listener);
+
+        caller.subscriptionStatus = SubscriptionStatus.Canceled;
+        await store.refresh(api, ref);
+
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect((await store.load(api, ref)).isBlocked).toBe(true);
+    });
+
+    it('keeps the copy when a refresh fails for a reason that may pass', async () => {
+        const { api, refuse } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        store.put(version('Held', 'r1'), store.mark());
+        const listener = vi.fn();
+        store.subscribe(REF, listener);
+        listener.mockClear();
+
+        const refreshing = store.refresh(api, REF);
+        refuse(0, 500);
+
+        await expect(refreshing).rejects.toBeTruthy();
+        expect(listener).not.toHaveBeenCalled();
+        expect((await store.load(api, REF)).course.name).toBe('Held');
+    });
+
+    it('keeps a version put after the refusing request went out', async () => {
+        const { api, refuse } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        const refreshing = store.refresh(api, REF);
+
+        store.put(version('Saved again', 'r2'), store.mark());
+        refuse(0, 404);
+        await expect(refreshing).rejects.toBeTruthy();
+
+        expect((await store.load(api, REF)).course.name).toBe('Saved again');
+    });
+
+    it('does not take a course back from an answer that went out before the drop', async () => {
+        const { api, answer, refuse } = heldReads();
+        const store = createCourseStore({ channel: null, visibility: null });
+        const first = store.refresh(api, REF);
+        const second = store.refresh(api, REF);
+
+        refuse(1, 404);
+        await expect(second).rejects.toBeTruthy();
+        answer(0, version('Read before the delete', 'r1'));
+        await first;
+
+        const loading = store.load(api, REF);
+        expect(api.getCourse).toHaveBeenCalledTimes(3);
+        refuse(2, 404);
+        await expect(loading).rejects.toBeTruthy();
     });
 });

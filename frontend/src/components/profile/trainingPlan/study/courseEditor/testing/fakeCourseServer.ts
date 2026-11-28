@@ -245,7 +245,8 @@ const utf8 = new TextEncoder();
 
 /**
  * The item size by DynamoDB's documented rules, for the attributes dynamodbattribute writes: an
- * empty string, a nil slice and a nil pointer are NULL, empty `omitempty` fields are left out.
+ * empty string, an empty or nil slice and a nil pointer are NULL, empty `omitempty` fields are
+ * left out.
  */
 function itemBytes(spec: GoStruct, value: Record<string, unknown>): number {
     let total = 0;
@@ -257,7 +258,7 @@ function itemBytes(spec: GoStruct, value: Record<string, unknown>): number {
 }
 
 function attributeBytes(type: GoType, value: unknown): number {
-    if (value === null || value === '') return 1;
+    if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) return 1;
     if (type === 'string') return utf8.encode(value as string).length;
     if (type === 'bool') return 1;
     if (type === 'int') return Math.ceil(String(Math.abs(value as number)).length / 2) + 1;
@@ -275,6 +276,17 @@ function attributeBytes(type: GoType, value: unknown): number {
         total += 1 + utf8.encode(name).length + attributeBytes(field.type, fields[name]);
     }
     return total;
+}
+
+/** A value as a read gets it back after dynamodbattribute stored it: an empty list as nil. */
+function persisted<T>(value: T): T {
+    if (Array.isArray(value)) return (value.length ? value.map(persisted) : null) as T;
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(
+            Object.entries(value).map(([name, field]) => [name, persisted(field)]),
+        ) as T;
+    }
+    return value;
 }
 
 /** DynamoDB's item limit. */
@@ -400,8 +412,7 @@ export function createFakeCourseServer(
         return found && structuredClone(found);
     };
     const encode = (course: GoCourse) => encodeStruct(COURSE, { ...course });
-    const store = (course: GoCourse) =>
-        courses.set(key(course.type, course.id), structuredClone(course));
+    const store = (course: GoCourse) => courses.set(key(course.type, course.id), persisted(course));
     // json.Unmarshal of `null` into a struct leaves it as it is: the zero course.
     const decodeCourse = (body: unknown) =>
         decodeValue({ struct: COURSE }, JSON.parse(JSON.stringify(body ?? null))) as GoCourse;
@@ -691,6 +702,7 @@ export function createFakeCourseServer(
 
     /** get/main.go handler, without the checkout of an anonymous purchase. */
     function get(caller: User | undefined, type: string, id: string): unknown {
+        if (!type || !id) fail(400, 'Invalid request: type and id are required');
         const course = lookup(type, id);
         if (!course) fail(404, type === MEMBER ? NOT_FOUND : 'Invalid request: resource not found');
         const granted = () => ({ course: encode(course), isBlocked: false });
@@ -766,7 +778,7 @@ export function createFakeCourseServer(
         const readable = [...courses.entries()]
             .filter(([, course]) => read(course))
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        const after = request.startKey ?? '';
+        const after = request.startKey ? startAfter(request.startKey) : '';
         const from = after ? readable.findIndex(([k]) => k > after) : 0;
         const start = from === -1 ? readable.length : from;
         const page = readable.slice(start, start + (options.pageSize ?? readable.length));
@@ -775,11 +787,34 @@ export function createFakeCourseServer(
             .filter(keep)
             .map(summary);
         const more = start + page.length < readable.length;
-        // A Go slice that received nothing is nil, and json.Marshal writes it as null.
+        const last = page[page.length - 1]?.[1];
+        // UnmarshalListOfMaps fills an empty, non-nil slice even for a page without rows.
         return {
-            courses: rows.length ? rows : null,
-            ...(more && { lastEvaluatedKey: page[page.length - 1][0] }),
+            courses: rows,
+            ...(more && {
+                lastEvaluatedKey: JSON.stringify({ id: { S: last.id }, type: { S: last.type } }),
+            }),
         };
+    }
+
+    /** repository.go query: the start key is the JSON of a DynamoDB key. */
+    function startAfter(startKey: string): string {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(startKey);
+        } catch {
+            fail(400, 'Invalid request: startKey is not valid');
+        }
+        if (parsed === null) return '';
+        if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+            fail(400, 'Invalid request: startKey is not valid');
+        }
+        const { type, id } = parsed as Record<string, { S?: unknown } | undefined>;
+        // DynamoDB refuses a start key without the table's key, and the handler answers 500.
+        if (typeof type?.S !== 'string' || typeof id?.S !== 'string') {
+            fail(500, 'Temporary server error');
+        }
+        return key(type.S, id.S);
     }
 
     /** delete/main.go handler. */

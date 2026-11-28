@@ -116,7 +116,7 @@ describe('write', () => {
     });
 
     it('reads the stored course out of the body of a 409', async () => {
-        const { gateway } = fixture();
+        const { gateway, server } = fixture();
         const base = await gateway.write(memberCourse());
         if (base.kind !== 'saved') throw new Error(base.kind);
         const theirs = await gateway.write({ ...base.course, name: 'Theirs' });
@@ -124,7 +124,9 @@ describe('write', () => {
 
         const mine = await gateway.write({ ...base.course, name: 'Mine' });
 
-        expect(mine).toEqual({ kind: 'conflict', current: theirs.course });
+        const stored = server.stored(base.course.type, base.course.id);
+        expect(mine).toEqual({ kind: 'conflict', current: stored });
+        expect(stored).toMatchObject({ name: 'Theirs', revision: theirs.course.revision });
     });
 
     it('maps 400, 403, 404 and 413 to what the session shows', async () => {
@@ -198,7 +200,11 @@ describe('write', () => {
             memberCourse({ name: 'Mine', revision: 'ffffffffffffffff' }),
         );
 
-        expect(mine).toEqual({ kind: 'conflict', current: theirs });
+        expect(mine).toEqual({
+            kind: 'conflict',
+            current: server.stored(theirs.type, theirs.id),
+        });
+        expect(server.stored(theirs.type, theirs.id)?.revision).toBe(theirs.revision);
         expect(server.requests.map((request) => request.method)).toEqual(['PUT', 'GET']);
     });
 
