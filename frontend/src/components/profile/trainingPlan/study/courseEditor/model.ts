@@ -221,15 +221,25 @@ export type ApplyResult =
 export interface RebaseReport {
     /**
      * Ops whose target the other editor deleted, or that no longer name one item for certain.
-     * A bulk op whose targets are partly gone applies to the rest and lists the gone ones here.
+     * A bulk op whose targets are partly gone applies to the rest. Already deleted games are
+     * silent in a delete. A changed game stays and is listed by its stored title.
      * `sectionChanged`: the section differs from the one the author chose to delete.
      */
     skipped: {
         op: EditOp | { type: 'boardEdit'; item: ItemId };
-        error: EditError | { kind: 'sectionChanged'; section: SectionId };
+        error:
+            | EditError
+            | { kind: 'sectionChanged'; section: SectionId }
+            | { kind: 'itemChanged'; item: ItemId; title: string };
     }[];
     /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
     overwritten: ItemId[];
+    /** Keeping mine replaces these fields on the named chapters in the saved version. */
+    overwrittenFields?: {
+        item: ItemId;
+        field: 'title' | 'mode' | 'side' | 'placement';
+        title: string;
+    }[];
 }
 
 /** One of the caller's own courses, for the overview. A list row holds only summary fields. */
