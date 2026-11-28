@@ -195,6 +195,8 @@ function walk(course: Course): Located[] {
  * that are null or not strings stay where they are. A chapter without any module id gets one on
  * its first module, or on an empty PGN module added when it has none, so its section id is
  * stored.
+ * A Dojo course without a status gets PUBLISHED, which is how the server and the admin form
+ * read it. The server stores a write without a status as a draft.
  *
  * Adopting an adopted course returns an equal course. The editor adopts in memory when it
  * opens a course and after it takes the server's version. The tags reach the server with the
@@ -203,6 +205,7 @@ function walk(course: Course): Located[] {
 export function adopt(course: Course): AdoptedCourse {
     const next = structuredClone(course);
     next.itemsKeyed = true;
+    if (!next.status && familyOf(next.type) === 'dojo') next.status = CourseStatus.Published;
     for (const item of walk(course)) {
         if (item.selfDescribing) continue;
         const patch: TagPatch = itemTagPatch({ id: item.id, title: item.title });
@@ -378,10 +381,11 @@ function sectionIds(course: Course): SectionId[] {
  * as the board rendered it. No UI can construct it. Only the session's board binding does.
  */
 export type LoggedOp =
-    | Exclude<EditOp, { type: 'addSection' | 'addItems' | 'moveItems' }>
+    | Exclude<EditOp, { type: 'addSection' | 'addItems' | 'moveItems' | 'deleteSection' }>
     | (Extract<EditOp, { type: 'addSection' }> & { moduleId: string })
     | (Extract<EditOp, { type: 'addItems' }> & { ids: ItemId[]; moduleId: string })
     | (Extract<EditOp, { type: 'moveItems' }> & { moduleId: string })
+    | (Extract<EditOp, { type: 'deleteSection' }> & { covers: string[] })
     | { type: 'boardEdit'; item: ItemId; pgn: string };
 
 /**
@@ -389,14 +393,85 @@ export type LoggedOp =
  * a `/`, so it cannot equal a positional key. `moduleId` is the mint's module id as it is, and
  * becomes the new section's id for `addSection`. For `addItems` and `moveItems` it is used only
  * when the target section has no module that takes PGNs yet.
+ *
+ * `deleteSection` records as `covers` the PGNs of the section's items in `course`, the version
+ * the author saw, so `replayOp` can tell what the author never saw.
  */
-export function sealOp(op: EditOp, mint: { itemId(): ItemId; moduleId(): string }): LoggedOp {
+export function sealOp(
+    op: EditOp,
+    mint: { itemId(): ItemId; moduleId(): string },
+    course: Course,
+): LoggedOp {
     switch (op.type) {
         case 'addSection':
         case 'moveItems':
             return { ...op, moduleId: mint.moduleId() };
         case 'addItems':
             return { ...op, ids: op.games.map(() => mint.itemId()), moduleId: mint.moduleId() };
+        case 'deleteSection':
+            return { ...op, covers: sectionPgns(course, op.section) };
+        default:
+            return op;
+    }
+}
+
+function sectionPgns(course: Course, section: SectionId): string[] {
+    const c = sectionIds(course).indexOf(section);
+    return walk(course).flatMap((item) => (item.chapter === c ? [item.pgn] : []));
+}
+
+type Skipped = RebaseReport['skipped'][number];
+
+/**
+ * Applies an op to another version of the course than the one it was made on, and lists what
+ * of it did not apply:
+ * - the whole op, when `applyOp` refuses it;
+ * - a `deleteSection`, when the section holds an item whose PGN `covers` does not hold. The
+ *   delete would remove content the author never saw, so the author decides again;
+ * - each target of a `setItemSettings` or `moveItems` that is gone, while the op applies to the
+ *   others.
+ *
+ * @param shown The op as the report names it, when the caller rewrote its ids for this version.
+ */
+export function replayOp(
+    course: AdoptedCourse,
+    op: LoggedOp,
+    shown: LoggedOp = op,
+): { course: AdoptedCourse; applied: boolean; skipped: Skipped[] } {
+    const listed = listedOp(shown);
+    if (op.type === 'deleteSection') {
+        const unseen = [...op.covers];
+        const changed = sectionPgns(course, op.section).some((pgn) => {
+            const at = unseen.indexOf(pgn);
+            if (at >= 0) unseen.splice(at, 1);
+            return at < 0;
+        });
+        if (changed) {
+            const error = { kind: 'sectionChanged' as const, section: op.section };
+            return { course, applied: false, skipped: [{ op: listed, error }] };
+        }
+    }
+    const result = applyOp(course, op);
+    if (!result.ok)
+        return { course, applied: false, skipped: [{ op: listed, error: result.error }] };
+    const skipped: Skipped[] = [];
+    if (op.type === 'setItemSettings' || op.type === 'moveItems') {
+        const present = new Set<string>(walk(course).map((item) => item.id));
+        for (const item of op.items) {
+            if (present.has(item)) continue;
+            skipped.push({ op: { ...op, items: [item] }, error: { kind: 'missingItem', item } });
+        }
+    }
+    return { course: result.course, applied: true, skipped };
+}
+
+/** The op as a report shows it: without the board's PGN or a delete's seal. */
+function listedOp(op: LoggedOp): Skipped['op'] {
+    switch (op.type) {
+        case 'boardEdit':
+            return { type: op.type, item: op.item };
+        case 'deleteSection':
+            return { type: op.type, section: op.section };
         default:
             return op;
     }
@@ -742,7 +817,7 @@ export function rebase(
     const kept: LoggedOp[] = [];
     const report: RebaseReport = { skipped: [], overwritten: [] };
     for (const op of pending) {
-        const listed = op.type === 'boardEdit' ? { type: op.type, item: op.item } : op;
+        const listed = listedOp(op);
         const current = new Map(walk(course).map((item) => [item.id as string, item]));
         const ids = new Map<ItemId, ItemId>();
         const unknown = namedItems(op).find((itemId) => {
@@ -755,11 +830,9 @@ export function rebase(
             continue;
         }
         const replayed = [...ids].every(([from, to]) => from === to) ? op : renameItems(op, ids);
-        const result = applyOp(course, replayed);
-        if (!result.ok) {
-            report.skipped.push({ op: listed, error: result.error });
-            continue;
-        }
+        const result = replayOp(course, replayed, op);
+        report.skipped.push(...result.skipped);
+        if (!result.applied) continue;
         if (op.type === 'boardEdit' && replayed.type === 'boardEdit') {
             const mine = seen.get(op.item);
             const target = replayed.item;

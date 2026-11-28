@@ -177,10 +177,10 @@ function ok(course: AdoptedCourse, op: LoggedOp): AdoptedCourse {
     return result.course;
 }
 
-/** Fresh ids per test, so the expected ids read as literals. */
-function sealer() {
+/** Fresh ids per test, so the expected ids read as literals. A delete seals what `seen` holds. */
+function sealer(seen: Course = handBuilt()) {
     const mint = counterMint();
-    return (op: EditOp) => sealOp(op, mint);
+    return (op: EditOp) => sealOp(op, mint, seen);
 }
 
 describe('itemKey', () => {
@@ -363,6 +363,7 @@ interface Ctx {
     rng: () => number;
     outline: CourseOutline;
     mint: ReturnType<typeof counterMint>;
+    course: Course;
 }
 
 function anyItem({ pick, outline }: Ctx): ItemId {
@@ -405,6 +406,7 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
                 ]),
             },
             ctx.mint,
+            ctx.course,
         ),
     addSection: (ctx) => {
         const before = ctx.pick([undefined, anySection(ctx)]);
@@ -413,10 +415,15 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
                 ? { type: 'addSection', name: 'New', before }
                 : { type: 'addSection', name: 'New' },
             ctx.mint,
+            ctx.course,
         );
     },
     renameSection: (ctx) =>
-        sealOp({ type: 'renameSection', section: anySection(ctx), name: 'Renamed' }, ctx.mint),
+        sealOp(
+            { type: 'renameSection', section: anySection(ctx), name: 'Renamed' },
+            ctx.mint,
+            ctx.course,
+        ),
     moveSection: (ctx) => {
         const before = ctx.pick([undefined, anySection(ctx)]);
         return sealOp(
@@ -424,9 +431,11 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
                 ? { type: 'moveSection', section: anySection(ctx), before }
                 : { type: 'moveSection', section: anySection(ctx) },
             ctx.mint,
+            ctx.course,
         );
     },
-    deleteSection: (ctx) => sealOp({ type: 'deleteSection', section: anySection(ctx) }, ctx.mint),
+    deleteSection: (ctx) =>
+        sealOp({ type: 'deleteSection', section: anySection(ctx) }, ctx.mint, ctx.course),
     addItems: (ctx) =>
         sealOp(
             {
@@ -441,10 +450,16 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
                 untitled: 'Chapter',
             },
             ctx.mint,
+            ctx.course,
         ),
     moveItems: (ctx) =>
-        sealOp({ type: 'moveItems', items: someItems(ctx), to: placement(ctx) }, ctx.mint),
-    deleteItems: (ctx) => sealOp({ type: 'deleteItems', items: someItems(ctx) }, ctx.mint),
+        sealOp(
+            { type: 'moveItems', items: someItems(ctx), to: placement(ctx) },
+            ctx.mint,
+            ctx.course,
+        ),
+    deleteItems: (ctx) =>
+        sealOp({ type: 'deleteItems', items: someItems(ctx) }, ctx.mint, ctx.course),
     renameItem: (ctx) =>
         sealOp(
             {
@@ -453,6 +468,7 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
                 title: ctx.pick(['Renamed', 'Zug – ♘f3 (see "note")', '']),
             },
             ctx.mint,
+            ctx.course,
         ),
     setItemSettings: (ctx) =>
         sealOp(
@@ -466,6 +482,7 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
                 ]),
             },
             ctx.mint,
+            ctx.course,
         ),
     boardEdit: (ctx) => ({ type: 'boardEdit', item: anyItem(ctx), pgn: ctx.pick(BOARD_PGNS) }),
 };
@@ -701,7 +718,13 @@ describe('I4 an op changes exactly what it names', () => {
             const mint = counterMint();
             for (let step = 0; step < PROPERTY_OPS && failures.length === 0; step++) {
                 const kind = pick(OP_KINDS);
-                const op = GENERATORS[kind]({ pick, rng, outline: readCourse(course), mint });
+                const op = GENERATORS[kind]({
+                    pick,
+                    rng,
+                    outline: readCourse(course),
+                    mint,
+                    course,
+                });
                 const { next, problems } = checkStep(course, op, everSeen);
                 failures.push(
                     ...problems.map((p) => `course ${n} step ${step} ${JSON.stringify(op)}: ${p}`),
@@ -1468,7 +1491,15 @@ describe('applyOp refusals', () => {
         expect(
             ok(course, seal({ type: 'setCourseSettings', settings: { audience: 'members' } }))
                 .status,
-        ).toBeUndefined();
+        ).toBe('PUBLISHED');
+    });
+
+    it('stores the status the server reads for a Dojo course without one, and none for a member course', () => {
+        const study = { ...handBuilt(), status: undefined };
+        const member = { ...handBuilt(), type: CourseType.Member, status: undefined };
+
+        expect(adopt(study).status).toBe('PUBLISHED');
+        expect(adopt(member).status).toBeUndefined();
     });
 });
 
@@ -1578,6 +1609,18 @@ describe('sealOp', () => {
         ).toMatchObject({ moduleId: 'module-3' });
         const rename: EditOp = { type: 'renameItem', item: id('A/0'), title: 'T' };
         expect(seal(rename)).toEqual(rename);
+    });
+
+    it('seals the PGNs of the items a section delete covers', () => {
+        const course = adopt(handBuilt());
+        const section = readCourse(course).sections.find((s) => s.id === UUID);
+
+        expect(sealer(course)({ type: 'deleteSection', section: sid(UUID) })).toEqual({
+            type: 'deleteSection',
+            section: UUID,
+            covers: section?.items.map((view) => view.pgn),
+        });
+        expect(section?.items.length).toBeGreaterThan(0);
     });
 });
 
