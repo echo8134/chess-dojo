@@ -5,12 +5,13 @@ import { Chess } from '@jackstenglein/chess';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { createRef, ReactNode, StrictMode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { EditorDeps, ItemView, openCourse } from '../courseEditor';
-import { handOver } from '../manage/sessionHandoff';
+import type { EditorDeps, ItemView } from '../courseEditor';
+import * as courseEditor from '../courseEditor';
 import { polgarPart1, user } from '../overviewFixtures';
 import { ChapterEditorHandle, ChapterEditorPane } from './ChapterEditorPane';
 
 const admin = user({ isAdmin: true });
+let api: EditorDeps['api'];
 const mocks = vi.hoisted(() => ({
     initialize: (chess: Chess): void => {
         throw new Error(`Board has not mounted at ${chess.fen()}`);
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => ({
     pgn: '',
     brokenBoard: false,
 }));
-vi.mock('@/api/Api', () => ({ useApi: () => ({}) }));
+vi.mock('@/api/Api', () => ({ useApi: () => api }));
 vi.mock('@/auth/Auth', () => ({ useAuth: () => ({ user: admin }) }));
 vi.mock('@/board/pgn/PgnBoard', () => ({
     BlockBoardKeyboardShortcuts: 'blockBoardKeyboardShortcuts',
@@ -41,6 +42,7 @@ vi.mock('@/board/pgn/pgnText/PgnText', () => ({ UnderboardPgnText: () => <div>Mo
 
 afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     mocks.brokenBoard = false;
 });
 
@@ -55,16 +57,12 @@ async function fixture(selected = 0) {
         .mockImplementation((body) =>
             Promise.resolve({ data: body } as Awaited<ReturnType<EditorDeps['api']['setCourse']>>),
         );
-    const api = {
+    api = {
         getCourse: vi.fn().mockResolvedValue({ data: { course } }),
         setCourse,
     };
-    const opened = await openCourse({ api, user: admin }, course);
-    if (!opened.ok) throw new Error(opened.error);
-    const editor = opened.editor;
-    handOver(editor);
-    const items = editor.getState().outline.sections[0].items;
-    const item = items[selected];
+    const opening = vi.spyOn(courseEditor, 'openCourse');
+    const key = courseEditor.readCourse(course).sections[0].items[selected].key;
     const onDirtyChange = vi.fn();
     const onClose = vi.fn<(item?: ItemView) => void>();
     const ref = createRef<ChapterEditorHandle>();
@@ -79,10 +77,16 @@ async function fixture(selected = 0) {
             />
         </StrictMode>
     );
-    const view = renderWithIntl(pane(item.key));
+    const view = renderWithIntl(pane(key));
+    await waitFor(() => expect(ref.current).not.toBeNull());
+    const result = opening.mock.settledResults.at(-1);
+    if (result?.type !== 'fulfilled' || !result.value.ok)
+        throw new Error('The pane did not open the course');
+    const editor = result.value.editor;
+    const items = editor.getState().outline.sections[0].items;
     return {
         editor,
-        item,
+        item: items[selected],
         items,
         onClose,
         onDirtyChange,
