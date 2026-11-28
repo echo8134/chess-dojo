@@ -1,6 +1,7 @@
 import { UploadFile } from '@mui/icons-material';
 import {
     Alert,
+    Box,
     Button,
     Checkbox,
     Dialog,
@@ -15,7 +16,7 @@ import {
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import {
     blankGame,
     CourseEditor,
@@ -28,11 +29,14 @@ import {
     SectionId,
 } from '../courseEditor';
 import { addImportSections, SectionSizeError } from './addImportSections';
+import { addMyGames } from './addMyGames';
+import { useDirtyDraft } from './CommitField';
 import { editErrorText, kilobytes } from './CourseNotice';
 import { FieldSelect, ModeSelect, SideSelect } from './ItemSelects';
+import { MyGamesReading, MyGamesTab } from './MyGamesTab';
 
-type Source = 'paste' | 'upload' | 'empty' | 'fen';
-const SOURCES: Source[] = ['paste', 'upload', 'empty', 'fen'];
+type Source = 'paste' | 'upload' | 'mygames' | 'empty' | 'fen';
+const SOURCES: Source[] = ['paste', 'upload', 'mygames', 'empty', 'fen'];
 
 /** At most this many left-out games are named. The rest are counted. */
 const NAMED_PROBLEMS = 5;
@@ -43,6 +47,7 @@ const NEW_SECTION = 'new';
 type Reading =
     | { kind: 'none' }
     | { kind: 'reading' }
+    | { kind: 'fileUnreadable' }
     | ({ kind: 'games' } & PgnImport)
     | { kind: 'invalid'; detail: string };
 
@@ -72,6 +77,19 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     const [target, setTarget] = useState<string>(lastOpen?.id ?? NEW_SECTION);
     const [sectionName, setSectionName] = useState<string>();
     const [refusal, setRefusal] = useState<EditError | SectionSizeError>();
+    const [myGames, setMyGames] = useState<MyGamesReading>();
+    const onMyGames = useCallback((next: MyGamesReading) => {
+        setMyGames(next);
+        if (next.kind !== 'games') setRefusal(undefined);
+    }, []);
+
+    useDirtyDraft(
+        !!(text || fen || file || (myGames && myGames.kind !== 'none')) ||
+            sectionName !== undefined ||
+            target !== (lastOpen?.id ?? NEW_SECTION) ||
+            mode !== 'inherit' ||
+            side !== 'auto',
+    );
 
     const pasted = useDeferredValue(text);
     const pastedReading = useMemo(
@@ -82,10 +100,20 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     let reading: Reading;
     switch (source) {
         case 'paste':
-            reading = pastedReading;
+            reading = pasted === text ? pastedReading : { kind: 'none' };
             break;
         case 'upload':
             reading = file?.reading ?? { kind: 'none' };
+            break;
+        case 'mygames':
+            reading =
+                myGames?.kind === 'games'
+                    ? {
+                          kind: 'games',
+                          games: [...myGames.loose, ...myGames.sections.flatMap((s) => s.games)],
+                          problems: [],
+                      }
+                    : { kind: myGames?.kind ?? 'none' };
             break;
         case 'empty': {
             const blank = blankGame();
@@ -112,7 +140,12 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
         setSplitHeadings(true);
         setSectionName(undefined);
         setFile({ chosen, reading: { kind: 'reading' } });
-        const reading = fromImport(readPgnImport(await chosen.text()));
+        let reading: Reading;
+        try {
+            reading = fromImport(readPgnImport(await chosen.text()));
+        } catch {
+            reading = { kind: 'fileUnreadable' };
+        }
         setFile((current) => (current?.chosen === chosen ? { chosen, reading } : current));
     };
 
@@ -129,6 +162,8 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
         ? groups.reduce((count, group) => count + group.games.length, 0)
         : games.length;
     const showName = groups ? !groups[0].heading : target === NEW_SECTION;
+    const myGamesTarget = source === 'mygames' && myGames?.kind === 'games' ? myGames : undefined;
+    const foldersOnly = !!myGamesTarget && !myGamesTarget.loose.length;
 
     const tooLarge = refusal?.kind === 'tooLarge' || refusal?.kind === 'sectionSize';
 
@@ -143,15 +178,25 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                     : importName,
                 games,
             })) ?? (target === NEW_SECTION ? [{ name: importName, games }] : undefined);
-        const result = newSections
-            ? addImportSections(editor, newSections, defaults, untitled)
-            : editor.apply({
-                  type: 'addItems',
-                  to: { section: target as SectionId },
-                  games,
+        const result = myGamesTarget
+            ? addMyGames(
+                  editor,
+                  myGamesTarget,
+                  target === NEW_SECTION
+                      ? { newSection: importName }
+                      : { section: target as SectionId },
                   defaults,
                   untitled,
-              });
+              )
+            : newSections
+              ? addImportSections(editor, newSections, defaults, untitled)
+              : editor.apply({
+                    type: 'addItems',
+                    to: { section: target as SectionId },
+                    games,
+                    defaults,
+                    untitled,
+                });
         if (!result.ok) {
             setRefusal(result.error);
             return;
@@ -230,7 +275,10 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                                     type='file'
                                     accept='.pgn,application/x-chess-pgn,text/plain'
                                     data-testid='add-file'
-                                    onChange={(event) => void chooseFile(event.target.files?.[0])}
+                                    onChange={(event) => {
+                                        void chooseFile(event.target.files?.[0]);
+                                        event.target.value = '';
+                                    }}
                                 />
                             </Button>
                         </Stack>
@@ -257,6 +305,11 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                         )}
                     </Stack>
                 )}
+                {(source === 'mygames' || myGames) && (
+                    <Box sx={{ display: source === 'mygames' ? undefined : 'none' }}>
+                        <MyGamesTab onChange={onMyGames} />
+                    </Box>
+                )}
                 {source === 'empty' && (
                     <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                         {t('add.emptyBoard')}
@@ -277,7 +330,7 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
 
                 <ReadLine reading={reading} source={source} />
 
-                {(!groups || showName) && (
+                {!foldersOnly && (!groups || showName) && (
                     <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>
                         {!groups && (
                             <FieldSelect
@@ -339,7 +392,8 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                             source === 'upload' &&
                             file &&
                             ` ${t('add.fileSize', { size: kilobytes(t, file.chosen.size) })}`}
-                        {tooLarge && ` ${t('add.split')}`}
+                        {tooLarge &&
+                            ` ${t(source === 'mygames' ? 'add.myGames.split' : 'add.split')}`}
                     </Alert>
                 )}
             </DialogContent>
@@ -360,7 +414,14 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
 /** How many games were read and which were left out, and why. */
 function ReadLine({ reading, source }: { reading: Reading; source: Source }) {
     const t = useTranslations('study.manage.add');
-    if (source === 'empty' || source === 'fen') return null;
+    if (source === 'empty' || source === 'fen' || source === 'mygames') return null;
+    if (reading.kind === 'fileUnreadable') {
+        return (
+            <Alert severity='warning' variant='outlined' sx={{ mt: 1.5 }}>
+                {t('fileUnreadable')}
+            </Alert>
+        );
+    }
     if (reading.kind === 'reading') {
         return (
             <Typography variant='body2' sx={{ mt: 1.5 }} data-testid='add-read-line'>

@@ -4553,7 +4553,9 @@
             "noOwnCoursesCreate": "[T] New course turns pasted or uploaded PGN into a course you can read and study.",
             "ownCoursesFailed": "[T] Your courses could not be loaded.",
             "private": "[T] Private",
-            "visibleToMembers": "[T] Visible to other members"
+            "visibleToMembers": "[T] Visible to other members",
+            "delete": "[T] Delete",
+            "courseLimit": "[T] You have {count} courses. To start another, open Manage on a course you can delete. You need fewer than {limit} courses before you start a new one."
         },
         "edit": {
             "savedPreview": "[T] Saved chapter preview",
@@ -4583,7 +4585,7 @@
             "sectionNumber": "[T] Section {number}",
             "kilobytes": "[T] {value, number} KB",
             "largestItem": "[T] {title} ({size})",
-            "tooLarge": "[T] The course would hold {size}, more than the {limit} a course can hold. Its largest chapters are {largest}.",
+            "tooLarge": "[T] The course would hold {size}. The limit is {limit}. Shorten these chapters or move some to another course. The largest are {largest}.",
             "modes": {
                 "read": "[T] Read",
                 "solve": "[T] Solve",
@@ -4650,19 +4652,30 @@
                 "notFoundBody": "[T] It was deleted after you opened it, so your changes cannot be saved.",
                 "unreadableTitle": "[T] The moves of {title} cannot be saved",
                 "unreadableBody": "[T] The board holds a game that cannot be read back. Discarding the board's changes keeps the moves as they were last saved.",
-                "discardBoard": "[T] Discard the board's changes"
+                "discardBoard": "[T] Discard the board's changes",
+                "discard": "[T] Discard changes and leave",
+                "invalidBody": "[T] Check the course name, sections and settings, then try saving again.",
+                "courseLimit": "[T] A member can have at most {limit} courses. To make room, open Manage on an existing course and choose Delete course.",
+                "nameNeeded": "[T] The course needs a name. Enter one at the top of this page.",
+                "nameLength": "[T] The course needs a name of 1 to {limit} characters. Edit the name at the top of this page.",
+                "sectionNameLength": "[T] Shorten each section name to {limit} characters or fewer, then save again."
             },
             "report": {
-                "skippedTitle": "[T] {count, plural, =1 {# change could not be applied} other {# changes could not be applied}}",
+                "skippedTitle": "[T] Review the chapters and sections that changed",
                 "overwrittenTitle": "[T] Your moves replaced someone else's",
                 "skipped": "[T] Someone else removed what it changed. Your other changes are saved.",
                 "overwritten": "[T] Your version replaced theirs in {titles}.",
-                "dismiss": "[T] OK"
+                "dismiss": "[T] OK",
+                "sectionChanged": "[T] {name} was kept because someone else changed the section or its chapters. Review it before deleting it again.",
+                "missingItems": "[T] {count, plural, one {Someone else removed this chapter} other {Someone else removed these # chapters}}: {titles}. Your changes skip {count, plural, one {this chapter} other {these chapters}}. Review the remaining chapters.",
+                "unidentifiedItems": "[T] These chapters could not be matched to the other version: {titles}. Review the remaining chapters and make those edits again if needed.",
+                "missingSection": "[T] Someone else removed {name}. Choose another section for your change."
             },
             "errors": {
                 "title": "[T] That change was not made",
                 "missing": "[T] The chapter or section no longer exists.",
-                "sectionLocked": "[T] The section {name} holds content this page does not show, such as videos or exercises, so its chapters cannot be added, moved or deleted."
+                "sectionLocked": "[T] The section {name} holds content this page does not show, such as videos or exercises, so its chapters cannot be added, moved or deleted.",
+                "invalid": "[T] Check the selected chapters and their settings, then try the change again."
             },
             "contents": {
                 "title": "[T] Chapters",
@@ -4693,7 +4706,8 @@
                 "deleteSectionBody": "[T] {count, plural, =1 {Its chapter is deleted with it.} other {Its # chapters are deleted with it.}} This cannot be undone once the course is saved.",
                 "renameTitle": "[T] Rename section",
                 "sectionName": "[T] Section name",
-                "save": "[T] Save"
+                "save": "[T] Save",
+                "renameTooLarge": "[T] This name would make the course {size}. The limit is {limit}. Shorten the section name and try again."
             },
             "settings": {
                 "title": "[T] Course settings",
@@ -4707,7 +4721,14 @@
                 "delete": "[T] Delete course",
                 "deleteTitle": "[T] Delete {name}?",
                 "deleteBody": "[T] {count, plural, =0 {The course is deleted for good.} =1 {The course and its chapter are deleted for good.} other {The course and its # chapters are deleted for good.}} This cannot be undone.",
-                "deleteConfirm": "[T] Delete course"
+                "deleteConfirm": "[T] Delete course",
+                "deleteBodyAll": "[T] The course and all its chapters are deleted for good. This cannot be undone.",
+                "deleteFailed": {
+                    "unavailable": "[T] We couldn’t confirm the deletion. Try again.",
+                    "forbidden": "[T] Only the course owner or an admin can delete this course. Sign in with an account that can delete it.",
+                    "invalid": "[T] The deletion request was refused. Reopen the course from your overview and try again.",
+                    "savePending": "[T] The course is still trying to save. Wait for the save to finish, then choose Delete course again."
+                }
             },
             "selected": {
                 "title": "[T] Selected chapter",
@@ -4719,6 +4740,7 @@
                 "tabs": {
                     "paste": "[T] Paste PGN",
                     "upload": "[T] Upload file",
+                    "mygames": "[T] From my games",
                     "empty": "[T] Empty board",
                     "fen": "[T] Position (FEN)"
                 },
@@ -4746,7 +4768,33 @@
                 "read": "[T] {count, plural, =0 {No game read.} =1 {# game read.} other {# games read.}}",
                 "cutShort": "[T] Game {game} left out: it has an illegal move after {count, plural, =1 {# half-move} other {# half-moves}}.",
                 "unreadable": "[T] Game {game} left out: it cannot be read as PGN.",
-                "moreLeftOut": "[T] {count, plural, =1 {# more game left out.} other {# more games left out.}}"
+                "moreLeftOut": "[T] {count, plural, =1 {# more game left out.} other {# more games left out.}}",
+                "myGames": {
+                    "copied": "[T] Course readers can see the games you copy here. Later changes in My Games do not change the course.",
+                    "splitFolders": "[T] Start a new section for each folder",
+                    "readingFolders": "[T] Reading folders…",
+                    "readingGames": "[T] Reading {done} of {total} games…",
+                    "unreadable": "[T] {name} left out: it cannot be read as PGN.",
+                    "cutShort": "[T] {name} left out: it has an illegal move after {count, plural, =1 {# half-move} other {# half-moves}}.",
+                    "unloadable": "[T] {name} left out: it could not be loaded.",
+                    "unavailable": "[T] This folder could not be loaded.",
+                    "split": "[T] Check fewer games and put the others into another course.",
+                    "unlisted": "[T] {name} was left out because its owner keeps it unlisted. Choose a listed game or one of your own."
+                },
+                "fileUnreadable": "[T] This file could not be read. Choose it again or try another PGN file."
+            },
+            "leaveUnsaved": {
+                "title": "[T] Leave without saving?",
+                "body": "[T] Your latest changes are not saved. Stay to finish editing, or leave to discard them.",
+                "stay": "[T] Stay",
+                "leave": "[T] Leave without saving"
+            },
+            "readOnly": {
+                "title": "[T] You can no longer edit this course",
+                "body": "[T] You can open the saved version to read it.",
+                "unsaved": "[T] Changes you made after the last save are still on this page. Restore edit access to finish editing.",
+                "read": "[T] Read",
+                "neverSaved": "[T] This course has no saved version."
             }
         },
         "noMaterial": "[T] This task has no study material.",
