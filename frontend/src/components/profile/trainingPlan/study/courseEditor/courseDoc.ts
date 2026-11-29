@@ -40,6 +40,9 @@ import {
     CourseRef,
     EditError,
     EditOp,
+    ImportPlanError,
+    ImportPreview,
+    ImportSection,
     ITEM_MODES,
     ItemId,
     ItemMode,
@@ -47,6 +50,7 @@ import {
     ItemView,
     MILESTONE_TEXT_LIMIT,
     MilestoneText,
+    NewGame,
     OFFERED_MODES,
     Placement,
     RebaseReport,
@@ -760,15 +764,7 @@ function edit(draft: Course, op: LoggedOp): Edit {
             const anchor = inSection.find((item) => item.id === op.to.before);
             const first = anchor ? inSection.indexOf(anchor) : inSection.length;
             const pgns = fresh.map(({ game, id }, i) =>
-                writeTags(game.pgn, {
-                    ...milestoneTagPatch(game.milestone ?? {}),
-                    ...itemTagPatch({
-                        id,
-                        title: game.title || `${op.untitled} ${first + i + 1}`,
-                        mode: game.settings.mode ?? op.defaults?.mode,
-                        side: game.settings.side ?? op.defaults?.side,
-                    }),
-                }),
+                importedPgn(game, id, game.title || `${op.untitled} ${first + i + 1}`, op.defaults),
             );
             insert(draft, c, op.to.before, pgns, op.moduleId);
             return applied(op, created);
@@ -1378,6 +1374,208 @@ export function largestItems(course: Course, count: number): TooLarge['largest']
         .map((item) => ({ item: item.id, title: item.title, bytes: utf8Bytes(item.pgn) }))
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, count);
+}
+
+function importedPgn(game: NewGame, id: ItemId, title: string, defaults?: Partial<ItemSettings>) {
+    return writeTags(game.pgn, {
+        ...milestoneTagPatch(game.milestone ?? {}),
+        ...itemTagPatch({
+            id,
+            title,
+            mode: game.settings.mode ?? defaults?.mode,
+            side: game.settings.side ?? defaults?.side,
+        }),
+    });
+}
+
+export interface ImportPart {
+    base: AdoptedCourse;
+    course: AdoptedCourse;
+    effects: PendingOp[];
+    items: ItemId[];
+    bytes: number;
+}
+
+function importBytes(course: Course) {
+    // The server assigns even a first save a 16-character revision.
+    return storedBytes({ ...course, revision: course.revision || '0'.repeat(16) });
+}
+
+/** Uses the same sealed ops, tags and size calculation for preview and confirmation. */
+export function planImport(
+    source: AdoptedCourse,
+    sections: ImportSection[],
+    defaults: ItemSettings,
+    untitled: string,
+    mint: Parameters<typeof sealOp>[1],
+    continuation?: (number: number) => AdoptedCourse,
+):
+    | { ok: true; parts: ImportPart[]; skipped: ImportPreview['skipped'] }
+    | { ok: false; error: ImportPlanError } {
+    const part = (base: AdoptedCourse): ImportPart => ({
+        base,
+        course: base,
+        effects: [],
+        items: [],
+        bytes: importBytes(base),
+    });
+    const parts = [part(source)];
+    const skipped: ImportPreview['skipped'] = [];
+    let current = parts[0];
+
+    for (const group of sections) {
+        const targetIndex = group.section ? sectionIds(source).indexOf(group.section) : -1;
+        const offset =
+            targetIndex >= 0
+                ? walk(source).filter((item) => item.chapter === targetIndex).length
+                : 0;
+        const entries = group.games.flatMap((game, i) => {
+            const title = game.title || `${untitled} ${offset + i + 1}`;
+            const id = mint.itemId();
+            const bytes = utf8Bytes(importedPgn(game, id, title, defaults));
+            if (bytes >= COURSE_BYTE_LIMIT) {
+                skipped.push({ title, bytes });
+                return [];
+            }
+            return [{ game: { ...game, title }, id, bytes }];
+        });
+        if (group.games.length && !entries.length) continue;
+        const moduleId = mint.moduleId();
+        const sectionId = moduleId as SectionId;
+
+        // A section crossing a part boundary keeps its title. Its module ID is scoped to the course.
+        function stage(base: ImportPart, included: typeof entries) {
+            const existing = base === parts[0] && group.section;
+            const section = existing || sectionId;
+            const header = existing
+                ? { ok: true as const, course: base.course, effects: [] }
+                : applyOp(base.course, { type: 'addSection', name: group.name, moduleId });
+            if (!header.ok) return header;
+            const added = included.length
+                ? applyOp(header.course, {
+                      type: 'addItems',
+                      to: { section },
+                      games: included.map((e) => e.game),
+                      ids: included.map((e) => e.id),
+                      defaults,
+                      untitled,
+                      moduleId,
+                  })
+                : { ok: true as const, course: header.course, effects: [], created: { items: [] } };
+            if (!added.ok) return added;
+            return {
+                ok: true as const,
+                part: {
+                    ...base,
+                    course: added.course,
+                    bytes: importBytes(added.course),
+                    effects: [...base.effects, ...header.effects, ...added.effects],
+                    items: [...base.items, ...added.created.items],
+                },
+            };
+        }
+
+        function accept(next: ImportPart) {
+            if (next.base === current.base) parts[parts.length - 1] = next;
+            else parts.push(next);
+            current = next;
+        }
+
+        const here = stage(current, entries);
+        if (!here.ok) return here;
+        if (here.part.bytes <= COURSE_BYTE_LIMIT) {
+            accept(here.part);
+            continue;
+        }
+
+        if (!continuation) return { ok: false, error: { kind: 'catalogueRequired' } };
+        let fresh = part(continuation(parts.length + 1));
+        const together = stage(fresh, entries);
+        if (!together.ok) return together;
+        if (together.part.bytes <= COURSE_BYTE_LIMIT) {
+            accept(together.part);
+            continue;
+        }
+        const emptySection = stage(fresh, []);
+        if (!emptySection.ok) return emptySection;
+        if (emptySection.part.bytes > COURSE_BYTE_LIMIT) {
+            return {
+                ok: false,
+                error: {
+                    kind: 'tooLarge',
+                    bytes: together.part.bytes,
+                    limit: COURSE_BYTE_LIMIT,
+                    largest: largestItems(together.part.course, 3),
+                },
+            };
+        }
+
+        // Remove irreducible chapters first: the surviving section may fit intact.
+        const usable: typeof entries = [];
+        for (const entry of entries) {
+            const single = stage(fresh, [entry]);
+            if (!single.ok) return single;
+            if (single.part.bytes > COURSE_BYTE_LIMIT) {
+                const inSource = stage(current, [entry]);
+                if (!inSource.ok) return inSource;
+                if (inSource.part.bytes > COURSE_BYTE_LIMIT) {
+                    skipped.push({ title: entry.game.title, bytes: entry.bytes });
+                    continue;
+                }
+            }
+            usable.push(entry);
+        }
+        if (!usable.length) continue;
+        if (usable.length < entries.length) {
+            const keptHere = stage(current, usable);
+            if (!keptHere.ok) return keptHere;
+            if (keptHere.part.bytes <= COURSE_BYTE_LIMIT) {
+                accept(keptHere.part);
+                continue;
+            }
+            const keptTogether = stage(fresh, usable);
+            if (!keptTogether.ok) return keptTogether;
+            if (keptTogether.part.bytes <= COURSE_BYTE_LIMIT) {
+                accept(keptTogether.part);
+                continue;
+            }
+        }
+
+        let start = 0;
+        let destination = current;
+        while (start < usable.length) {
+            let low = start;
+            let high = usable.length;
+            let best: ImportPart | undefined;
+            while (low < high) {
+                const end = Math.ceil((low + high) / 2);
+                const candidate = stage(destination, usable.slice(start, end));
+                if (!candidate.ok) return candidate;
+                if (candidate.part.bytes > COURSE_BYTE_LIMIT) high = end - 1;
+                else {
+                    best = candidate.part;
+                    low = end;
+                }
+            }
+            if (best) {
+                accept(best);
+                start = low;
+            } else if (destination === fresh) {
+                // A longer part number can leave one chapter just over this part's limit.
+                const entry = usable[start++];
+                skipped.push({ title: entry.game.title, bytes: entry.bytes });
+                continue;
+            }
+            if (start < usable.length) {
+                if (destination === fresh) fresh = part(continuation(parts.length + 1));
+                destination = fresh;
+            }
+        }
+    }
+    if (skipped.length && parts.every((p) => !p.items.length)) {
+        return { ok: true, parts: [part(source)], skipped };
+    }
+    return { ok: true, parts, skipped };
 }
 
 /** A new empty module for a section, as the admin form's `emptyModule` builds it, typed PGN_VIEWER. */

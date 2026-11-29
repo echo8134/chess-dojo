@@ -76,7 +76,7 @@ export function editErrorText(t: Translate, error: EditError, outline: CourseOut
     }
 }
 
-function invalidSaveText(t: Translate, message: string) {
+export function invalidSaveText(t: Translate, message: string) {
     const courseLimit = /^Invalid request: you can have at most (\d+) courses of your own$/.exec(
         message,
     );

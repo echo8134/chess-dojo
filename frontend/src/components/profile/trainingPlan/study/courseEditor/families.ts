@@ -8,7 +8,7 @@
  */
 import { Course, CourseStatus, CourseType } from '@/database/course';
 import { dojoCohorts, SubscriptionStatus, User } from '@/database/user';
-import { CourseFamily } from './model';
+import { CourseFamily, CourseSummary } from './model';
 
 /**
  * The stored fields the edit rule reads. A reader passes its loaded course as it is. The type is
@@ -27,7 +27,7 @@ export interface FamilyRules {
     canCreate(user: User): boolean;
 
     /** The id of a new course, from a random suffix of 8 to 40 of `A-Z a-z 0-9 _ -`. */
-    newId(user: User, suffix: string): string;
+    newId(user: Pick<User, 'username'>, suffix: string): string;
 
     /**
      * A new course without content that the server accepts as it is. The caller chooses the
@@ -66,6 +66,62 @@ function isSubscribed(user: User): boolean {
 
 /** The limit the server puts on a member course's name and section names, in characters. */
 const MEMBER_TEXT_LIMIT = 100;
+
+function numberedPart(name: string) {
+    const match = / \(([1-9]\d*)\)$/.exec(name);
+    return match ? { stem: name.slice(0, match.index), number: BigInt(match[1]) } : undefined;
+}
+
+/** The catalogue contains the source author's courses, including earlier continuations. */
+export function continuationOf(source: Course, courses: CourseSummary[]) {
+    const family = familyOf(source.type);
+    const names = courses.filter(({ ref }) => ref.id !== source.id).map(({ name }) => name);
+    function partName(stem: string, number: bigint) {
+        const suffix = ` (${number})`;
+        if (family === 'personal')
+            stem = Array.from(stem)
+                .slice(0, MEMBER_TEXT_LIMIT - suffix.length)
+                .join('');
+        return stem + suffix;
+    }
+
+    const numbered = numberedPart(source.name);
+    let stem = source.name;
+    if (numbered) {
+        if (names.includes(numbered.stem)) stem = numbered.stem;
+        else if (family === 'personal') {
+            // A full-length member name loses its last code points to the suffix.
+            const parent = names.find((name) => {
+                const sibling = numberedPart(name);
+                return (
+                    (!sibling || partName(numbered.stem, sibling.number) !== name) &&
+                    partName(name, numbered.number) === source.name
+                );
+            });
+            if (parent) stem = parent;
+        }
+    }
+    let highest = BigInt(1);
+    for (const name of [...names, source.name]) {
+        const parsed = numberedPart(name);
+        if (
+            parsed &&
+            parsed.number > highest &&
+            partName(stem, parsed.number) === name &&
+            name !== stem
+        ) {
+            highest = parsed.number;
+        }
+    }
+    return (part: number, idSuffix: string): Course => ({
+        ...source,
+        id: FAMILIES[family].newId({ username: source.owner }, idSuffix),
+        name: partName(stem, highest + BigInt(part - 1)),
+        status: family === 'dojo' ? CourseStatus.Draft : source.status,
+        revision: undefined,
+        chapters: [],
+    });
+}
 
 /** Characters as Go's utf8.RuneCountInString counts them: code points, not UTF-16 units. */
 function characters(text: string): number {

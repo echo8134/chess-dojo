@@ -8,14 +8,18 @@
 import {
     CourseApiContextType,
     deleteCourse,
+    listAdminCourses,
     listMemberCoursePage,
     readCourseRequestError,
 } from '@/api/courseApi';
-import { Course, CourseStatus } from '@/database/course';
+import { Course, CourseStatus, CourseType } from '@/database/course';
 import { CourseRef, CourseSummary } from './model';
 
+export type EditorCourseApi = Pick<CourseApiContextType, 'getCourse' | 'setCourse'> &
+    Partial<Pick<CourseApiContextType, 'listCourses'>>;
+
 /** The calls of api/courseApi.ts the editor makes. */
-export type CourseApi = Pick<CourseApiContextType, 'getCourse' | 'setCourse'> & {
+export type CourseApi = Pick<CourseApiContextType, 'getCourse' | 'listCourses' | 'setCourse'> & {
     deleteCourse: typeof deleteCourse;
     listMemberCoursePage: typeof listMemberCoursePage;
 };
@@ -82,6 +86,9 @@ export interface CourseGateway {
     /** Member courses, drafts included: the caller's own, or an admin's pick of a member's. */
     listMember(owner?: string): Promise<ListResult>;
 
+    /** The source owner's courses of this type, drafts included, when planning an import. */
+    listImportCourses(type: string, owner: string): Promise<ListResult>;
+
     /** Deletes a member course. */
     remove(ref: CourseRef): Promise<DeleteResult>;
 }
@@ -126,6 +133,19 @@ export function httpCourseGateway(api: CourseApi): CourseGateway {
             }
         },
 
+        async listImportCourses(type, owner) {
+            if (type === CourseType.Member) return gateway.listMember(owner);
+            try {
+                const courses = await api.listCourses(type);
+                return {
+                    kind: 'ok',
+                    courses: courses.filter((c) => c.owner === owner).map(summaryOf),
+                };
+            } catch (error) {
+                return { kind: 'unavailable', error };
+            }
+        },
+
         async remove(ref) {
             try {
                 await api.deleteCourse(ref.type, ref.id);
@@ -149,10 +169,13 @@ export function httpCourseGateway(api: CourseApi): CourseGateway {
 }
 
 /** The editor's calls of the repository's course API, with the two that the context lacks. */
-export function courseApiOf(api: Pick<CourseApiContextType, 'getCourse' | 'setCourse'>): CourseApi {
+export function courseApiOf(api: EditorCourseApi): CourseApi {
     return {
         getCourse: api.getCourse,
         setCourse: api.setCourse,
+        listCourses:
+            api.listCourses ??
+            (async (type) => (await listAdminCourses()).filter((course) => course.type === type)),
         deleteCourse,
         listMemberCoursePage,
     };

@@ -61,6 +61,41 @@ export interface NewGame {
     settings: Partial<ItemSettings>;
 }
 
+export interface ImportSection {
+    name: string;
+    /** Append to this section in the original course. A continuation starts a section of the same name. */
+    section?: SectionId;
+    games: NewGame[];
+}
+
+export const MEMBER_COURSE_LIMIT = 20;
+
+export type ImportPlanError =
+    | EditError
+    | { kind: 'catalogueRequired' }
+    | { kind: 'courseLimit'; owned: number; creating: number; limit: number };
+
+export type ImportResult =
+    | { ok: true; items: ItemId[] }
+    | { ok: false; kind: 'stale' }
+    | {
+          ok: false;
+          kind: 'save';
+          part: string;
+          partIndex: number;
+          uncertain: boolean;
+          save: SaveState;
+      };
+
+export interface ImportPreview {
+    ok: true;
+    canImport: boolean;
+    parts: { name: string; ref: CourseRef; count: number }[];
+    skipped: { title: string; bytes: number }[];
+    /** Repeating confirmation resumes the same import, including after a lost response. */
+    confirm(): ImportResult | Promise<ImportResult>;
+}
+
 export type ImportProblem =
     | { game: number; kind: 'unreadable'; detail: string }
     /** The chess library stops at an illegal move without an error. `readMoves` is how far it got. */

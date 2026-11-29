@@ -1,8 +1,8 @@
 import { SubscriptionStatus, User } from '@/database/user';
 import { describe, expect, it } from 'vitest';
-import { CourseEditor, newCourse, NewGame, readCourse } from '../courseEditor';
+import { CourseEditor, newCourse, NewGame } from '../courseEditor';
 import { createFakeCourseServer } from '../courseEditor/testing/fakeCourseServer';
-import { addMyGames } from './addMyGames';
+import { previewMyGames } from './addMyGames';
 
 const member = {
     username: 'member',
@@ -42,10 +42,10 @@ function outline(editor: CourseEditor) {
 
 const defaults = { mode: 'inherit', side: 'auto' } as const;
 
-describe('addMyGames', () => {
-    it('adds loose games to the chosen section and a new section for each folder', () => {
+describe('previewMyGames', () => {
+    it('adds loose games to the chosen section and a new section for each folder', async () => {
         const { editor, mine } = course();
-        const result = addMyGames(
+        const plan = previewMyGames(
             editor,
             {
                 loose: [game('Anand vs Carlsen')],
@@ -57,11 +57,13 @@ describe('addMyGames', () => {
                     },
                 ],
             },
-            { section: mine },
+            { section: mine, name: 'Mine' },
             defaults,
             'Chapter',
         );
-        expect(result.ok && result.created.items).toHaveLength(4);
+        if (!plan.ok) throw new Error(plan.error.kind);
+        const result = await plan.confirm();
+        expect(result.ok && result.items).toHaveLength(4);
         expect(outline(editor)).toEqual([
             ['Mine', ['Already here', 'Anand vs Carlsen']],
             ['Openings', ['Tal vs Botvinnik']],
@@ -69,18 +71,20 @@ describe('addMyGames', () => {
         ]);
     });
 
-    it('starts the new section for loose games before the folder sections', () => {
+    it('starts the new section for loose games before the folder sections', async () => {
         const { editor } = course();
-        addMyGames(
+        const plan = previewMyGames(
             editor,
             {
                 loose: [game('Anand vs Carlsen')],
                 sections: [{ name: 'Openings', games: [game('Tal vs Botvinnik')] }],
             },
-            { newSection: 'Loose games' },
+            { name: 'Loose games' },
             defaults,
             'Chapter',
         );
+        if (!plan.ok) throw new Error(plan.error.kind);
+        expect((await plan.confirm()).ok).toBe(true);
         expect(outline(editor)).toEqual([
             ['Mine', ['Already here']],
             ['Loose games', ['Anand vs Carlsen']],
@@ -88,23 +92,25 @@ describe('addMyGames', () => {
         ]);
     });
 
-    it('starts no section for loose games when only folders were checked', () => {
+    it('starts no section for loose games when only folders were checked', async () => {
         const { editor } = course();
-        addMyGames(
+        const plan = previewMyGames(
             editor,
             { loose: [], sections: [{ name: 'Openings', games: [game('Tal vs Botvinnik')] }] },
-            { newSection: 'Unused' },
+            { name: 'Unused' },
             defaults,
             'Chapter',
         );
+        if (!plan.ok) throw new Error(plan.error.kind);
+        expect((await plan.confirm()).ok).toBe(true);
         expect(outline(editor).map(([name]) => name)).toEqual(['Mine', 'Openings']);
     });
 
-    it('refuses a selection that does not fit, names its largest chapters and leaves no partial import after saving', async () => {
+    it('keeps a folder together in a new part while adding loose games to the current course', async () => {
         const { editor, mine, server } = course();
         expect(await editor.flush()).toEqual({ status: 'saved' });
         const before = outline(editor);
-        const result = addMyGames(
+        const plan = previewMyGames(
             editor,
             {
                 loose: [game('Big loose', 'x'.repeat(250_000))],
@@ -115,24 +121,17 @@ describe('addMyGames', () => {
                     },
                 ],
             },
-            { section: mine },
+            { section: mine, name: 'Mine' },
             defaults,
             'Chapter',
+            [],
         );
-        expect(result.ok).toBe(false);
-        if (result.ok) return;
-        expect(result.error.kind).toBe('tooLarge');
-        if (result.error.kind !== 'tooLarge') return;
-        expect(result.error.largest.map((entry) => entry.title).slice(0, 2)).toEqual([
-            'Big loose',
-            'Big folder',
-        ]);
+        if (!plan.ok) throw new Error(plan.error.kind);
+        expect(plan.parts.map((part) => part.count)).toEqual([1, 2]);
         expect(outline(editor)).toEqual(before);
-        expect(await editor.flush()).toEqual({ status: 'saved' });
-        const saved = server.stored(editor.ref.type, editor.ref.id);
-        if (!saved) throw new Error('course missing');
-        expect(
-            readCourse(saved).sections.map((s) => [s.name, s.items.map((i) => i.title)]),
-        ).toEqual(before);
+        expect((await plan.confirm()).ok).toBe(true);
+        const second = server.stored(plan.parts[1].ref.type, plan.parts[1].ref.id);
+        expect(second?.chapters?.map((chapter) => chapter.name)).toEqual(['Openings']);
+        expect(outline(editor)).toEqual([['Mine', ['Already here', 'Big loose']]]);
     });
 });

@@ -16,7 +16,7 @@ import { dojoCohorts, User } from '@/database/user';
 import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { CourseApi } from '../gateway';
 import { readItemFacts } from '../itemPgn';
-import { MILESTONE_TEXT_LIMIT, OFFERED_MODES } from '../model';
+import { MEMBER_COURSE_LIMIT, MILESTONE_TEXT_LIMIT, OFFERED_MODES } from '../model';
 
 type GoType =
     'string' | 'int' | 'bool' | { slice: GoType } | { ptr: GoStruct } | { struct: GoStruct };
@@ -353,7 +353,6 @@ class Refusal extends Error {
 
 const NOT_FOUND = 'Invalid request: course not found';
 const MEMBER = 'MEMBER';
-const MEMBER_COURSE_LIMIT = 20;
 const MEMBER_TEXT_LIMIT = 100;
 const MEMBER_ID_SUFFIX = /^[A-Za-z0-9_-]{8,40}$/;
 const VALID_COHORTS = new Set<string>([...dojoCohorts, 'ALL_COHORTS']);
@@ -967,6 +966,19 @@ export function createFakeCourseServer(
                             server.delete(caller(), type, id),
                         ),
                     ),
+                listCourses: async (type, startKey) => {
+                    const courses: Course[] = [];
+                    do {
+                        const page = await transport<ListMemberCoursesResponse>(
+                            'LIST',
+                            caller(),
+                            () => server.list(caller(), { type, startKey }),
+                        );
+                        courses.push(...(page.courses ?? []));
+                        startKey = page.lastEvaluatedKey;
+                    } while (startKey);
+                    return courses;
+                },
                 listMemberCoursePage: async (owner, startKey) =>
                     axiosResponse(
                         await transport<ListMemberCoursesResponse>('LIST', caller(), () =>

@@ -3979,3 +3979,349 @@ describe('course milestones', () => {
         expect(editor.getState().save.status).toBe('saved');
     });
 });
+
+describe('previewing a chapter import', () => {
+    const defaults = { mode: 'inherit', side: 'auto' } as const;
+    const game = (title: string, bytes: number) => ({
+        title,
+        pgn: `1. e4 { ${'x'.repeat(bytes)} } *`,
+        settings: {},
+    });
+
+    it.each([
+        [memberCourse(), memberA],
+        [legacyStudy(), admin],
+    ] as const)(
+        'keeps whole sections together, settings and ownership across parts of $0.type',
+        async (source, owner) => {
+            const fixture = setup(
+                { ...source, allowExport: true, milestoneMode: 'section', offeredModes: ['solve'] },
+                owner,
+            );
+            const { editor } = await fixture.open(admin);
+            const writes = fixture.server.writes;
+            const before = editor.getState();
+            const plan = editor.previewImport(
+                [
+                    { name: 'First', games: [game('One', 240000)] },
+                    { name: 'Second', games: [game('Two', 100000), game('Three', 150000)] },
+                    { name: 'Third', games: [game('Four', 200000)] },
+                ],
+                defaults,
+                'Chapter',
+                [],
+            );
+            if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+            expect(plan.parts.map(({ name, count }) => [name, count])).toEqual([
+                [source.name, 1],
+                [source.name + ' (2)', 2],
+                [source.name + ' (3)', 1],
+            ]);
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(fixture.server.writes).toBe(writes);
+            expect(editor.getState()).toBe(before);
+            expect(await plan.confirm()).toMatchObject({ ok: true });
+            await plan.confirm();
+            expect(fixture.server.writes).toBe(writes + 3);
+            const listing = fixture.server.list(owner, { type: source.type });
+            for (const part of plan.parts) {
+                expect(listing.body).toHaveProperty(
+                    'courses',
+                    expect.arrayContaining([
+                        expect.objectContaining({ id: part.ref.id, name: part.name }),
+                    ]),
+                );
+                const stored = fixture.server.stored(part.ref.type, part.ref.id);
+                if (!stored) throw new Error(`Missing saved part ${part.name}`);
+                expect(stored).toMatchObject({
+                    name: part.name,
+                    type: source.type,
+                    owner: source.owner,
+                    allowExport: true,
+                    offeredModes: ['solve'],
+                    milestoneMode: 'section',
+                    status: part.ref.id === source.id ? source.status : CourseStatus.Draft,
+                    cohorts: source.cohorts.length ? source.cohorts : null,
+                });
+                expect(part).not.toHaveProperty('bytes');
+                expect(storedBytes(stored)).toBeLessThanOrEqual(COURSE_BYTE_LIMIT);
+            }
+            expect(titles(storedOutline(fixture.server, plan.parts[1].ref))).toEqual([
+                ['Two', 'Three'],
+            ]);
+        },
+    );
+
+    it('skips an oversized chapter between usable chapters and repeats the section heading across a chapter cut', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const plan = editor.previewImport(
+            [
+                {
+                    section: sid('s1'),
+                    name: 'One',
+                    games: [
+                        game('First', 240000),
+                        game('Very long', 420000),
+                        game('Second', 200000),
+                    ],
+                },
+            ],
+            defaults,
+            'Chapter',
+            [],
+        );
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        expect(plan.skipped.map(({ title }) => title)).toEqual(['Very long']);
+        expect(plan.skipped[0].bytes).toBeGreaterThan(420000);
+        expect(plan.parts.map((part) => part.count)).toEqual([1, 1]);
+        expect(await plan.confirm()).toMatchObject({ ok: true });
+        expect(titles(storedOutline(fixture.server))[0]).toEqual(['A', 'B', 'C', 'First']);
+        expect(storedOutline(fixture.server, plan.parts[1].ref).sections).toMatchObject([
+            { name: 'One', items: [{ title: 'Second' }] },
+        ]);
+    });
+
+    it('skips a chapter whose milestone text alone exceeds the course limit', async () => {
+        const { editor } = await setup().open(memberA);
+        const plan = editor.previewImport(
+            [
+                {
+                    name: 'Notes',
+                    games: [
+                        {
+                            ...game('Long instructions', 0),
+                            milestone: { description: '', tasks: 'x'.repeat(420000) },
+                        },
+                        game('Example', 0),
+                    ],
+                },
+            ],
+            defaults,
+            'Chapter',
+            [],
+        );
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        expect(plan.skipped.map((chapter) => chapter.title)).toEqual(['Long instructions']);
+        expect(plan.skipped[0].bytes).toBeGreaterThan(420000);
+        expect((await plan.confirm()).ok).toBe(true);
+        expect(titles(editor.getState().outline).at(-1)).toEqual(['Example']);
+    });
+
+    it('leaves no empty sections or courses when all chapters are skipped', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const before = editor.getState();
+        const plan = editor.previewImport(
+            [
+                { name: 'Empty heading', games: [] },
+                { name: 'Too big', games: [game('Huge', 450000)] },
+            ],
+            defaults,
+            'Chapter',
+            [],
+        );
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        expect(plan.canImport).toBe(false);
+        expect(plan.parts).toHaveLength(0);
+        await plan.confirm();
+        expect(editor.getState()).toBe(before);
+    });
+
+    it('retries a failed continuation using its original ID without writing the finished part again', async () => {
+        const fixture = setup(nearLimit(2000));
+        const { editor, writes } = await fixture.open(memberA);
+        const plan = editor.previewImport(
+            [
+                { name: 'First', games: [game('Small', 100)] },
+                { name: 'Large', games: [game('Continued', 5000)] },
+            ],
+            defaults,
+            'Chapter',
+            [],
+        );
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        expect(plan.parts.map((part) => part.count)).toEqual([1, 1]);
+        fixture.server.schedule({ kind: 'delay', ms: 50 }, 'PUT');
+        fixture.server.schedule({ kind: 'drop' }, 'PUT');
+        const first = plan.confirm();
+        expect(plan.confirm()).toBe(first);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await first).toMatchObject({
+            ok: false,
+            kind: 'save',
+            part: 'Openings (2)',
+            partIndex: 1,
+            uncertain: true,
+            save: { status: 'failed' },
+        });
+        expect(await plan.confirm()).toMatchObject({ ok: true });
+        expect(writes).toEqual(['saved', 'unavailable', 'saved']);
+        expect(titles(storedOutline(fixture.server)).at(-1)).toEqual(['Small']);
+        expect(titles(storedOutline(fixture.server, plan.parts[1].ref))).toEqual([['Continued']]);
+    });
+
+    it('keeps the part number in a member name at the 100-code-point limit', async () => {
+        const course = { ...nearLimit(2000), name: '😀'.repeat(96) + ' (9)' };
+        const fixture = setup(course);
+        const { editor } = await fixture.open(memberA);
+        const plan = editor.previewImport(
+            [{ name: 'Overflow', games: [game('Big', 5000)] }],
+            defaults,
+            'Chapter',
+            summaries([course.name, '😀'.repeat(100)]),
+        );
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        expect(plan.parts[0].name).toBe('😀'.repeat(95) + ' (10)');
+        expect(await plan.confirm()).toMatchObject({ ok: true });
+        expect(titles(storedOutline(fixture.server, plan.parts[0].ref))).toEqual([['Big']]);
+    });
+
+    it('refuses a multipart import before changing the draft if a later part cannot be saved', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const before = editor.getState();
+        const plan = editor.previewImport(
+            [
+                { name: 'First', games: [game('One', 240000)] },
+                { name: 'x'.repeat(101), games: [game('Two', 240000)] },
+            ],
+            defaults,
+            'Chapter',
+            [],
+        );
+        expect(plan).toMatchObject({ ok: false, error: { kind: 'invalid' } });
+        expect(editor.getState()).toBe(before);
+    });
+
+    it('asks for a fresh preview if the draft changed before confirmation', async () => {
+        const { editor } = await setup().open(memberA);
+        const plan = editor.previewImport(
+            [{ name: 'Source', games: [game('A', 0)] }],
+            defaults,
+            'Chapter',
+            [],
+        );
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        editor.apply({ type: 'setCourseSettings', settings: { name: 'Renamed' } });
+        expect(await plan.confirm()).toEqual({ ok: false, kind: 'stale' });
+        expect(editor.getState().outline.sections.some((s) => s.name === 'Source')).toBe(false);
+    });
+    const overflow = [{ name: 'Overflow', games: [game('Over', 5000)] }];
+    const summaries = (names: string[]) =>
+        names.map((name, i) => ({
+            name,
+            audience: 'editors' as const,
+            ref: { type: 'MEMBER', id: i === 0 ? MEMBER_REF.id : `memberA.other-${i}` },
+        }));
+
+    it.each([
+        ['Openings', ['Openings', 'Openings (2)'], 'Openings (3)'],
+        ['Openings (2)', ['Openings (2)', 'Openings', 'Openings (3)'], 'Openings (4)'],
+        ['Openings (1)', ['Openings (1)', 'Openings'], 'Openings (2)'],
+        ['Candidates (2024)', ['Candidates (2024)'], 'Candidates (2024) (2)'],
+    ] as const)(
+        'continues %s after its highest existing part and omits the untouched course',
+        async (name, rows, expected) => {
+            const fixture = setup({ ...nearLimit(2000), name });
+            for (const [i, existing] of rows.slice(1).entries()) {
+                expect(
+                    fixture.server.put(memberA, {
+                        ...memberCourse(),
+                        id: `memberA.existing-${i}`,
+                        name: existing,
+                    }).status,
+                ).toBe(200);
+            }
+            const { editor } = await fixture.open(memberA);
+            const catalogue = await editor.listImportCourses();
+            if (catalogue.kind !== 'ok') throw new Error('Could not list member courses');
+            const plan = editor.previewImport(overflow, defaults, 'Chapter', catalogue.courses);
+            if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+            expect(plan.parts.map((p) => p.name)).toEqual([expected]);
+            expect(plan.parts[0]).not.toHaveProperty('bytes');
+            expect(await plan.confirm()).toMatchObject({ ok: true });
+            const saved = await editor.listImportCourses();
+            expect(
+                saved.kind === 'ok' && saved.courses.map((course) => course.name).sort(),
+            ).toEqual([...rows, expected].sort());
+        },
+    );
+
+    it('requires the catalogue before a split can be confirmed', async () => {
+        const { editor } = await setup(nearLimit(2000)).open(memberA);
+        expect(editor.previewImport(overflow, defaults, 'Chapter')).toMatchObject({
+            ok: false,
+            error: { kind: 'catalogueRequired' },
+        });
+    });
+
+    it('checks the 20-course cap before any part is written, with the same admin exemption as the server', async () => {
+        const fixture = setup(nearLimit(2000));
+        const names = Array.from({ length: 19 }, (_, i) =>
+            i === 0 ? 'Openings' : `Existing ${i}`,
+        );
+        const courses = summaries(names);
+        const groups = [
+            { name: 'Books', games: [game('Part two', 245000), game('Part three', 245000)] },
+        ];
+        const { editor } = await fixture.open(memberA);
+        const writes = fixture.server.writes;
+        expect(editor.previewImport(groups, defaults, 'Chapter', courses)).toEqual({
+            ok: false,
+            error: { kind: 'courseLimit', owned: 19, creating: 2, limit: 20 },
+        });
+        const adminEditing = await fixture.open(admin);
+        expect(
+            adminEditing.editor.previewImport(groups, defaults, 'Chapter', courses),
+        ).toMatchObject({ ok: true });
+        expect(fixture.server.writes).toBe(writes);
+    });
+
+    it('counts the new original course against the member limit alongside a continuation', () => {
+        const fixture = setup();
+        const created = newCourseVia(
+            {
+                gateway: httpCourseGateway(fixture.server.api(() => memberA)),
+                store: fixture.store,
+                mint: counterMint('n'),
+            },
+            { user: memberA },
+            { family: 'personal', name: 'New' },
+        );
+        if (!created.ok) throw new Error(created.error);
+        const groups = [{ name: 'Games', games: [game('One', 245000), game('Two', 245000)] }];
+        const catalogue = summaries(Array.from({ length: 19 }, (_, i) => `Existing ${i}`));
+        expect(created.editor.previewImport(groups, defaults, 'Chapter', catalogue)).toEqual({
+            ok: false,
+            error: { kind: 'courseLimit', owned: 19, creating: 2, limit: 20 },
+        });
+    });
+
+    it('identifies the refused part among the courses that actually changed', async () => {
+        const fixture = setup(nearLimit(2000));
+        const { editor } = await fixture.open(memberA);
+        const groups = [
+            {
+                name: 'Games',
+                games: [game('Two', 245000), game('Three', 245000), game('Four', 245000)],
+            },
+        ];
+        const plan = editor.previewImport(groups, defaults, 'Chapter', summaries(['Openings']));
+        if (!plan.ok) throw new Error(JSON.stringify(plan.error));
+        fixture.server.schedule({ kind: 'delay', ms: 50 }, 'PUT');
+        fixture.server.schedule({ kind: 'fail', status: 400 }, 'PUT');
+        const confirmed = plan.confirm();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await confirmed).toMatchObject({
+            ok: false,
+            kind: 'save',
+            partIndex: 1,
+            part: 'Openings (3)',
+            uncertain: false,
+            save: { status: 'blocked' },
+        });
+        expect(fixture.server.stored(plan.parts[0].ref.type, plan.parts[0].ref.id)).toBeDefined();
+        expect(fixture.server.stored(plan.parts[2].ref.type, plan.parts[2].ref.id)).toBeUndefined();
+    });
+});

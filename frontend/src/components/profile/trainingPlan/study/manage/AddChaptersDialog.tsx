@@ -16,22 +16,23 @@ import {
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
     blankGame,
     CourseEditor,
     CourseOutline,
-    EditError,
+    CourseSummary,
+    ImportPreview,
+    ImportResult,
     ItemId,
     ItemSettings,
     PgnImport,
     readPgnImport,
     SectionId,
 } from '../courseEditor';
-import { addImportSections, SectionSizeError } from './addImportSections';
-import { addMyGames } from './addMyGames';
+import { previewMyGames } from './addMyGames';
 import { useDirtyDraft } from './CommitField';
-import { editErrorText, kilobytes } from './CourseNotice';
+import { editErrorText, invalidSaveText, kilobytes, saveLabel } from './CourseNotice';
 import { FieldSelect, ModeSelect, SideSelect } from './ItemSelects';
 import { MyGamesReading, MyGamesTab } from './MyGamesTab';
 
@@ -74,14 +75,17 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     const [mode, setMode] = useState<ItemSettings['mode']>('inherit');
     const [side, setSide] = useState<ItemSettings['side']>('auto');
     const lastOpen = outline.sections.findLast((section) => !section.locked);
-    const [target, setTarget] = useState<string>(lastOpen?.id ?? NEW_SECTION);
+    const [target, setTarget] = useState<SectionId | typeof NEW_SECTION>(
+        lastOpen?.id ?? NEW_SECTION,
+    );
     const [sectionName, setSectionName] = useState<string>();
-    const [refusal, setRefusal] = useState<EditError | SectionSizeError>();
     const [myGames, setMyGames] = useState<MyGamesReading>();
-    const onMyGames = useCallback((next: MyGamesReading) => {
-        setMyGames(next);
-        if (next.kind !== 'games') setRefusal(undefined);
-    }, []);
+    const [submission, setSubmission] = useState<{
+        plan: ImportPreview;
+        failure?: Extract<ImportResult, { kind: 'save' }>;
+    }>();
+    const [catalogue, setCatalogue] = useState<CourseSummary[] | 'failed'>();
+    const [stale, setStale] = useState(false);
 
     useDirtyDraft(
         !!(text || fen || file || (myGames && myGames.kind !== 'none')) ||
@@ -97,46 +101,33 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
         [pasted],
     );
 
-    let reading: Reading;
-    switch (source) {
-        case 'paste':
-            reading = pasted === text ? pastedReading : { kind: 'none' };
-            break;
-        case 'upload':
-            reading = file?.reading ?? { kind: 'none' };
-            break;
-        case 'mygames':
-            reading =
-                myGames?.kind === 'games'
+    const reading = useMemo((): Reading => {
+        switch (source) {
+            case 'paste':
+                return pasted === text ? pastedReading : { kind: 'none' };
+            case 'upload':
+                return file?.reading ?? { kind: 'none' };
+            case 'mygames':
+                return myGames?.kind === 'games'
                     ? {
                           kind: 'games',
                           games: [...myGames.loose, ...myGames.sections.flatMap((s) => s.games)],
                           problems: [],
                       }
                     : { kind: myGames?.kind ?? 'none' };
-            break;
-        case 'empty': {
-            const blank = blankGame();
-            reading = blank.ok
-                ? { kind: 'games', games: [blank.game], problems: [] }
-                : { kind: 'invalid', detail: blank.detail };
-            break;
+            case 'empty':
+            case 'fen': {
+                if (source === 'fen' && !fen.trim()) return { kind: 'none' };
+                const blank = blankGame(source === 'fen' ? fen.trim() : undefined);
+                return blank.ok
+                    ? { kind: 'games', games: [blank.game], problems: [] }
+                    : { kind: 'invalid', detail: blank.detail };
+            }
         }
-        case 'fen': {
-            const blank = fen.trim() ? blankGame(fen.trim()) : undefined;
-            reading = !blank
-                ? { kind: 'none' }
-                : blank.ok
-                  ? { kind: 'games', games: [blank.game], problems: [] }
-                  : { kind: 'invalid', detail: blank.detail };
-            break;
-        }
-    }
-    const games = reading.kind === 'games' ? reading.games : [];
+    }, [source, pasted, text, pastedReading, file, myGames, fen]);
 
     const chooseFile = async (chosen: File | undefined) => {
         if (!chosen) return;
-        setRefusal(undefined);
         setSplitHeadings(true);
         setSectionName(undefined);
         setFile({ chosen, reading: { kind: 'reading' } });
@@ -158,253 +149,358 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     const sections = source === 'upload' && reading.kind === 'games' ? reading.sections : undefined;
     const groups = splitHeadings ? sections : undefined;
     const importName = sectionName?.trim() || defaultSectionName;
-    const chapterCount = groups
-        ? groups.reduce((count, group) => count + group.games.length, 0)
-        : games.length;
     const showName = groups ? !groups[0].heading : target === NEW_SECTION;
     const myGamesTarget = source === 'mygames' && myGames?.kind === 'games' ? myGames : undefined;
     const foldersOnly = !!myGamesTarget && !myGamesTarget.loose.length;
 
-    const tooLarge = refusal?.kind === 'tooLarge' || refusal?.kind === 'sectionSize';
-
-    const add = () => {
+    const preview = useMemo(() => {
+        if (submission) return submission.plan;
+        if (reading.kind !== 'games' || !reading.games.length) return;
         const defaults = { mode, side };
         const untitled = t('untitledChapter');
-        const newSections =
-            groups?.map(({ heading, games }, i) => ({
-                name: heading
-                    ? heading.title ||
-                      t('sectionNumber', { number: outline.sections.length + i + 1 })
-                    : importName,
-                games,
-            })) ?? (target === NEW_SECTION ? [{ name: importName, games }] : undefined);
-        const result = myGamesTarget
-            ? addMyGames(
-                  editor,
-                  myGamesTarget,
-                  target === NEW_SECTION
-                      ? { newSection: importName }
-                      : { section: target as SectionId },
-                  defaults,
-                  untitled,
-              )
-            : newSections
-              ? addImportSections(editor, newSections, defaults, untitled)
-              : editor.apply({
-                    type: 'addItems',
-                    to: { section: target as SectionId },
-                    games,
-                    defaults,
-                    untitled,
-                });
-        if (!result.ok) {
-            setRefusal(result.error);
-            return;
+        const destination =
+            target === NEW_SECTION
+                ? { name: importName }
+                : {
+                      section: target,
+                      name: outline.sections.find((s) => s.id === target)?.name ?? '',
+                  };
+        const courses = catalogue === 'failed' ? undefined : catalogue;
+        if (myGamesTarget)
+            return previewMyGames(editor, myGamesTarget, destination, defaults, untitled, courses);
+        const sections = groups?.map(({ heading, games }, i) => ({
+            name: heading
+                ? heading.title || t('sectionNumber', { number: outline.sections.length + i + 1 })
+                : importName,
+            games,
+        })) ?? [{ ...destination, games: reading.games }];
+        return editor.previewImport(sections, defaults, untitled, courses);
+    }, [
+        submission,
+        editor,
+        reading,
+        mode,
+        side,
+        t,
+        target,
+        importName,
+        outline,
+        myGamesTarget,
+        groups,
+        catalogue,
+    ]);
+
+    const error = preview?.ok === false ? preview.error : undefined;
+    const needsCatalogue = error?.kind === 'catalogueRequired';
+    useEffect(() => {
+        if (!needsCatalogue || catalogue) return;
+        let active = true;
+        void editor.listImportCourses().then((result) => {
+            if (active) setCatalogue(result.kind === 'ok' ? result.courses : 'failed');
+        });
+        return () => {
+            active = false;
+        };
+    }, [editor, needsCatalogue, catalogue]);
+
+    const failure = submission?.failure;
+    const busy = !!submission && !failure;
+    const plan = preview?.ok ? preview : undefined;
+    const split = !!plan && plan.parts.some((part) => part.ref.id !== editor.ref.id);
+    const chapterCount = plan
+        ? plan.parts.reduce((sum, part) => sum + part.count, 0)
+        : (groups?.reduce((sum, group) => sum + group.games.length, 0) ??
+          (reading.kind === 'games' ? reading.games.length : 0));
+
+    const add = () => {
+        if (!plan?.canImport || busy) return;
+        setStale(false);
+        const finish = (result: ImportResult) => {
+            if (result.ok) {
+                onAdded(result.items);
+                onClose();
+            } else if (result.kind === 'stale') {
+                setSubmission(undefined);
+                setStale(true);
+            } else {
+                setSubmission({ plan, failure: result });
+            }
+        };
+        const result = plan.confirm();
+        if (result instanceof Promise) {
+            setSubmission({ plan });
+            void result.then(finish);
+        } else {
+            finish(result);
         }
-        onAdded(result.created.items);
-        onClose();
     };
 
+    let action = t('add.add');
+    if (busy) action = t('add.importing');
+    else if (failure) action = t('add.retry');
+    else if (split) action = t('add.confirmSplit', { count: plan.parts.length });
+    else if (chapterCount > 0) action = t('add.addCount', { count: chapterCount });
+    else if (groups && !plan?.skipped.length)
+        action = t('add.addSections', { count: groups.length });
+
     return (
-        <Dialog open onClose={onClose} fullWidth maxWidth='sm'>
+        <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth='sm'>
             <DialogTitle>{t('add.title')}</DialogTitle>
             <DialogContent>
-                <Tabs
-                    variant='scrollable'
-                    scrollButtons='auto'
-                    allowScrollButtonsMobile
-                    value={source}
-                    onChange={(_, value: Source) => {
-                        setSource(value);
-                        setRefusal(undefined);
-                    }}
-                    sx={{ mb: 2.5 }}
-                >
-                    {SOURCES.map((value) => (
-                        <Tab key={value} value={value} label={t(`add.tabs.${value}`)} />
-                    ))}
-                </Tabs>
+                <Box hidden={!!submission}>
+                    <Tabs
+                        variant='scrollable'
+                        scrollButtons='auto'
+                        allowScrollButtonsMobile
+                        value={source}
+                        onChange={(_, value: Source) => setSource(value)}
+                        sx={{ mb: 2.5 }}
+                    >
+                        {SOURCES.map((value) => (
+                            <Tab key={value} value={value} label={t(`add.tabs.${value}`)} />
+                        ))}
+                    </Tabs>
 
-                {source === 'paste' && (
-                    <TextField
-                        multiline
-                        minRows={8}
-                        maxRows={14}
-                        fullWidth
-                        value={text}
-                        onChange={(event) => {
-                            setText(event.target.value);
-                            setRefusal(undefined);
-                        }}
-                        placeholder={t('add.pastePlaceholder')}
-                        helperText={t('add.eachGame')}
-                        slotProps={{ htmlInput: { 'aria-label': t('add.pgn') } }}
-                    />
-                )}
-                {source === 'upload' && (
-                    <Stack sx={{ gap: 1 }}>
-                        <Stack
-                            direction='row'
-                            sx={{
-                                alignItems: 'center',
-                                gap: 2,
-                                p: 2,
-                                border: 1,
-                                borderStyle: 'dashed',
-                                borderColor: 'divider',
-                                borderRadius: 1,
-                            }}
-                        >
-                            <UploadFile color='action' />
-                            <Typography
-                                variant='body2'
-                                sx={{ color: 'text.secondary', flexGrow: 1, minWidth: 0 }}
-                                noWrap
+                    {source === 'paste' && (
+                        <TextField
+                            multiline
+                            minRows={8}
+                            maxRows={14}
+                            fullWidth
+                            value={text}
+                            onChange={(event) => setText(event.target.value)}
+                            placeholder={t('add.pastePlaceholder')}
+                            helperText={t('add.eachGame')}
+                            slotProps={{ htmlInput: { 'aria-label': t('add.pgn') } }}
+                        />
+                    )}
+                    {source === 'upload' && (
+                        <Stack sx={{ gap: 1 }}>
+                            <Stack
+                                direction='row'
+                                sx={{
+                                    alignItems: 'center',
+                                    gap: 2,
+                                    p: 2,
+                                    border: 1,
+                                    borderStyle: 'dashed',
+                                    borderColor: 'divider',
+                                    borderRadius: 1,
+                                }}
                             >
-                                {file?.chosen.name ?? t('add.noFile')}
-                            </Typography>
-                            <Button
-                                variant='outlined'
-                                size='small'
-                                component='label'
-                                sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-                            >
-                                {t('add.chooseFile')}
-                                <input
-                                    hidden
-                                    type='file'
-                                    accept='.pgn,application/x-chess-pgn,text/plain'
-                                    data-testid='add-file'
-                                    onChange={(event) => {
-                                        void chooseFile(event.target.files?.[0]);
-                                        event.target.value = '';
-                                    }}
-                                />
-                            </Button>
-                        </Stack>
-                        {sections ? (
-                            <FormControlLabel
-                                control={
-                                    <Checkbox
-                                        checked={splitHeadings}
-                                        onChange={(_, checked) => {
-                                            setSplitHeadings(checked);
-                                            setRefusal(undefined);
+                                <UploadFile color='action' />
+                                <Typography
+                                    variant='body2'
+                                    sx={{ color: 'text.secondary', flexGrow: 1, minWidth: 0 }}
+                                    noWrap
+                                >
+                                    {file?.chosen.name ?? t('add.noFile')}
+                                </Typography>
+                                <Button
+                                    variant='outlined'
+                                    size='small'
+                                    component='label'
+                                    sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                                >
+                                    {t('add.chooseFile')}
+                                    <input
+                                        hidden
+                                        type='file'
+                                        accept='.pgn,application/x-chess-pgn,text/plain'
+                                        data-testid='add-file'
+                                        onChange={(event) => {
+                                            void chooseFile(event.target.files?.[0]);
+                                            event.target.value = '';
                                         }}
                                     />
-                                }
-                                label={t('add.startSections')}
-                            />
-                        ) : (
-                            <Typography
-                                variant='caption'
-                                sx={{ color: 'text.secondary', px: 1.75 }}
-                            >
-                                {t('add.eachGame')}
-                            </Typography>
-                        )}
-                    </Stack>
-                )}
-                {(source === 'mygames' || myGames) && (
-                    <Box sx={{ display: source === 'mygames' ? undefined : 'none' }}>
-                        <MyGamesTab onChange={onMyGames} />
-                    </Box>
-                )}
-                {source === 'empty' && (
-                    <Typography variant='body2' sx={{ color: 'text.secondary' }}>
-                        {t('add.emptyBoard')}
-                    </Typography>
-                )}
-                {source === 'fen' && (
-                    <TextField
-                        fullWidth
-                        label={t('add.fen')}
-                        value={fen}
-                        onChange={(event) => setFen(event.target.value)}
-                        error={reading.kind === 'invalid'}
-                        helperText={
-                            reading.kind === 'invalid' ? t('add.badFen') : t('add.fenHelper')
-                        }
-                    />
-                )}
+                                </Button>
+                            </Stack>
+                            {sections ? (
+                                <FormControlLabel
+                                    control={
+                                        <Checkbox
+                                            checked={splitHeadings}
+                                            onChange={(_, checked) => setSplitHeadings(checked)}
+                                        />
+                                    }
+                                    label={t('add.startSections')}
+                                />
+                            ) : (
+                                <Typography
+                                    variant='caption'
+                                    sx={{ color: 'text.secondary', px: 1.75 }}
+                                >
+                                    {t('add.eachGame')}
+                                </Typography>
+                            )}
+                        </Stack>
+                    )}
+                    {(source === 'mygames' || myGames) && (
+                        <Box sx={{ display: source === 'mygames' ? undefined : 'none' }}>
+                            <MyGamesTab onChange={setMyGames} />
+                        </Box>
+                    )}
+                    {source === 'empty' && (
+                        <Typography variant='body2' sx={{ color: 'text.secondary' }}>
+                            {t('add.emptyBoard')}
+                        </Typography>
+                    )}
+                    {source === 'fen' && (
+                        <TextField
+                            fullWidth
+                            label={t('add.fen')}
+                            value={fen}
+                            onChange={(event) => setFen(event.target.value)}
+                            error={reading.kind === 'invalid'}
+                            helperText={
+                                reading.kind === 'invalid' ? t('add.badFen') : t('add.fenHelper')
+                            }
+                        />
+                    )}
 
-                <ReadLine reading={reading} source={source} />
+                    <ReadLine reading={reading} source={source} />
 
-                {!foldersOnly && (!groups || showName) && (
+                    {!foldersOnly && (!groups || showName) && (
+                        <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>
+                            {!groups && (
+                                <FieldSelect
+                                    label={t('add.addTo')}
+                                    value={target}
+                                    choices={[...outline.sections.map((s) => s.id), NEW_SECTION]}
+                                    labelOf={(choice) =>
+                                        choice === NEW_SECTION
+                                            ? t('add.newSection')
+                                            : (outline.sections.find((s) => s.id === choice)
+                                                  ?.name ?? '')
+                                    }
+                                    onChange={setTarget}
+                                />
+                            )}
+                            {showName && (
+                                <TextField
+                                    fullWidth
+                                    label={t('add.sectionName')}
+                                    value={sectionName ?? defaultSectionName}
+                                    onChange={(event) => setSectionName(event.target.value)}
+                                />
+                            )}
+                        </Stack>
+                    )}
                     <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>
-                        {!groups && (
-                            <FieldSelect
-                                label={t('add.addTo')}
-                                value={target}
-                                choices={[
-                                    ...outline.sections.map((s) => s.id as string),
-                                    NEW_SECTION,
-                                ]}
-                                labelOf={(choice) =>
-                                    choice === NEW_SECTION
-                                        ? t('add.newSection')
-                                        : (outline.sections.find((s) => s.id === choice)?.name ??
-                                          '')
-                                }
-                                onChange={(choice) => {
-                                    setTarget(choice);
-                                    setRefusal(undefined);
-                                }}
-                            />
-                        )}
-                        {showName && (
-                            <TextField
-                                fullWidth
-                                label={t('add.sectionName')}
-                                value={sectionName ?? defaultSectionName}
-                                onChange={(event) => {
-                                    setSectionName(event.target.value);
-                                    setRefusal(undefined);
-                                }}
-                            />
-                        )}
+                        <ModeSelect look='field' value={mode} onChange={setMode} />
+                        <SideSelect look='field' value={side} onChange={setSide} />
                     </Stack>
-                )}
-                <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>
-                    <ModeSelect look='field' value={mode} onChange={setMode} />
-                    <SideSelect look='field' value={side} onChange={setSide} />
-                </Stack>
+                </Box>
 
-                {refusal && (
+                {error?.kind === 'catalogueRequired' &&
+                    (catalogue === 'failed' ? (
+                        <Alert
+                            severity='warning'
+                            variant='outlined'
+                            sx={{ mt: 2 }}
+                            action={
+                                <Button onClick={() => setCatalogue(undefined)}>
+                                    {t('add.retry')}
+                                </Button>
+                            }
+                        >
+                            {t('add.catalogueFailed')}
+                        </Alert>
+                    ) : (
+                        <Typography role='status' sx={{ mt: 2 }}>
+                            {t('add.catalogueLoading')}
+                        </Typography>
+                    ))}
+                {error && error.kind !== 'catalogueRequired' && (
+                    <Alert severity='warning' variant='outlined' sx={{ mt: 2 }}>
+                        {error.kind === 'courseLimit'
+                            ? t('add.courseLimit', {
+                                  owned: error.owned,
+                                  creating: error.creating,
+                                  limit: error.limit,
+                              })
+                            : error.kind === 'tooLarge'
+                              ? t('add.sectionTooLarge', { limit: kilobytes(t, error.limit) })
+                              : error.kind === 'invalid'
+                                ? invalidSaveText(t, error.message)
+                                : editErrorText(t, error, outline)}
+                    </Alert>
+                )}
+                {plan && (split || plan.skipped.length > 0 || failure) && (
                     <Alert
-                        severity='warning'
+                        severity={failure ? 'error' : 'warning'}
                         variant='outlined'
-                        sx={{ mt: 2.5 }}
-                        data-testid={tooLarge ? 'add-too-large' : 'add-refused'}
+                        sx={{ mt: 2 }}
+                        data-testid='add-import-preview'
                     >
-                        {refusal.kind === 'sectionSize'
-                            ? [
-                                  t('add.sectionLimit', { limit: kilobytes(t, refusal.limit) }),
-                                  refusal.largest.length > 0 &&
-                                      t('add.largestChapters', {
-                                          titles: refusal.largest.join(', '),
-                                      }),
-                              ]
-                                  .filter(Boolean)
-                                  .join(' ')
-                            : editErrorText(t, refusal, outline)}
-                        {tooLarge &&
-                            source === 'upload' &&
-                            file &&
-                            ` ${t('add.fileSize', { size: kilobytes(t, file.chosen.size) })}`}
-                        {tooLarge &&
-                            ` ${t(source === 'mygames' ? 'add.myGames.split' : 'add.split')}`}
+                        {failure && (
+                            <>
+                                {t('add.partFailed', { name: failure.part })}{' '}
+                                {failure.save.status === 'blocked' &&
+                                failure.save.reason.kind === 'invalid'
+                                    ? invalidSaveText(t, failure.save.reason.message)
+                                    : saveLabel(t, failure.save).text}
+                            </>
+                        )}
+                        {split &&
+                            !failure &&
+                            t('add.splitPreview', { limit: kilobytes(t, outline.size.limit) })}
+                        {(split || failure) && (
+                            <Box component='ol' sx={{ pl: 3, my: 1 }}>
+                                {plan.parts.map((part, index) => {
+                                    let status;
+                                    if (failure) {
+                                        if (index < failure.partIndex) status = t('save.saved');
+                                        else if (index === failure.partIndex && failure.uncertain)
+                                            status = t('add.unconfirmed');
+                                        else
+                                            status =
+                                                part.ref.id === editor.ref.id
+                                                    ? t('save.blocked')
+                                                    : t('add.notCreated');
+                                    }
+                                    return (
+                                        <li key={part.ref.id}>
+                                            {t('add.part', {
+                                                name: part.name || t('untitled'),
+                                                count: part.count,
+                                            })}
+                                            {status && <strong> · {status}</strong>}
+                                        </li>
+                                    );
+                                })}
+                            </Box>
+                        )}
+                        {split &&
+                            !failure &&
+                            t(outline.family === 'dojo' ? 'add.dojoParts' : 'add.memberParts')}
+                        {plan.skipped.length > 0 && (
+                            <Box sx={{ mt: split ? 1 : 0 }}>
+                                {plan.skipped.map(({ title, bytes }, i) => (
+                                    <Typography key={i} variant='body2'>
+                                        {t('add.skippedChapter', {
+                                            title,
+                                            size: kilobytes(t, bytes),
+                                        })}
+                                    </Typography>
+                                ))}
+                                {t('add.shortenChapter', { count: plan.skipped.length })}
+                            </Box>
+                        )}
+                    </Alert>
+                )}
+                {stale && (
+                    <Alert severity='info' sx={{ mt: 2 }}>
+                        {t('add.stale')}
                     </Alert>
                 )}
             </DialogContent>
             <DialogActions>
-                <Button onClick={onClose}>{t('cancel')}</Button>
-                <Button variant='contained' disabled={games.length === 0 || tooLarge} onClick={add}>
-                    {chapterCount > 0
-                        ? t('add.addCount', { count: chapterCount })
-                        : groups
-                          ? t('add.addSections', { count: groups.length })
-                          : t('add.add')}
+                <Button disabled={busy} onClick={onClose}>
+                    {failure ? t('add.close') : t('cancel')}
+                </Button>
+                <Button variant='contained' disabled={!plan?.canImport || busy} onClick={add}>
+                    {action}
                 </Button>
             </DialogActions>
         </Dialog>

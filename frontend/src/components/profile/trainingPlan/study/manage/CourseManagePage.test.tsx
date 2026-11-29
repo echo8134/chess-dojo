@@ -401,32 +401,146 @@ describe('CourseManagePage', () => {
         expect(stored().sections.at(-1)).toMatchObject({ name: 'Only heading', items: [] });
     });
 
-    it('refuses the whole grouped file, names its largest chapters and leaves the original sections intact', async () => {
+    it('previews a grouped upload before confirming the parts and saves the sections in order', async () => {
         await openPage();
         const content = [1, 2, 3, 4]
             .map(
                 (i) =>
-                    `[ChapterName "Heading ${i}"]\n\n*\n\n[ChapterName "Large ${i}"]\n\n1. e4 { ${'x'.repeat(i * 90_000)} } *`,
+                    `[ChapterName "Heading ${i}"]\n\n*\n\n[ChapterName "Game ${i}"]\n\n1. e4 { ${'x'.repeat(i * 90_000)} } *`,
             )
             .join('\n\n');
+        const writes = mocks.server.writes;
         const dialog = await upload('large.pgn', content);
-        fireEvent.click(dialog.getByRole('button', { name: 'Add 4 chapters' }));
-        const notice = await dialog.findByTestId('add-too-large');
-        expect(notice.textContent).toContain(`${Math.ceil(new Blob([content]).size / 1000)} KB`);
-        expect(notice.textContent).toMatch(/Large 4.*Large 3.*Large 2/);
-        fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
-        await done();
-        expect(stored().sections.map((s) => s.name)).toEqual(['Mate in one', 'Mate in two']);
+        const preview = await dialog.findByTestId('add-import-preview');
+        expect(preview).toHaveTextContent('They will be imported into these courses, in order.');
+        expect(preview).toHaveTextContent('Polgar mates (2)');
+        expect(preview).toHaveTextContent('Polgar mates (3)');
+        expect(mocks.server.writes).toBe(writes);
+        expect(screen.queryByText('Heading 1')).toBeNull();
+
+        fireEvent.click(dialog.getByRole('button', { name: 'Import across 3 courses' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        const { data } = await api().listMemberCoursePage();
+        const sections = (data.courses ?? []).map(({ id, name }) => ({
+            name,
+            headings: readCourse(serverCourse({ type: REF.type, id }))
+                .sections.filter((section) => section.name.startsWith('Heading'))
+                .map((section) => [section.name, section.items.map((item) => item.title)]),
+        }));
+        expect(sections.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+            {
+                name: 'Polgar mates',
+                headings: [
+                    ['Heading 1', ['Game 1']],
+                    ['Heading 2', ['Game 2']],
+                ],
+            },
+            { name: 'Polgar mates (2)', headings: [['Heading 3', ['Game 3']]] },
+            { name: 'Polgar mates (3)', headings: [['Heading 4', ['Game 4']]] },
+        ]);
     });
 
-    it('still identifies the whole upload when even its section names exceed the course limit', async () => {
+    function largeChapters(count: number) {
+        return Array.from({ length: count }, (_, i) =>
+            item(`large-${i}`, `Game ${i + 1}`, `1. e4 { ${'x'.repeat(220_000)} } *`),
+        ).join('\n\n');
+    }
+
+    it('blocks an import that would take a member from 19 to 21 courses before saving', async () => {
+        for (let i = 2; i <= 19; i++) {
+            mocks.server.seed({ ...polgar(), id: `member.course-${i}`, chapters: [] });
+        }
+        await openPage();
+        const writes = mocks.server.writes;
+        const dialog = await upload('three.pgn', largeChapters(3));
+        expect(await dialog.findByText(/19 courses.*2 new courses.*limit is 20/)).toBeVisible();
+        expect(dialog.getByRole('button', { name: 'Add 3 chapters' })).toBeDisabled();
+        expect(mocks.server.writes).toBe(writes);
+    });
+
+    it('lists only the new destination when the original course has no room', async () => {
+        const original = polgar();
+        original.chapters?.[0].modules[0].pgns?.push(
+            item('full', 'Filler', `1. e4 { ${'x'.repeat(300_000)} } *`),
+        );
+        mocks.server.seed(original);
+        const before = serverCourse();
+        mocks.server.seed({ ...polgar(), id: 'member.previous-part', name: 'Polgar mates (2)' });
+        await openPage();
+        const dialog = await upload('one.pgn', largeChapters(1));
+        const preview = await dialog.findByTestId('add-import-preview');
+        expect(
+            within(preview)
+                .getAllByRole('listitem')
+                .map((row) => row.textContent),
+        ).toEqual(['Polgar mates (3) · 1 chapter']);
+        fireEvent.click(dialog.getByRole('button', { name: 'Import into 1 new course' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(serverCourse()).toEqual(before);
+    });
+
+    it('lets the author retry a failed course list before confirming a split', async () => {
+        await openPage();
+        mocks.server.schedule({ kind: 'fail', status: 500 }, 'LIST');
+        const writes = mocks.server.writes;
+        const dialog = await upload('two.pgn', largeChapters(2));
+        expect(await dialog.findByText(/could not load the course list/i)).toBeVisible();
+        expect(dialog.getByRole('button', { name: 'Add 2 chapters' })).toBeDisabled();
+        fireEvent.click(dialog.getByRole('button', { name: 'Retry' }));
+        expect(
+            await dialog.findByRole('button', { name: 'Import across 2 courses' }),
+        ).toBeEnabled();
+        expect(mocks.server.writes).toBe(writes);
+    });
+
+    it.each([
+        { kind: 'fail', status: 400, label: 'Not created' },
+        { kind: 'drop', label: 'Save unconfirmed' },
+    ] as const)(
+        'marks each course after a $kind and resumes from the failed part',
+        async (fault) => {
+            await openPage();
+            const dialog = await upload('four.pgn', largeChapters(4));
+            const confirm = await dialog.findByRole('button', { name: 'Import across 4 courses' });
+            mocks.server.schedule({ kind: 'delay', ms: 0 }, 'PUT');
+            mocks.server.schedule({ kind: 'delay', ms: 0 }, 'PUT');
+            mocks.server.schedule(fault, 'PUT');
+            fireEvent.click(confirm);
+            const retry = await dialog.findByRole('button', { name: 'Retry' });
+            const message = dialog.getByRole('alert');
+            expect(message).toHaveTextContent(/import stopped at “Polgar mates \(3\)”/i);
+            const rows = within(message).getAllByRole('listitem');
+            expect(rows).toHaveLength(4);
+            for (const [i, status] of ['Saved', 'Saved', fault.label, 'Not created'].entries()) {
+                expect(rows[i]).toHaveTextContent(
+                    i === 0 ? 'Polgar mates' : `Polgar mates (${i + 1})`,
+                );
+                expect(rows[i]).toHaveTextContent(status);
+            }
+            fireEvent.click(retry);
+            await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+            const { data } = await api().listMemberCoursePage();
+            expect(data.courses).toHaveLength(4);
+            expect(
+                data.courses
+                    ?.map((ref) =>
+                        readCourse(serverCourse(ref))
+                            .sections.flatMap((s) => s.items.map((item) => item.title))
+                            .filter((title) => title.startsWith('Game ')),
+                    )
+                    .flat()
+                    .sort(),
+            ).toEqual(['Game 1', 'Game 2', 'Game 3', 'Game 4']);
+        },
+    );
+
+    it('explains when a section heading itself exceeds the course limit', async () => {
         await openPage();
         const content = `[ChapterName "${'h'.repeat(401_000)}"]\n\n*\n\n[ChapterName "Endgame example"]\n\n1. e4 e5 *`;
         const dialog = await upload('long-heading.pgn', content);
-        fireEvent.click(dialog.getByRole('button', { name: 'Add 1 chapter' }));
-        const refusal = await dialog.findByTestId('add-too-large');
-        expect(refusal).toHaveTextContent('Endgame example');
-        expect(refusal).toHaveTextContent('402 KB');
+        const refusal = await dialog.findByRole('alert');
+        expect(refusal).toHaveTextContent('Shorten the section name');
+        expect(dialog.getByRole('button', { name: 'Add 1 chapter' })).toBeDisabled();
     });
 
     it('shows the automatic mode and lets the author restore it after choosing a fixed mode', async () => {
@@ -531,23 +645,29 @@ describe('CourseManagePage', () => {
         },
     );
 
-    it('refuses chapters that would take the course over the size limit', async () => {
+    it('skips an oversized pasted chapter and imports its neighbours into the selected section', async () => {
         await openPage();
-
         fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
-        const dialog = screen.getByRole('dialog');
-        fireEvent.change(within(dialog).getByRole('textbox', { name: 'PGN' }), {
-            target: {
-                value: `[White "Long"]\n[Black "Comment"]\n\n1. e4 { ${'x'.repeat(450_000)} } e5 *`,
-            },
+        const dialog = within(screen.getByRole('dialog'));
+        const games = [
+            '[ChapterName "Before"]\n\n1. d4 *',
+            `[ChapterName "Long comment"]\n\n1. e4 { ${'x'.repeat(450_000)} } *`,
+            '[ChapterName "After"]\n\n1. c4 *',
+        ];
+        fireEvent.change(dialog.getByRole('textbox', { name: 'PGN' }), {
+            target: { value: games.join('\n\n') },
         });
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Add 1 chapter' }));
-
-        const refusal = await within(dialog).findByTestId('add-too-large');
-        expect(refusal.textContent).toMatch(/400 KB/);
-        expect(refusal.textContent).toMatch(/Long vs Comment/);
-        expect(refusal.textContent).toMatch(/another course/);
-        expect(screen.queryByText('Long vs Comment')).toBeNull();
+        const preview = await dialog.findByTestId('add-import-preview');
+        expect(preview).toHaveTextContent(/Will be skipped.*Long comment.*451 KB/);
+        expect(preview).toHaveTextContent(/shorten its comments or split the study chapter/i);
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 2 chapters' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        await done();
+        expect(
+            stored()
+                .sections.at(-1)
+                ?.items.map((item) => item.title),
+        ).toEqual(['Problem 4', 'Before', 'After']);
     });
 
     it('shows a save that fails and keeps the change', async () => {

@@ -58,6 +58,7 @@ function failing(error: unknown): CourseApi {
     return {
         getCourse: vi.fn(reject),
         setCourse: vi.fn(reject),
+        listCourses: vi.fn(reject),
         deleteCourse: vi.fn(reject),
         listMemberCoursePage: vi.fn(reject),
     };
@@ -285,6 +286,49 @@ describe('listMember', () => {
         const error = axiosError();
 
         expect(await httpCourseGateway(failing(error)).listMember()).toEqual({
+            kind: 'unavailable',
+            error,
+        });
+    });
+});
+
+describe('listImportCourses', () => {
+    it('includes every part owned by the source member when an admin imports for them', async () => {
+        const server = createFakeCourseServer({ pageSize: 1 });
+        server.seed(memberCourse({ id: 'a', owner: 'another', name: 'Separate course' }));
+        server.seed(memberCourse({ id: 'b', name: 'Openings' }));
+        server.seed(memberCourse({ id: 'c', name: 'Openings (2)' }));
+        const gateway = httpCourseGateway(server.api(() => admin));
+
+        const list = await gateway.listImportCourses(CourseType.Member, memberA.username);
+
+        expect(list.kind === 'ok' && list.courses.map((course) => course.name)).toEqual([
+            'Openings',
+            'Openings (2)',
+        ]);
+    });
+
+    it('includes drafts from every page of the Dojo catalogue for the source owner', async () => {
+        const server = createFakeCourseServer({ pageSize: 1 });
+        server.seed(memberCourse({ type: CourseType.Study, id: 'a', name: 'Openings' }));
+        server.seed(memberCourse({ type: CourseType.Study, id: 'b', owner: 'another' }));
+        server.seed(memberCourse({ type: CourseType.Study, id: 'c', name: 'Openings (2)' }));
+        server.seed(memberCourse({ type: CourseType.Opening, id: 'd', name: 'Different type' }));
+        const gateway = httpCourseGateway(server.api(() => admin));
+
+        const list = await gateway.listImportCourses(CourseType.Study, memberA.username);
+
+        expect(list.kind === 'ok' && list.courses.map((course) => course.name)).toEqual([
+            'Openings',
+            'Openings (2)',
+        ]);
+    });
+
+    it.each([CourseType.Member, CourseType.Study])('reports a failed %s list', async (type) => {
+        const error = axiosError(500);
+        const gateway = httpCourseGateway(failing(error));
+
+        expect(await gateway.listImportCourses(type, memberA.username)).toEqual({
             kind: 'unavailable',
             error,
         });

@@ -65,6 +65,11 @@ vi.mock('next-navigation-guard', () => ({
         mocks.guard = options;
     },
 }));
+vi.mock('@/api/courseApi', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    listMemberCoursePage: (owner?: string, startKey?: string) =>
+        currentApi.listMemberCoursePage(owner, startKey),
+}));
 vi.mock('@/api/Api', () => ({ useApi: () => currentApi }));
 vi.mock('@/auth/Auth', () => ({
     AuthStatus: { Loading: 'Loading', Authenticated: 'Authenticated' },
@@ -295,7 +300,7 @@ describe('Add chapters from My Games', () => {
         expect(mocks.gameRequests.filter((id) => id.startsWith('folder-'))).toHaveLength(4);
     });
 
-    it('keeps the upload refusal visible when a background My Games read finishes', async () => {
+    it('keeps the oversized upload preview visible when a background My Games read finishes', async () => {
         const dialog = await openTab();
         const held = Promise.withResolvers<undefined>();
         mocks.holdGames = held.promise;
@@ -305,14 +310,13 @@ describe('Add chapters from My Games', () => {
         const pgn = '1. e4 { ' + 'x'.repeat(420_000) + ' } e5 *';
         const file = new File([pgn], 'large.pgn');
         fireEvent.change(dialog.getByTestId('add-file'), { target: { files: [file] } });
-        fireEvent.click(await dialog.findByRole('button', { name: 'Add 1 chapter' }));
-        expect(dialog.getByTestId('add-too-large')).toBeVisible();
+        expect(await dialog.findByTestId('add-import-preview')).toBeVisible();
         await act(async () => {
             held.resolve(undefined);
             await held.promise;
         });
-        expect(dialog.getByTestId('add-too-large')).toBeVisible();
-        expect(dialog.getByRole('button', { name: 'Add 1 chapter' })).toBeDisabled();
+        expect(dialog.getByTestId('add-import-preview')).toBeVisible();
+        expect(dialog.getByRole('button', { name: 'Add' })).toBeDisabled();
     });
 
     it('keeps the replacement selection when a deselected game finishes last', async () => {
@@ -461,18 +465,17 @@ describe('Add chapters from My Games', () => {
         ]);
     });
 
-    it('refuses a selection that does not fit one course and names its largest chapters', async () => {
+    it('previews a selection across courses and makes no changes when cancelled', async () => {
         const dialog = await openTab();
         fireEvent.click(dialog.getByRole('checkbox', { name: 'Long vs Comment' }));
         fireEvent.click(dialog.getByRole('checkbox', { name: 'Longer vs Comment' }));
-        fireEvent.click(await dialog.findByRole('button', { name: 'Add 2 chapters' }));
-        const refusal = await dialog.findByTestId('add-too-large');
-        expect(refusal.textContent).toMatch(/400 KB/);
-        expect(refusal.textContent).toMatch(/Longer vs Comment.*Long vs Comment/);
-        expect(refusal.textContent).toMatch(/Check fewer games/);
-        expect(refusal.textContent).not.toMatch(/file/);
+        const preview = await dialog.findByTestId('add-import-preview');
+        expect(preview).toHaveTextContent('My games course (2)');
+        expect(dialog.getByRole('button', { name: 'Import across 2 courses' })).toBeEnabled();
         fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
         await done();
+        const { data } = await currentApi.listMemberCoursePage();
+        expect(data.courses).toHaveLength(1);
         expect(stored()).toEqual([
             ['Model games', ['Existing']],
             ['Endgames', ['Rook ending']],

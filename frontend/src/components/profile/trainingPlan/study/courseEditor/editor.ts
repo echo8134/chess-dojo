@@ -8,7 +8,6 @@
  * Saving, the size guard, conflicts and telling open readers all happen in here. A caller
  * applies ops and reads `getState()`.
  */
-import { CourseApiContextType } from '@/api/courseApi';
 import { Course } from '@/database/course';
 import { User } from '@/database/user';
 import { Chess, EventType, Move, Observer } from '@jackstenglein/chess';
@@ -18,9 +17,11 @@ import {
     AdoptedCourse,
     applyOp,
     COURSE_BYTE_LIMIT,
+    ImportPart,
     largestItems,
     LoggedOp,
     PendingOp,
+    planImport,
     readCourse,
     rebase,
     replayOp,
@@ -28,8 +29,15 @@ import {
     storedBytes,
 } from './courseDoc';
 import { sessionCourseStore, WritableCourseStore } from './courseStore';
-import { FAMILIES, familyOf } from './families';
-import { courseApiOf, CourseGateway, httpCourseGateway, WriteResult } from './gateway';
+import { continuationOf, FAMILIES, familyOf } from './families';
+import {
+    courseApiOf,
+    CourseGateway,
+    EditorCourseApi,
+    httpCourseGateway,
+    ListResult,
+    WriteResult,
+} from './gateway';
 import {
     checkSnapshot,
     ITEM_TAGS,
@@ -46,7 +54,13 @@ import {
     CourseRef,
     CourseSummary,
     EditOp,
+    ImportPlanError,
+    ImportPreview,
+    ImportResult,
+    ImportSection,
     ItemId,
+    ItemSettings,
+    MEMBER_COURSE_LIMIT,
     MoveTexts,
     RebaseReport,
     SaveBlock,
@@ -57,7 +71,7 @@ import {
 
 /** What a UI hands the editor: the course API it already has from `useApi`, and the user. */
 export interface EditorDeps {
-    api: Pick<CourseApiContextType, 'getCourse' | 'setCourse'>;
+    api: EditorCourseApi;
     user: User;
     /** Milliseconds of quiet before an automatic save. Default 2000. */
     autosaveMs?: number;
@@ -119,6 +133,17 @@ export interface CourseEditor {
      * says why. An op that would take the course over the size limit is refused here.
      */
     apply(op: EditOp): ApplyResult;
+
+    /** Fetches the catalogue in which continuations of this course will appear. */
+    listImportCourses(): Promise<ListResult>;
+
+    /** Prepares ordered, size-checked parts without changing or saving any course. */
+    previewImport(
+        sections: ImportSection[],
+        defaults: ItemSettings,
+        untitled: string,
+        courses?: CourseSummary[],
+    ): ImportPreview | { ok: false; error: ImportPlanError };
 
     /**
      * Ties the board of the open item to the draft. While bound, the board's `Chess` owns that
@@ -376,6 +401,7 @@ function createSession(
     options: SessionOptions,
     initial: Course,
     initiallyStored: boolean,
+    imported?: ImportPart,
 ): CourseEditor {
     const ref = { type: initial.type, id: initial.id };
     const rules = FAMILIES[familyOf(initial.type)];
@@ -383,8 +409,8 @@ function createSession(
 
     let base = initial;
     let stored = initiallyStored;
-    let pending: PendingOp[] = [];
-    let doc: AdoptedCourse = adopt(base);
+    let pending: PendingOp[] = imported?.effects.slice() ?? [];
+    let doc: AdoptedCourse = imported?.course ?? adopt(base);
     let phase: Phase = { kind: 'idle', doubt: false };
     let epoch = 0;
     let report = NO_REPORT;
@@ -808,6 +834,126 @@ function createSession(
             doc = result.course;
             edited();
             return { ok: true, created: result.created };
+        },
+
+        listImportCourses: () => env.gateway.listImportCourses(doc.type, doc.owner),
+
+        previewImport(sections, defaults, untitled, courses) {
+            const original = doc;
+            const source = { ...doc, ...rules.completed(doc) };
+            const continuation = courses && continuationOf(source, courses);
+            const plan = planImport(
+                source,
+                sections,
+                defaults,
+                untitled,
+                env.mint,
+                continuation && ((number) => adopt(continuation(number, env.mint.courseSuffix()))),
+            );
+            if (!plan.ok) return plan;
+            const first = plan.parts[0];
+            const parts = plan.parts.filter((part) => part.effects.length > 0);
+            const split = parts.some((part) => part !== first);
+            if (split) {
+                if (courses && familyOf(source.type) === 'personal' && !options.user.isAdmin) {
+                    const listed = courses.some((course) => course.ref.id === source.id);
+                    const owned = courses.length + (stored && !listed ? 1 : 0);
+                    const creating = parts.filter(
+                        (part) => part !== first || (!stored && !listed),
+                    ).length;
+                    if (owned + creating > MEMBER_COURSE_LIMIT)
+                        return {
+                            ok: false,
+                            error: {
+                                kind: 'courseLimit',
+                                owned,
+                                creating,
+                                limit: MEMBER_COURSE_LIMIT,
+                            },
+                        };
+                }
+                for (const part of parts) {
+                    const problems = rules.problems(part.course);
+                    if (problems.length) {
+                        return {
+                            ok: false,
+                            error: { kind: 'invalid', message: problems.join(' ') },
+                        };
+                    }
+                }
+            }
+
+            const canImport = parts.length > 0;
+            let applied = false;
+            let next = 0;
+            let uncertain = false;
+            let sibling: CourseEditor | undefined;
+            let inFlight: Promise<ImportResult> | undefined;
+            const success = { ok: true as const, items: first.items };
+
+            function applyFirst(): ImportResult {
+                if (applied) return success;
+                pullBoard();
+                if (doc !== original) return { ok: false, kind: 'stale' };
+                applied = true;
+                if (first.effects.length) {
+                    pending.push(...first.effects);
+                    doc = first.course;
+                    edited();
+                }
+                return success;
+            }
+
+            const saveParts = async (): Promise<ImportResult> => {
+                const result = applyFirst();
+                if (!result.ok) return result;
+                while (next < parts.length) {
+                    const part = parts[next];
+                    if (part !== first && !sibling) {
+                        sibling = createSession(env, options, part.base, false, part);
+                    }
+                    const save = await (sibling ?? editor).flush();
+                    if (save.status !== 'saved') {
+                        // A 4xx has ended that session's attempts. Retrying uses the original ID and edits.
+                        if (sibling && save.status === 'blocked') sibling = undefined;
+                        uncertain ||=
+                            save.status === 'failed' ||
+                            (save.status === 'conflict' && save.uncertain);
+                        return {
+                            ok: false,
+                            kind: 'save',
+                            part: part.course.name,
+                            partIndex: next,
+                            uncertain,
+                            save,
+                        };
+                    }
+                    next++;
+                    uncertain = false;
+                    sibling = undefined;
+                }
+                return success;
+            };
+
+            return {
+                ok: true,
+                canImport,
+                skipped: plan.skipped,
+                parts: parts.map(({ course, items }) => ({
+                    ref: { type: course.type, id: course.id },
+                    name: course.name,
+                    count: items.length,
+                })),
+                confirm() {
+                    if (!split) return applyFirst();
+                    inFlight ??= Promise.resolve()
+                        .then(saveParts)
+                        .finally(() => {
+                            inFlight = undefined;
+                        });
+                    return inFlight;
+                },
+            };
         },
 
         bindBoard(item, chess) {
