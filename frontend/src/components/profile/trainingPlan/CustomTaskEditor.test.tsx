@@ -1,6 +1,7 @@
+import type { MultipleSelectChipProps } from '@/components/ui/MultipleSelectChip';
 import { Course, CourseStatus, CourseType } from '@/database/course';
 import { CustomTask, RequirementCategory, ScoreboardDisplay } from '@/database/requirement';
-import { SubscriptionStatus } from '@/database/user';
+import { ALL_COHORTS, SubscriptionStatus } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { Directory } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -112,7 +113,24 @@ vi.mock('@/analytics/events', () => ({
 }));
 
 vi.mock('@/components/ui/CohortSelect', () => ({
-    CohortSelect: () => null,
+    CohortSelect: ({ label, selected, setSelected, helperText }: MultipleSelectChipProps) => (
+        <>
+            <label>
+                {label}
+                <select
+                    value={selected[0] ?? ''}
+                    onChange={(event) =>
+                        setSelected(event.target.value ? [event.target.value] : [])
+                    }
+                >
+                    <option value=''>None</option>
+                    <option value={ALL_COHORTS}>All Cohorts</option>
+                    <option value='1500-1600'>1500-1600</option>
+                </select>
+            </label>
+            <span>{helperText}</span>
+        </>
+    ),
 }));
 
 describe('CustomTaskEditor', () => {
@@ -130,6 +148,71 @@ describe('CustomTaskEditor', () => {
 
     afterEach(() => {
         cleanup();
+    });
+
+    it('clears the required-name error when the name becomes nonblank', () => {
+        renderWithIntl(
+            <CustomTaskEditor open onClose={vi.fn()} initialCategory={RequirementCategory.Games} />,
+        );
+        const name = screen.getByRole('textbox', { name: /Task Name/ });
+        const message = 'This field is required and must be non-empty';
+
+        expect(screen.queryByText(message)).toBeNull();
+        fireEvent.click(screen.getByTestId('custom-task-submit-button'));
+        fireEvent.change(name, { target: { value: '  ' } });
+        expect(screen.getByText(message)).toBeTruthy();
+
+        fireEvent.change(name, { target: { value: 'Review games' } });
+        expect(screen.queryByText(message)).toBeNull();
+        expect(mocks.api.updateUser).not.toHaveBeenCalled();
+    });
+
+    it('clears the goal and starting point errors as each value becomes valid', () => {
+        renderWithIntl(
+            <CustomTaskEditor open onClose={vi.fn()} initialCategory={RequirementCategory.Games} />,
+        );
+        const goal = screen.getByRole('textbox', { name: 'Goal (Optional)' });
+        const start = screen.getByRole('textbox', { name: /Starting Point/ });
+        fireEvent.change(start, { target: { value: '5' } });
+        fireEvent.change(goal, { target: { value: '-1' } });
+        fireEvent.click(screen.getByTestId('custom-task-submit-button'));
+        expect(screen.getByText('Must be a positive integer or empty')).toBeTruthy();
+        expect(screen.getByText('Must be less than Goal')).toBeTruthy();
+
+        fireEvent.change(goal, { target: { value: '4' } });
+        expect(screen.queryByText('Must be a positive integer or empty')).toBeNull();
+        expect(screen.getByText('Must be less than Goal')).toBeTruthy();
+        fireEvent.change(goal, { target: { value: '6' } });
+        expect(screen.queryByText('Must be less than Goal')).toBeNull();
+        expect(screen.getByText('This field is required and must be non-empty')).toBeTruthy();
+    });
+
+    it('clears the custom goal type error when its description is filled', () => {
+        renderWithIntl(
+            <CustomTaskEditor open onClose={vi.fn()} initialCategory={RequirementCategory.Games} />,
+        );
+        fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Goal Type' }));
+        fireEvent.click(screen.getByRole('option', { name: 'Other' }));
+        fireEvent.click(screen.getByTestId('custom-task-submit-button'));
+        expect(screen.getByText('This field is required')).toBeTruthy();
+
+        fireEvent.change(screen.getByRole('textbox', { name: 'Other Goal Type' }), {
+            target: { value: 'Endgames' },
+        });
+        expect(screen.queryByText('This field is required')).toBeNull();
+    });
+
+    it('clears the cohort error when a cohort is selected', () => {
+        renderWithIntl(
+            <CustomTaskEditor open onClose={vi.fn()} initialCategory={RequirementCategory.Games} />,
+        );
+        const cohorts = screen.getByRole('combobox', { name: 'Cohorts' });
+        fireEvent.change(cohorts, { target: { value: '' } });
+        fireEvent.click(screen.getByTestId('custom-task-submit-button'));
+        expect(screen.getByText('At least one cohort is required')).toBeTruthy();
+
+        fireEvent.change(cohorts, { target: { value: '1500-1600' } });
+        expect(screen.queryByText('At least one cohort is required')).toBeNull();
     });
 
     it('keeps the study material when another field is edited', async () => {

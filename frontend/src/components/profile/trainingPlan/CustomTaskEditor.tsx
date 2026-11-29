@@ -161,7 +161,7 @@ const CustomTaskEditor: React.FC<CustomTaskEditorProps> = ({
     const [courses, setCourses] = useState<Course[]>([]);
     const materialRequest = useRequest();
 
-    const [errors, setErrors] = useState<Record<string, string>>({});
+    const [showErrors, setShowErrors] = useState(false);
 
     const username = user?.username;
     const { onFailure: onMaterialFailure } = materialRequest;
@@ -226,7 +226,9 @@ const CustomTaskEditor: React.FC<CustomTaskEditorProps> = ({
         setMaterial(option?.material);
     };
 
-    const onCreate = () => {
+    const startCountInt = Number(startCount || '0');
+    const countInt = Number(count || '0');
+    const validate = () => {
         const newErrors: Record<string, string> = {};
         if (name.trim() === '') {
             newErrors.name = t('nameRequired');
@@ -234,11 +236,9 @@ const CustomTaskEditor: React.FC<CustomTaskEditorProps> = ({
         if (cohorts.length === 0) {
             newErrors.cohorts = t('cohortsRequired');
         }
-        const startCountInt = Number(startCount || '0');
         if (!Number.isInteger(startCountInt) || startCountInt < 0) {
             newErrors.startCount = t('startCountPositive');
         }
-        const countInt = Number(count || '0');
         if (!Number.isInteger(countInt) || countInt < 0) {
             newErrors.count = t('countPositive');
         }
@@ -248,9 +248,14 @@ const CustomTaskEditor: React.FC<CustomTaskEditorProps> = ({
         if (countType === OTHER_COUNT_TYPE && otherType.trim() === '') {
             newErrors.otherType = t('otherTypeRequired');
         }
-        setErrors(newErrors);
+        return newErrors;
+    };
 
-        if (Object.values(newErrors).length > 0) {
+    const errors = showErrors ? validate() : {};
+    const onCreate = () => {
+        const invalid = Object.keys(validate()).length > 0;
+        setShowErrors(invalid);
+        if (invalid) {
             return;
         }
 
@@ -437,6 +442,8 @@ const CustomTaskEditor: React.FC<CustomTaskEditorProps> = ({
                         <TextField
                             label={t('otherGoalType')}
                             value={otherType}
+                            error={!!errors.otherType}
+                            helperText={errors.otherType}
                             onChange={(e) => setOtherType(e.target.value)}
                             fullWidth
                         />
