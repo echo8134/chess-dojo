@@ -329,7 +329,7 @@ describe('dayEntry on the same local calendar day', () => {
     const thisMorning = entry('e2', '2026-10-24T13:01:00+09:00');
     const lastNight = entry('e1', '2026-10-24T03:59:00Z');
 
-    it('picks the newest entry of the task with items, skipping other tasks and time-only entries', () => {
+    it('picks the newest Reader entry of the task, skipping other tasks and manual entries', () => {
         const entries = [
             entry('e5', '2026-10-25T03:20:00Z', { requirementId: 'other' }),
             entry('e4', '2026-10-25T03:10:00Z', { studyInfo: undefined }),
@@ -358,12 +358,17 @@ describe('dayEntry on the same local calendar day', () => {
         expect(dayEntry([tonight, thisMorning], 't', now)?.id).toBe('e3');
     });
 
-    it('is undefined when today has no entry with items', () => {
+    it('is undefined when today has no Reader entry', () => {
         expect(dayEntry([lastNight], 't', now)).toBeUndefined();
         expect(dayEntry([entry('e6', '2026-10-25T04:01:00Z')], 't', now)).toBeUndefined();
-        expect(
-            dayEntry([entry('e7', '2026-10-25T03:00:00Z', { studyInfo: { items: [] } })], 't', now),
-        ).toBeUndefined();
+    });
+
+    it('reuses a saved Reader entry when the server omits its empty items list', () => {
+        const empty = entry('e7', '2026-10-25T03:00:00Z', { studyInfo: { lastMark: 'undone' } });
+        expect(dayEntry([empty], 't', now)).toEqual({
+            ...empty,
+            studyInfo: { items: [], lastMark: 'undone' },
+        });
     });
 
     it('falls back to createdAt when the entry has no date', () => {
@@ -397,7 +402,7 @@ describe('editDayEntry', () => {
 
     it('adds an item and its minutes and scores the count against the entry start', () => {
         const edit = editDayEntry(entry, {
-            items: [studied('k1', 7), studied('k2', 5, at)],
+            studyInfo: { items: [studied('k1', 7), studied('k2', 5, at)] },
             newCount: 312,
             minutes: 5,
             task: polgarM2,
@@ -426,20 +431,24 @@ describe('editDayEntry', () => {
         });
     });
 
-    it('drops the study info when the last item leaves and keeps the minutes', () => {
-        const edit = editDayEntry(entry, {
-            items: [],
-            newCount: 310,
-            minutes: 0,
-            task: polgarM2,
-            cohort: '1000-1100',
-            progress,
-            at,
-        });
-        expect(edit.entry).toEqual({
+    it('keeps the same entry and minutes available for another mark after the last item leaves', () => {
+        const edit = editDayEntry(
+            { ...entry, createdAt: at },
+            {
+                studyInfo: { items: [], lastMark: 'undone' },
+                newCount: 310,
+                minutes: 0,
+                task: polgarM2,
+                cohort: '1000-1100',
+                progress,
+                at,
+            },
+        );
+        expect(dayEntry([edit.entry], 'r', DateTime.fromISO(at))).toEqual({
             owner: 'student',
             id: '2026-10-24_e1',
             requirementId: 'r',
+            createdAt: at,
             cohort: '1000-1100',
             previousCount: 310,
             newCount: 310,
@@ -447,8 +456,8 @@ describe('editDayEntry', () => {
             totalDojoPoints: 4,
             minutesSpent: 7,
             totalMinutesSpent: 37,
+            studyInfo: { items: [], lastMark: 'undone' },
         });
-        expect(edit.entry).not.toHaveProperty('studyInfo');
         expect(edit.progress).toEqual({
             requirementId: 'r',
             counts: { ALL_COHORTS: 310 },
@@ -459,7 +468,7 @@ describe('editDayEntry', () => {
 
     it('keys a per-cohort task by its cohort, and gives a custom task no points', () => {
         const perCohort = editDayEntry(entry, {
-            items: [studied('k1', 7)],
+            studyInfo: { items: [studied('k1', 7)] },
             newCount: 312,
             minutes: 0,
             task: requirement({ ...polgarM2, numberOfCohorts: -1 }),
@@ -476,7 +485,7 @@ describe('editDayEntry', () => {
         expect(perCohort.entry).toMatchObject({ dojoPoints: 2, totalDojoPoints: 6 });
 
         const custom = editDayEntry(entry, {
-            items: [studied('k1', 7)],
+            studyInfo: { items: [studied('k1', 7)] },
             newCount: 4,
             minutes: 3,
             task: customTask,

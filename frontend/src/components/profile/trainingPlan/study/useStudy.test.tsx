@@ -138,6 +138,13 @@ const silmanPart1 = {
     progressBarSuffix: ' Pages',
 } as Requirement;
 
+const yearly = {
+    ...task,
+    id: 'yearly',
+    scoreboardDisplay: ScoreboardDisplay.Yearly,
+    progressBarSuffix: '',
+};
+
 /** A set read from a folder of the member's own games. */
 const folderTask = {
     ...task,
@@ -188,6 +195,7 @@ const mocks = vi.hoisted(() => ({
         getDirectory: vi.fn(),
         listGamesByOwner: vi.fn(),
         listUserTimeline: vi.fn(),
+        getNewsfeedItem: vi.fn(),
         getGame: vi.fn(),
         createGame: vi.fn(),
         updateGame: vi.fn(),
@@ -230,7 +238,7 @@ vi.mock('@/auth/Auth', () => ({
 }));
 vi.mock('@/api/cache/requirements', () => ({
     useRequirements: () => ({
-        requirements: [task, polgar, silman, silmanPart1, folderTask],
+        requirements: [task, polgar, silman, silmanPart1, folderTask, yearly],
         request: { isSent: () => true, isLoading: () => false },
     }),
 }));
@@ -492,9 +500,13 @@ describe('useStudy: book, current item and done marks', () => {
     it('collects done marks across timeline pages and from a new entry at once', async () => {
         const entry = (key: string, requirementId = 'task-1') =>
             ({ requirementId, studyInfo: { items: [studied(key)] } }) as TimelineEntry;
-        mocks.api.listUserTimeline
-            .mockResolvedValueOnce({ entries: [entry(KEY_A)], lastEvaluatedKey: 'page-2' })
-            .mockResolvedValueOnce({ entries: [entry(KEY_B, 'other')], lastEvaluatedKey: '' });
+        mocks.api.listUserTimeline.mockImplementation((_owner: string, startKey?: string) =>
+            Promise.resolve(
+                startKey === 'page-2'
+                    ? { entries: [entry(KEY_B, 'other')], lastEvaluatedKey: '' }
+                    : { entries: [entry(KEY_A)], lastEvaluatedKey: 'page-2' },
+            ),
+        );
         mocks.api.updateUserProgress.mockResolvedValue({
             data: { user: mocks.user, timelineEntry: { id: 'e', requirementId: 'task-1' } },
         });
@@ -1494,52 +1506,85 @@ describe('useStudy: marking an item without the dialog', () => {
         minutesSpent: { '1500-1600': minutes },
         updatedAt: '',
     });
-    /**
-     * Answers like the deployed backend, which drops studyInfo from the entry. The points are
-     * Polgar's, one per exercise past its start of 6.
-     */
-    const answer = (posted: UpdateUserProgressRequest) =>
-        Promise.resolve({
-            data: {
-                user: {
-                    ...mocks.user,
-                    progress: {
-                        [posted.requirementId]: progressAt(
-                            posted.newCount,
-                            posted.requirementId,
-                            30 + posted.incrementalMinutesSpent,
-                        ),
-                    },
-                },
-                timelineEntry: {
-                    owner: 'student',
-                    id: 'entry-1',
-                    requirementId: posted.requirementId,
-                    cohort: posted.cohort,
-                    previousCount: posted.previousCount,
-                    newCount: posted.newCount,
-                    dojoPoints: posted.newCount - posted.previousCount,
-                    totalDojoPoints: posted.newCount - 6,
-                    minutesSpent: posted.incrementalMinutesSpent,
-                    totalMinutesSpent: 30 + posted.incrementalMinutesSpent,
-                    date: posted.date?.toUTC().toISO(),
-                    createdAt: NOW_ISO,
-                },
+    let timeline: Partial<TimelineEntry>[];
+    beforeEach(() => {
+        timeline = [];
+        mocks.api.listUserTimeline.mockImplementation(() =>
+            Promise.resolve({ entries: [...timeline], lastEvaluatedKey: '' }),
+        );
+        mocks.updateUser.mockImplementation(
+            ({ progress }: { progress: Record<string, RequirementProgress> }) => {
+                mocks.user = { ...mocks.user, progress };
             },
-        });
-    /** A server whose stored progress follows every write and is read back by the next mark. */
+        );
+    });
+
+    // The create response can omit studyInfo. The next read sees the record saved by the writer.
+    const answer = (posted: UpdateUserProgressRequest) => {
+        const entry = {
+            owner: 'student',
+            id: `entry-${timeline.length + 1}`,
+            requirementId: posted.requirementId,
+            cohort: posted.cohort,
+            previousCount: posted.previousCount,
+            newCount: posted.newCount,
+            dojoPoints: posted.newCount - posted.previousCount,
+            totalDojoPoints: posted.newCount - 6,
+            minutesSpent: posted.incrementalMinutesSpent,
+            totalMinutesSpent: 30 + posted.incrementalMinutesSpent,
+            date: posted.date?.toJSDate().toISOString(),
+            createdAt: NOW_ISO,
+        };
+        timeline = [...timeline, { ...entry, studyInfo: posted.studyInfo }];
+        mocks.user = {
+            ...mocks.user,
+            progress: {
+                [posted.requirementId]: progressAt(
+                    posted.newCount,
+                    posted.requirementId,
+                    entry.totalMinutesSpent,
+                ),
+            },
+        };
+        return Promise.resolve({ data: { user: mocks.user, timelineEntry: entry } });
+    };
+
+    const saveDay = (req: UpdateUserTimelineRequest) => {
+        timeline = timeline.map(
+            (entry) => req.updated.find((edit) => edit.id === entry.id) ?? entry,
+        );
+        mocks.user = { ...mocks.user, progress: { [req.requirementId]: req.progress } };
+        return Promise.resolve({ data: mocks.user });
+    };
+
     const liveServer = (count = 10) => {
         let stored: RequirementProgress = progressAt(count);
+        mocks.user = { ...mocks.user, progress: { polgar: stored, ...mocks.user.progress } };
         mocks.api.getUser.mockImplementation(() =>
             Promise.resolve({ data: { ...mocks.user, progress: { polgar: stored } } }),
         );
         mocks.api.updateUserProgress.mockImplementation((posted: UpdateUserProgressRequest) => {
-            stored = progressAt(posted.newCount, 'polgar', 30 + posted.incrementalMinutesSpent);
+            stored = progressAt(
+                posted.newCount,
+                posted.requirementId,
+                30 + posted.incrementalMinutesSpent,
+            );
             return answer(posted);
         });
         mocks.api.updateUserTimeline.mockImplementation((req: UpdateUserTimelineRequest) => {
             stored = req.progress;
-            return Promise.resolve({ data: { ...mocks.user, progress: { polgar: req.progress } } });
+            return saveDay(req);
+        });
+    };
+
+    const paginateTimeline = (pageSize: number) => {
+        mocks.api.listUserTimeline.mockImplementation((_owner: string, cursor = '0') => {
+            const start = Number(cursor);
+            const end = start + pageSize;
+            return Promise.resolve({
+                entries: timeline.slice(start, end),
+                lastEvaluatedKey: end < timeline.length ? String(end) : '',
+            });
         });
     };
 
@@ -1563,7 +1608,10 @@ describe('useStudy: marking an item without the dialog', () => {
             incrementalMinutesSpent: 7,
             date: NOW_ISO,
             notes: '',
-            studyInfo: { items: [{ key: item.key, name: item.name, minutes: 7, at: NOW_ISO }] },
+            studyInfo: {
+                items: [{ key: item.key, name: item.name, minutes: 7, at: NOW_ISO }],
+                lastMark: 'counted',
+            },
         });
         expect(study().session?.done.has(item.key)).toBe(true);
         expect(study().session?.canUndo).toBe(true);
@@ -1612,7 +1660,7 @@ describe('useStudy: marking an item without the dialog', () => {
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 479)) };
         liveServer();
         const { study } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         await act(() => study().session?.markItemDone(first));
         expect(setClock.mock.calls).toEqual([[running('polgar', 59)]]);
         expect(study().session?.timer).toEqual({ kind: 'attached', pausedBy: 'nobody' });
@@ -1639,7 +1687,9 @@ describe('useStudy: marking an item without the dialog', () => {
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 479)) };
         liveServer();
         const { study, rerender } = await ready(null, POLGAR_SOURCE);
-        const [first, second, third] = study().book.chapters[0].items;
+        const chapters = study().book.chapters[0].items;
+        const [first, second] = chapters.slice(4);
+        const third = chapters[0];
         await act(() => study().session?.markItemDone(first, { stop: true }));
         expect(setClock.mock.calls).toEqual([[paused('polgar', 59)]]);
 
@@ -1672,7 +1722,7 @@ describe('useStudy: marking an item without the dialog', () => {
             release.promise.then(() => answer(posted)),
         );
         const { study, rerender } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         let marked = false;
         act(() => {
             void study()
@@ -1700,9 +1750,7 @@ describe('useStudy: marking an item without the dialog', () => {
         liveServer();
         const release = deferred<undefined>();
         mocks.api.updateUserTimeline.mockImplementation((req: UpdateUserTimelineRequest) =>
-            release.promise.then(() => ({
-                data: { ...mocks.user, progress: { polgar: req.progress } },
-            })),
+            release.promise.then(() => saveDay(req)),
         );
         const { study, rerender } = await ready(null, POLGAR_SOURCE);
         const item = study().current;
@@ -1732,7 +1780,7 @@ describe('useStudy: marking an item without the dialog', () => {
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 420)) };
         liveServer();
         const { study } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         await act(() => study().session?.markItemDone(first));
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 330)) };
         await act(() => study().session?.markItemDone(second));
@@ -1766,6 +1814,7 @@ describe('useStudy: marking an item without the dialog', () => {
                             { key: first.key, name: first.name, minutes: 7, at: NOW_ISO },
                             { key: second.key, name: second.name, minutes: 5, at: NOW_ISO },
                         ],
+                        lastMark: 'counted',
                     },
                 },
             ],
@@ -1832,10 +1881,138 @@ describe('useStudy: marking an item without the dialog', () => {
         expect(study().session?.done.has(item.key)).toBe(true);
     });
 
+    it.each([
+        { pageSize: 4, refreshPages: 1 },
+        { pageSize: 2, refreshPages: 2 },
+    ])(
+        'refreshes $refreshPages timeline page(s) per solve with a $pageSize-row page',
+        async ({ pageSize, refreshPages }) => {
+            Settings.defaultZone = 'Europe/Amsterdam';
+            liveServer(6);
+            const historicalProblem = 'course:STUDY/p1/p1-m5/0';
+            const row = (id: string, date: string) => ({
+                id,
+                date,
+                createdAt: date,
+                requirementId: 'other',
+            });
+            const atMidnight = row('2026-10-23_a', '2026-10-23T22:00:00Z');
+            timeline = [
+                row('2026-10-24_a', NOW_ISO),
+                row('2026-10-23_f', '2026-10-23T21:59:59Z'),
+                {
+                    ...atMidnight,
+                    requirementId: 'polgar',
+                    studyInfo: { lastMark: 'undone' },
+                    previousCount: 6,
+                    newCount: 6,
+                    minutesSpent: 1,
+                    totalMinutesSpent: 30,
+                },
+                ...Array.from({ length: 32 }, (_, i) => {
+                    const date = NOW.minus({ days: i + 2 })
+                        .toJSDate()
+                        .toISOString();
+                    return row(`${date.slice(0, 10)}_a`, date);
+                }),
+                {
+                    ...row('2026-01-01_a', '2026-01-01T12:00:00Z'),
+                    requirementId: 'polgar',
+                    studyInfo: { items: [studied(historicalProblem)] },
+                },
+            ];
+            paginateTimeline(pageSize);
+
+            const { study } = await ready(null, POLGAR_SOURCE);
+            expect(study().session?.done.has(historicalProblem)).toBe(true);
+            expect(mocks.api.listUserTimeline).toHaveBeenCalledTimes(timeline.length / pageSize);
+            mocks.api.listUserTimeline.mockClear();
+            timeline[2] = { ...timeline[2], notes: 'Updated after the Reader opened' };
+
+            await act(() => study().session?.markItemDone(study().current));
+            expect(mocks.api.listUserTimeline).toHaveBeenCalledTimes(refreshPages);
+            expect(mocks.api.updateUserTimeline.mock.lastCall?.[0]).toMatchObject({
+                updated: [{ id: atMidnight.id, notes: 'Updated after the Reader opened' }],
+            });
+            expect(study().session?.done.has(historicalProblem)).toBe(true);
+        },
+    );
+
+    it('refreshes a historical entry moved to today without rereading the intervening pages', async () => {
+        liveServer(6);
+        const oldId = '2026-01-01_a';
+        timeline = [
+            { id: '2026-10-23_a', date: '2026-10-23T12:00:00Z' },
+            { id: '2026-09-01_a', date: '2026-09-01T12:00:00Z' },
+            {
+                id: oldId,
+                date: NOW_ISO,
+                createdAt: '2026-01-01T12:00:00Z',
+                requirementId: 'polgar',
+                studyInfo: { lastMark: 'undone' },
+                previousCount: 6,
+                newCount: 6,
+                minutesSpent: 2,
+                totalMinutesSpent: 30,
+            },
+        ];
+        paginateTimeline(1);
+        mocks.api.getNewsfeedItem.mockImplementation((_owner: string, id: string) =>
+            Promise.resolve({ data: timeline.find((entry) => entry.id === id) }),
+        );
+        const { study } = await ready(null, POLGAR_SOURCE);
+        expect(mocks.api.listUserTimeline).toHaveBeenCalledTimes(3);
+        mocks.api.listUserTimeline.mockClear();
+        const reactions = {
+            coach: {
+                username: 'coach',
+                displayName: 'Coach',
+                cohort: '2000-2100',
+                updatedAt: NOW_ISO,
+                types: ['like'],
+            },
+        };
+        timeline[2] = { ...timeline[2], reactions };
+
+        await act(() => study().session?.markItemDone(study().current));
+        expect(mocks.api.listUserTimeline).toHaveBeenCalledTimes(1);
+        expect(mocks.api.getNewsfeedItem).toHaveBeenCalledWith('student', oldId);
+        expect(mocks.api.updateUserTimeline.mock.lastCall?.[0]).toMatchObject({
+            updated: [{ id: oldId, reactions }],
+        });
+    });
+
+    it('recovers the Yearly count before marking when the initial history load failed', async () => {
+        timeline = [
+            { id: '2026-10-23_a', date: '2026-10-23T12:00:00Z', requirementId: 'other' },
+            {
+                id: '2026-07-01_a',
+                date: '2026-07-01T12:00:00Z',
+                requirementId: yearly.id,
+                previousCount: 0,
+                newCount: 4,
+            },
+        ];
+        paginateTimeline(1);
+        mocks.api.listUserTimeline
+            .mockResolvedValueOnce({ entries: [timeline[0]], lastEvaluatedKey: '1' })
+            .mockRejectedValueOnce(new Error('offline'));
+        mocks.api.updateUserProgress.mockImplementation(answer);
+        const { study } = await ready(null, { kind: 'task', taskId: yearly.id });
+        expect(study().session?.historyStatus).toBe('failed');
+
+        await act(() => study().session?.markItemDone(study().current));
+        expect(mocks.api.updateUserProgress.mock.lastCall?.[0]).toMatchObject({
+            previousCount: 4,
+            newCount: 5,
+        });
+        expect(study().session?.currentCount).toBe(5);
+    });
+
     it('starts a new entry on a new day', async () => {
         liveServer();
         const { study } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         await act(() => study().session?.markItemDone(first));
         Settings.now = () => NOW.plus({ days: 1 }).toMillis();
         await act(() => study().session?.markItemDone(second));
@@ -1931,7 +2108,7 @@ describe('useStudy: marking an item without the dialog', () => {
         await waitFor(() => expect(rendered.result.current.status).toBe('ready'));
         const study = () => rendered.result.current as StudyReady;
         act(() => study().setStudyBoardMounted(true));
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         act(() => {
             void study().session?.markItemDone(first);
         });
@@ -2042,7 +2219,7 @@ describe('useStudy: marking an item without the dialog', () => {
         expect(study().session?.done.has(item.key)).toBe(true);
     });
 
-    it('undoes the only mark of the day into a time-only entry, keeping its minutes', async () => {
+    it('keeps the minutes on the same entry through Undo, a re-mark and the next chapter', async () => {
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 420)) };
         liveServer();
         const { study } = await ready(null, POLGAR_SOURCE);
@@ -2075,23 +2252,38 @@ describe('useStudy: marking an item without the dialog', () => {
                     totalMinutesSpent: 37,
                     date: NOW_ISO,
                     createdAt: NOW_ISO,
+                    studyInfo: { items: [], lastMark: 'undone' },
                 },
             ],
             deleted: [],
         });
-        const [undo] = mocks.api.updateUserTimeline.mock.calls[0] as [UpdateUserTimelineRequest];
-        expect(undo.updated[0]).not.toHaveProperty('studyInfo');
         expect(setClock).not.toHaveBeenCalled();
         expect(timer.onClear).not.toHaveBeenCalled();
         expect(study().session?.done.has(item.key)).toBe(false);
         expect(study().session?.canUndo).toBe(false);
+
+        const next = study().book.chapters[0].items[5];
+        await act(() => study().session?.markItemDone(item));
+        await act(() => study().session?.markItemDone(next));
+        expect(mocks.api.updateUserProgress).toHaveBeenCalledTimes(1);
+        expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(3);
+        expect(mocks.api.updateUserTimeline.mock.lastCall?.[0]).toMatchObject({
+            updated: [
+                {
+                    id: 'entry-1',
+                    minutesSpent: 7,
+                    newCount: 12,
+                    studyInfo: { items: [{ key: item.key }, { key: next.key }] },
+                },
+            ],
+        });
     });
 
     it('undoes the second mark out of the entry, counting down and keeping both minutes', async () => {
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 420)) };
         liveServer();
         const { study } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         await act(() => study().session?.markItemDone(first));
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 300)) };
         await act(() => study().session?.markItemDone(second));
@@ -2123,6 +2315,7 @@ describe('useStudy: marking an item without the dialog', () => {
                     createdAt: NOW_ISO,
                     studyInfo: {
                         items: [{ key: first.key, name: first.name, minutes: 7, at: NOW_ISO }],
+                        lastMark: 'undone',
                     },
                 },
             ],
@@ -2141,8 +2334,12 @@ describe('useStudy: marking an item without the dialog', () => {
         const { study } = await ready(null, POLGAR_SOURCE);
         const [eleven, twelve] = study().book.chapters[0].items.slice(4);
         expect([eleven.name, twelve.name]).toEqual(['Problem 11', 'Problem 12']);
-        await act(() => study().session?.markItemDone(eleven));
-        await act(() => study().session?.markItemDone(twelve));
+        await act(async () => {
+            await Promise.all([
+                study().session?.markItemDone(eleven),
+                study().session?.markItemDone(twelve),
+            ]);
+        });
         expect(mocks.api.updateUserTimeline.mock.calls[0][0]).toMatchObject({
             updated: [{ previousCount: 11, newCount: 12 }],
         });
@@ -2178,6 +2375,259 @@ describe('useStudy: marking an item without the dialog', () => {
         await waitFor(() => expect(study().session?.canUndo).toBe(true));
     });
 
+    it.each([
+        { initial: 8, afterUndo: 9 },
+        { initial: 11, afterUndo: 12 },
+    ])(
+        'restores only the last mark after reload at count $initial',
+        async ({ initial, afterUndo }) => {
+            mocks.user = { ...mocks.user, progress: { polgar: progressAt(8) } };
+            liveServer(initial);
+            const reader = await ready(null, POLGAR_SOURCE);
+            const [first, second] = reader.study().book.chapters[0].items.slice(4);
+            await act(async () => {
+                await Promise.all([
+                    reader.study().session?.markItemDone(first),
+                    reader.study().session?.markItemDone(second),
+                ]);
+            });
+            reader.unmount();
+
+            const reload = await ready(first.key, POLGAR_SOURCE);
+            expect(reload.study().session?.canUndo).toBe(false);
+            await act(() => reload.study().session?.undoMark(first.key));
+            expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(1);
+            act(() => {
+                reload.study().select(second);
+            });
+            expect(reload.study().session?.canUndo).toBe(true);
+            await act(() => reload.study().session?.undoMark(second.key));
+            const [undone] = mocks.api.updateUserTimeline.mock.calls[1] as [
+                UpdateUserTimelineRequest,
+            ];
+            expect(undone.updated).toMatchObject([
+                {
+                    id: 'entry-1',
+                    newCount: afterUndo,
+                    studyInfo: { items: [{ key: first.key }] },
+                },
+            ]);
+            reload.unmount();
+
+            const after = await ready(first.key, POLGAR_SOURCE);
+            expect(after.study().session?.canUndo).toBe(false);
+            await act(() => after.study().session?.undoMark(first.key));
+            expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(2);
+        },
+    );
+
+    it('refuses Undo when another tab has logged progress since the mark', async () => {
+        liveServer(8);
+        const { study, rerender } = await ready(null, POLGAR_SOURCE);
+        const item = study().current;
+        await act(() => study().session?.markItemDone(item));
+        expect(study().session?.canUndo).toBe(true);
+        mocks.api.getUser.mockResolvedValue({
+            data: { ...mocks.user, progress: { polgar: progressAt(12) } },
+        });
+
+        await act(() => study().session?.undoMark(item.key));
+
+        expect(mocks.api.updateUserTimeline).not.toHaveBeenCalled();
+        rerender();
+        expect(study().session?.canUndo).toBe(false);
+    });
+
+    it('hides Undo after reload when the plan raised the count after the mark', async () => {
+        liveServer(8);
+        const reader = await ready(null, POLGAR_SOURCE);
+        const item = reader.study().current;
+        await act(() => reader.study().session?.markItemDone(item));
+        reader.unmount();
+        timeline = [
+            {
+                ...timeline[0],
+                id: 'manual',
+                previousCount: 9,
+                newCount: 12,
+                minutesSpent: 20,
+                totalMinutesSpent: 50,
+                createdAt: NOW.plus({ minutes: 5 }).toJSDate().toISOString(),
+                studyInfo: undefined,
+            },
+            ...timeline,
+        ];
+        mocks.user = { ...mocks.user, progress: { polgar: progressAt(12, 'polgar', 50) } };
+
+        mocks.api.getUser.mockResolvedValue({ data: mocks.user });
+
+        const { study } = await ready(item.key, POLGAR_SOURCE);
+        expect(study().session?.canUndo).toBe(false);
+        await act(() => study().session?.undoMark(item.key));
+        expect(mocks.api.updateUserTimeline).not.toHaveBeenCalled();
+    });
+
+    it('keeps the older mark ineligible when the server dropped lastMark', async () => {
+        liveServer(8);
+        const reader = await ready(null, POLGAR_SOURCE);
+        const [first, second] = reader.study().book.chapters[0].items.slice(2);
+        await act(() => reader.study().session?.markItemDone(first));
+        await act(() => reader.study().session?.markItemDone(second));
+        await act(() => reader.study().session?.undoMark(second.key));
+        reader.unmount();
+        const [entry] = timeline;
+        expect(entry.studyInfo?.items?.map((item) => item.key)).toEqual([first.key]);
+        timeline = [{ ...entry, studyInfo: { items: entry.studyInfo?.items } }];
+
+        const { study } = await ready(first.key, POLGAR_SOURCE);
+        expect(study().session?.canUndo).toBe(false);
+        await act(() => study().session?.undoMark(first.key));
+        expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(2);
+    });
+
+    it('preserves a time-only row after reload when the server dropped its studyInfo', async () => {
+        liveServer(8);
+        const reader = await ready(null, POLGAR_SOURCE);
+        const item = reader.study().book.chapters[0].items[2];
+        await act(() => reader.study().session?.markItemDone(item));
+        await act(() => reader.study().session?.undoMark(item.key));
+        reader.unmount();
+        const timeOnly = { ...timeline[0], studyInfo: undefined };
+        timeline = [timeOnly];
+
+        const { study } = await ready(item.key, POLGAR_SOURCE);
+        await act(() => study().session?.markItemDone(item));
+        expect(mocks.api.updateUserProgress).toHaveBeenCalledTimes(2);
+        expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(1);
+        expect(timeline[0]).toEqual(timeOnly);
+    });
+
+    it.each([POLGAR_SOURCE, TASK_SOURCE])(
+        'refuses a stale-tab Undo after another tab marked a chapter in $taskId',
+        async (source) => {
+            liveServer(8);
+            const tab = await ready(null, source);
+            const chapters = itemsOf(tab.study().book);
+            const [first, second] = source === POLGAR_SOURCE ? chapters.slice(2) : chapters;
+            await act(() => tab.study().session?.markItemDone(first));
+            const other = await ready(second.key, source);
+            await act(() => other.study().session?.markItemDone(second));
+            expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(1);
+
+            await act(() => tab.study().session?.undoMark(first.key));
+            expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(1);
+            expect(timeline[0].studyInfo?.items?.map((item) => item.key)).toEqual([
+                first.key,
+                second.key,
+            ]);
+        },
+    );
+
+    it('preserves a comment and reaction added after load when marking Done', async () => {
+        liveServer(8);
+        const reader = await ready(null, POLGAR_SOURCE);
+        const [first, second] = reader.study().book.chapters[0].items.slice(2);
+        await act(() => reader.study().session?.markItemDone(first));
+        const comments = [
+            {
+                id: 'comment',
+                owner: 'coach',
+                ownerDisplayName: 'Coach',
+                ownerCohort: '2000-2100',
+                ownerPreviousCohort: '',
+                createdAt: NOW_ISO,
+                updatedAt: NOW_ISO,
+                content: 'Try the other line.',
+            },
+        ];
+        const reactions = {
+            coach: {
+                username: 'coach',
+                displayName: 'Coach',
+                cohort: '2000-2100',
+                updatedAt: NOW_ISO,
+                types: ['like'],
+            },
+        };
+        timeline = [{ ...timeline[0], comments, reactions }];
+
+        await act(() => reader.study().session?.markItemDone(second));
+        expect(timeline[0]).toMatchObject({
+            comments,
+            reactions,
+            studyInfo: { items: [{ key: first.key }, { key: second.key }] },
+        });
+    });
+
+    it("discovers another tab's first mark and keeps it when marking the next chapter", async () => {
+        liveServer(8);
+        const firstTab = await ready(null, POLGAR_SOURCE);
+        const secondTab = await ready(null, POLGAR_SOURCE);
+        const [first, second] = firstTab.study().book.chapters[0].items.slice(2);
+        await act(() => firstTab.study().session?.markItemDone(first));
+        await act(() => secondTab.study().session?.markItemDone(first));
+        expect(mocks.api.updateUserProgress).toHaveBeenCalledTimes(1);
+        expect(mocks.api.updateUserTimeline).not.toHaveBeenCalled();
+
+        await act(() => secondTab.study().session?.markItemDone(second));
+        expect(timeline).toHaveLength(1);
+        expect(timeline[0]).toMatchObject({
+            newCount: 10,
+            studyInfo: { items: [{ key: first.key }, { key: second.key }] },
+        });
+    });
+
+    it('leaves Undo unwritten if the fresh count cannot be read', async () => {
+        liveServer(8);
+        const { study } = await ready(null, POLGAR_SOURCE);
+        const item = study().current;
+        await act(() => study().session?.markItemDone(item));
+        mocks.api.getUser.mockRejectedValue(new Error('offline'));
+
+        await expect(act(() => study().session?.undoMark(item.key))).rejects.toThrow('offline');
+
+        expect(mocks.api.updateUserTimeline).not.toHaveBeenCalled();
+        expect(timeline[0].studyInfo?.items).toHaveLength(1);
+    });
+
+    it('leaves the day and the clock alone when the fresh timeline read fails', async () => {
+        liveServer(8);
+        const { study } = await ready(null, POLGAR_SOURCE);
+        const [first, second] = study().book.chapters[0].items.slice(2);
+        await act(() => study().session?.markItemDone(first));
+        mocks.api.listUserTimeline.mockRejectedValue(new Error('offline'));
+        setClock.mockClear();
+
+        await expect(act(() => study().session?.markItemDone(second))).rejects.toThrow('offline');
+
+        expect(mocks.api.updateUserTimeline).not.toHaveBeenCalled();
+        expect(mocks.api.updateUserProgress).toHaveBeenCalledTimes(1);
+        expect(setClock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { day: 'today', at: NOW_ISO },
+        { day: 'yesterday', at: NOW.minus({ days: 1 }).toISO() },
+    ])('reads a legacy mark from $day without offering Undo', async ({ at }) => {
+        const entry = {
+            id: 'old-record',
+            requirementId: 'task-1',
+            date: at,
+            createdAt: at,
+            previousCount: 4,
+            newCount: 5,
+            minutesSpent: 3,
+            totalMinutesSpent: 14,
+            studyInfo: { itemKey: KEY_A, itemName: 'Master game' },
+        };
+        mocks.api.listUserTimeline.mockResolvedValue({ entries: [entry], lastEvaluatedKey: '' });
+        const { study } = await ready(KEY_A);
+        expect(study().session?.done.has(KEY_A)).toBe(true);
+        expect(study().session?.canUndo).toBe(false);
+        await act(() => study().session?.undoMark(KEY_A));
+        expect(mocks.api.updateUserTimeline).not.toHaveBeenCalled();
+    });
+
     it('posts one mark for an item asked twice while the first is in flight', async () => {
         const release = deferred<undefined>();
         mocks.api.updateUserProgress.mockImplementation((posted: UpdateUserProgressRequest) =>
@@ -2206,14 +2656,16 @@ describe('useStudy: marking an item without the dialog', () => {
 
     it('runs an undo asked during a mark after it, against the entry that mark created', async () => {
         const fresh = { ...mocks.user, progress: { polgar: progressAt(10) } };
-        mocks.api.getUser.mockResolvedValue({ data: fresh });
+        mocks.api.getUser
+            .mockResolvedValueOnce({ data: fresh })
+            .mockImplementation(() => Promise.resolve({ data: mocks.user }));
         const release = deferred<undefined>();
         mocks.api.updateUserProgress.mockImplementation((posted: UpdateUserProgressRequest) =>
             release.promise.then(() => answer(posted)),
         );
-        mocks.api.updateUserTimeline.mockResolvedValue({ data: fresh });
+        mocks.api.updateUserTimeline.mockImplementation(saveDay);
         const { study } = await ready(null, POLGAR_SOURCE);
-        const item = study().current;
+        const item = study().book.chapters[0].items[4];
         act(() => {
             void study().session?.markItemDone(item);
         });
@@ -2252,6 +2704,7 @@ describe('useStudy: marking an item without the dialog', () => {
                     totalMinutesSpent: 30,
                     date: NOW_ISO,
                     createdAt: NOW_ISO,
+                    studyInfo: { items: [], lastMark: 'undone' },
                 },
             ],
             deleted: [],
@@ -2264,12 +2717,10 @@ describe('useStudy: marking an item without the dialog', () => {
         liveServer();
         const release = deferred<undefined>();
         mocks.api.updateUserTimeline.mockImplementation((req: UpdateUserTimelineRequest) =>
-            release.promise.then(() => ({
-                data: { ...mocks.user, progress: { polgar: req.progress } },
-            })),
+            release.promise.then(() => saveDay(req)),
         );
         const { study } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         await act(() => study().session?.markItemDone(first));
         expect(study().session?.canUndo).toBe(true);
         let undone = false;
@@ -2295,8 +2746,9 @@ describe('useStudy: marking an item without the dialog', () => {
     });
 
     it('rejects both callers when the post fails, then posts again on the next attempt', async () => {
+        mocks.user = { ...mocks.user, progress: { polgar: progressAt(10) } };
         mocks.api.getUser.mockResolvedValue({
-            data: { ...mocks.user, progress: { polgar: progressAt(10) } },
+            data: mocks.user,
         });
         const failure = new Error('progress write failed');
         mocks.api.updateUserProgress.mockRejectedValueOnce(failure).mockImplementation(answer);
@@ -2345,12 +2797,10 @@ describe('useStudy: marking an item without the dialog', () => {
         const release = deferred<undefined>();
         mocks.api.updateUserTimeline.mockImplementation((req: UpdateUserTimelineRequest) => {
             stored = req.progress;
-            return release.promise.then(() => ({
-                data: { ...mocks.user, progress: { polgar: req.progress } },
-            }));
+            return release.promise.then(() => saveDay(req));
         });
         const { study } = await ready(null, POLGAR_SOURCE);
-        const [first, second] = study().book.chapters[0].items;
+        const [first, second] = study().book.chapters[0].items.slice(4);
         await act(() => study().session?.markItemDone(first));
         let marked = false;
         act(() => {
@@ -2366,11 +2816,17 @@ describe('useStudy: marking an item without the dialog', () => {
 
         act(() => release.resolve(undefined));
         await waitFor(() => expect(marked).toBe(true));
-        expect(mocks.api.updateUserProgress).toHaveBeenCalledTimes(2);
-        expect(mocks.api.updateUserProgress.mock.calls[1][0]).toMatchObject({
-            studyInfo: { items: [{ key: second.key }] },
-            previousCount: 10,
-            newCount: 11,
+        expect(mocks.api.updateUserProgress).toHaveBeenCalledTimes(1);
+        expect(mocks.api.updateUserTimeline).toHaveBeenCalledTimes(2);
+        expect(mocks.api.updateUserTimeline.mock.calls[1][0]).toMatchObject({
+            updated: [
+                {
+                    id: 'entry-1',
+                    studyInfo: { items: [{ key: second.key }] },
+                    previousCount: 10,
+                    newCount: 11,
+                },
+            ],
         });
         expect(study().session?.done.has(first.key)).toBe(false);
         expect(study().session?.done.has(second.key)).toBe(true);
@@ -2391,6 +2847,7 @@ describe('useStudy: the clock on another task', () => {
             progress: { 'task-1': otherProgress },
             ...toUserFields(paused('task-1', seconds)),
         };
+        mocks.api.getUser.mockImplementation(() => Promise.resolve({ data: mocks.user }));
     };
 
     it('skips the switch when the clock moved elsewhere before the queued post ran', async () => {
@@ -2486,17 +2943,40 @@ describe('useStudy: the clock on another task', () => {
         onOther(1_400);
         const { study } = await ready(null, POLGAR_SOURCE);
 
+        const latest = {
+            ...otherDay,
+            newCount: 6,
+            dojoPoints: 2,
+            totalDojoPoints: 6,
+            minutesSpent: 12,
+            totalMinutesSpent: 32,
+            studyInfo: { items: [studied(KEY_A), studied(KEY_B)], lastMark: 'counted' },
+        };
+        mocks.api.listUserTimeline.mockResolvedValue({ entries: [latest], lastEvaluatedKey: '' });
+        mocks.api.getUser.mockResolvedValue({
+            data: {
+                ...mocks.user,
+                progress: {
+                    'task-1': {
+                        ...otherProgress,
+                        counts: { ALL_COHORTS: 6 },
+                        minutesSpent: { '1500-1600': 32 },
+                    },
+                },
+            },
+        });
+
         await act(() => study().session?.switchTimer());
         expect(mocks.api.updateUserProgress).not.toHaveBeenCalled();
         expect(mocks.api.updateUserTimeline).toHaveBeenCalledWith({
             requirementId: 'task-1',
             progress: {
                 ...otherProgress,
-                counts: { ALL_COHORTS: 5 },
-                minutesSpent: { '1500-1600': 53 },
+                counts: { ALL_COHORTS: 6 },
+                minutesSpent: { '1500-1600': 55 },
                 updatedAt: NOW_ISO,
             },
-            updated: [{ ...otherDay, minutesSpent: 33, totalMinutesSpent: 53 }],
+            updated: [{ ...latest, minutesSpent: 35, totalMinutesSpent: 55 }],
             deleted: [],
         });
         expect(setClock.mock.calls).toEqual([[running('polgar', 0)]]);

@@ -68,12 +68,12 @@ export function doneKeys(entries: TimelineEntry[], taskId: string): Set<string> 
     return keys;
 }
 
-/** A progress entry with at least one item the study page marked in it. */
+/** A Reader entry with its legacy or omitted item list normalized. */
 export type StudyEntry = TimelineEntry & { studyInfo: { items: TimelineStudyItem[] } };
 
 export function studyEntry(entry: TimelineEntry): StudyEntry | undefined {
     const info = entry.studyInfo;
-    if (info?.items?.length) return { ...entry, studyInfo: { items: info.items } };
+    if (info?.items?.length) return { ...entry, studyInfo: { ...info, items: info.items } };
     if (!info || !('itemKey' in info) || !info.itemKey) return undefined;
     const item = {
         key: info.itemKey,
@@ -85,7 +85,7 @@ export function studyEntry(entry: TimelineEntry): StudyEntry | undefined {
 }
 
 /**
- * The entry a mark today grows. It is the latest created of this task's entries with items,
+ * The entry a mark today grows. It is the latest created of this task's Reader entries,
  * dated on the same local calendar day as now. The list's order does not count. The server sorts
  * a day's entries by id, which is random within the day.
  */
@@ -98,10 +98,15 @@ export function dayEntry(
     for (const entry of entries) {
         if (
             entry.requirementId === taskId &&
+            entry.studyInfo &&
             DateTime.fromISO(entry.date || entry.createdAt).hasSame(now, 'day') &&
             (!latest || entry.createdAt > latest.createdAt)
         ) {
-            latest = studyEntry(entry) ?? latest;
+            // After the final Undo, the server omits the empty items list on read.
+            latest = studyEntry(entry) ?? {
+                ...entry,
+                studyInfo: { ...entry.studyInfo, items: [] },
+            };
         }
     }
     return latest;
@@ -120,12 +125,12 @@ export interface DayEdit {
 /**
  * The day's entry and the task's progress after its items change. Points follow the server's
  * rule, the score at the new count less the score at the entry's previous count. A custom task
- * scores nothing. An entry with no items left is time only and drops its study info.
+ * scores nothing. Undo keeps the entry and its minutes after the last item leaves.
  */
 export function editDayEntry(
     entry: TimelineEntry,
     change: {
-        items: TimelineStudyItem[];
+        studyInfo: StudyEntry['studyInfo'];
         newCount: number;
         /** The minutes the change adds to the entry and to the progress. */
         minutes: number;
@@ -136,7 +141,7 @@ export function editDayEntry(
         at: string;
     },
 ): DayEdit {
-    const { items, newCount, minutes, task, cohort, at } = change;
+    const { studyInfo, newCount, minutes, task, cohort, at } = change;
     const key = countKey(task, cohort);
     const base: RequirementProgress = {
         requirementId: task.id,
@@ -155,9 +160,8 @@ export function editDayEntry(
         totalDojoPoints: score(newCount),
         minutesSpent: entry.minutesSpent + minutes,
         totalMinutesSpent: entry.totalMinutesSpent + minutes,
-        studyInfo: { items },
+        studyInfo,
     };
-    if (items.length === 0) delete edited.studyInfo;
     return {
         entry: edited,
         progress: {

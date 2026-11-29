@@ -109,7 +109,13 @@ export interface TimelineStudyItem {
 
 /** The study items a progress entry covers, when the study page posted or edited it. */
 export type TimelineStudyInfo =
-    { items: TimelineStudyItem[] } | { itemKey: string; itemName: string; items?: never };
+    | {
+          /** An empty list can be omitted when the server returns a time-only Reader entry. */
+          items?: TimelineStudyItem[];
+          /** Whether Undo can remove the last item and whether it must reverse a count. */
+          lastMark?: 'counted' | 'uncounted' | 'undone';
+      }
+    | { itemKey: string; itemName: string; items?: never };
 
 /** A reaction on a timeline entry. */
 export interface Reaction {

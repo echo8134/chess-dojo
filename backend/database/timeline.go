@@ -125,6 +125,8 @@ type TimelineGameInfo struct {
 // The study items a progress entry covers, when the study page posted or edited it
 type TimelineStudyInfo struct {
 	Items []TimelineStudyItem `dynamodbav:"items,omitempty" json:"items,omitempty"`
+	// The last mark was counted, uncounted, or already undone.
+	LastMark string `dynamodbav:"lastMark,omitempty" json:"lastMark,omitempty"`
 	// Single-item entries written before daily study records.
 	ItemKey  string `dynamodbav:"itemKey,omitempty" json:"itemKey,omitempty"`
 	ItemName string `dynamodbav:"itemName,omitempty" json:"itemName,omitempty"`

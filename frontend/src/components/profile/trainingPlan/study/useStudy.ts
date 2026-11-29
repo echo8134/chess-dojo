@@ -1,5 +1,5 @@
 import { EventType as AnalyticsEvent, trackEvent } from '@/analytics/events';
-import { useApi } from '@/api/Api';
+import { ApiContextType, useApi } from '@/api/Api';
 import { useRequirements } from '@/api/cache/requirements';
 import { isGame } from '@/api/gameApi';
 import { Request, useRequest } from '@/api/Request';
@@ -20,6 +20,7 @@ import { ALL_COHORTS, User } from '@/database/user';
 import { useNextSearchParams } from '@/hooks/useNextSearchParams';
 import { Chess, Event, EventType } from '@jackstenglein/chess';
 import { GameImportTypes } from '@jackstenglein/chess-dojo-common/src/database/game';
+import { isAxiosError } from 'axios';
 import { DateTime } from 'luxon';
 import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -48,6 +49,7 @@ import {
     planMode,
     pointerDone,
     resolveMode,
+    StudyEntry,
     StudyMode,
     taskCohort,
     taskTitle,
@@ -187,12 +189,21 @@ function sameGame(a: Game, b: Game): boolean {
     return a.cohort === b.cohort && a.id === b.id;
 }
 
-/** What Undo needs to revert a mark. */
-interface LastMark {
-    itemKey: string;
-    entryId: string;
-    /** Whether the mark raised the count. A mark at the target or on a book in pages does not. */
-    counted: boolean;
+function canUndoMark(entry: StudyEntry | undefined, key: string, count: number) {
+    return (
+        entry?.newCount === count &&
+        (entry.studyInfo.lastMark === 'counted' || entry.studyInfo.lastMark === 'uncounted') &&
+        entry.studyInfo.items.at(-1)?.key === key
+    );
+}
+
+async function* timelinePages(api: Pick<ApiContextType, 'listUserTimeline'>, username: string) {
+    let startKey: string | undefined;
+    do {
+        const page = await api.listUserTimeline(username, startKey);
+        yield page;
+        startKey = page.lastEvaluatedKey || undefined;
+    } while (startKey);
 }
 
 /** One material entry, loaded. */
@@ -250,13 +261,7 @@ export function useStudy(
     const [courseVersion, setCourseVersion] = useState(0);
     const [copies, setCopies] = useState<Map<string, GameKey>>();
     const [entries, setEntries] = useState<TimelineEntry[]>([]);
-    // A queued mark grows the entry the mark before it wrote, and state shows that entry only
-    // after a render.
-    const entriesRef = useRef<TimelineEntry[]>([]);
-    const commitEntries = useCallback((update: (prev: TimelineEntry[]) => TimelineEntry[]) => {
-        entriesRef.current = update(entriesRef.current);
-        setEntries(entriesRef.current);
-    }, []);
+    const completeHistory = useRef<TimelineEntry[] | undefined>(undefined);
     const [historyStatus, setHistoryStatus] =
         useState<StudySessionState['historyStatus']>('loading');
     const [current, setCurrent] = useState<StudyItem>();
@@ -266,13 +271,6 @@ export function useStudy(
     const [sessionCopyKey, setSessionCopyKey] = useState<string>();
     const [pendingEdits, setPendingEdits] = useState(false);
     const [overrides, setOverrides] = useState(() => new Map<string, StudyMode['kind']>());
-    const [lastMark, setLastMark] = useState<LastMark>();
-    // A queued undo reads the mark that ran before it, and state shows that mark only after a render.
-    const lastMarkRef = useRef<LastMark | undefined>(undefined);
-    const rememberMark = useCallback((mark: LastMark | undefined) => {
-        lastMarkRef.current = mark;
-        setLastMark(mark);
-    }, []);
     const pendingEditsRef = useRef(false);
     pendingEditsRef.current = pendingEdits;
     // Edits the board holds for a saved game, pending its auto-save or left over from a failed one.
@@ -439,22 +437,24 @@ export function useStudy(
         };
     }, [needsCopies, username]);
 
+    useEffect(() => {
+        if (historyStatus === 'complete') completeHistory.current = entries;
+    }, [entries, historyStatus]);
+
     // Load timeline pages in the background to collect completion marks. Skip this in browse mode.
     useEffect(() => {
         if (!username || !sessionTaskId) {
             return;
         }
         let cancelled = false;
-        commitEntries(() => []);
+        completeHistory.current = undefined;
+        setEntries([]);
         setHistoryStatus('loading');
         const load = async () => {
-            let startKey: string | undefined;
-            do {
-                const resp = await apiRef.current.listUserTimeline(username, startKey);
+            for await (const page of timelinePages(apiRef.current, username)) {
                 if (cancelled) return;
-                commitEntries((prev) => [...prev, ...resp.entries]);
-                startKey = resp.lastEvaluatedKey || undefined;
-            } while (startKey);
+                setEntries((prev) => [...prev, ...page.entries]);
+            }
             setHistoryStatus('complete');
         };
         // When the load fails, stop waiting and use the marks read so far; the page must still open.
@@ -464,7 +464,7 @@ export function useStudy(
         return () => {
             cancelled = true;
         };
-    }, [username, sessionTaskId, commitEntries]);
+    }, [username, sessionTaskId]);
 
     const allItems = useMemo(
         () => (bookState.status === 'ready' ? itemsOf(bookState.book) : []),
@@ -753,44 +753,87 @@ export function useStudy(
     }, [urlItemKey, current, items, applySelection, editorDirty]);
 
     const totalCount = task ? (task.counts[cohort] ?? task.counts[ALL_COHORTS] ?? 0) : 0;
-    // Refresh the count because the progress endpoint writes an absolute value.
-    // If the read fails, use this tab's progress.
-    const freshCount = useCallback(async () => {
-        if (!task) throw new Error('No task to mark');
-        let fresh: User | undefined;
-        try {
-            fresh = (await apiRef.current.getUser()).data;
-            updateUser(fresh);
-        } catch {
-            fresh = undefined;
-        }
-        const freshProgress = fresh ? fresh.progress[task.id] : progress;
-        const count = getCurrentCount({
-            cohort,
-            requirement: task,
-            progress: freshProgress,
-            timeline: entriesRef.current,
-        });
-        return { progress: freshProgress, count, user: fresh };
-    }, [task, cohort, progress, updateUser]);
+    // The progress endpoint replaces both the entry and the task's absolute counts and minutes.
+    const readProgress = useCallback(
+        async (target: StudyTask, targetCohort: string, marking = false) => {
+            if (!user) throw new Error('No user to update');
+            const now = DateTime.now();
+            // IDs sort by UTC date, with UUIDs in arbitrary order within that date.
+            const firstDate = now.startOf('day').toUTC().toISODate();
+            const timeline: TimelineEntry[] = [];
+            for await (const page of timelinePages(apiRef.current, user.username)) {
+                timeline.push(...page.entries);
+                const lastId = page.entries.at(-1)?.id;
+                if (!page.lastEvaluatedKey || !lastId || lastId >= firstDate) continue;
+                if (!completeHistory.current) continue;
+
+                for (const entry of completeHistory.current) {
+                    if (entry.id >= lastId) continue;
+                    if (!dayEntry([entry], target.id, now)) {
+                        timeline.push(entry);
+                        continue;
+                    }
+                    // History can move an old entry onto today without changing its ID.
+                    try {
+                        timeline.push(
+                            (await apiRef.current.getNewsfeedItem(user.username, entry.id)).data,
+                        );
+                    } catch (error) {
+                        if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+                    }
+                }
+                break;
+            }
+            completeHistory.current = timeline;
+            setEntries(timeline);
+            setHistoryStatus('complete');
+            const today = dayEntry(timeline, target.id, now);
+            let freshUser: User | undefined;
+            try {
+                freshUser = (await apiRef.current.getUser()).data;
+                updateUser(freshUser);
+            } catch (error) {
+                // The first Done can use the tab's count when there is no day entry to overwrite.
+                if (!marking || today) throw error;
+            }
+            const progress = (freshUser ?? user).progress[target.id];
+            const count = getCurrentCount({
+                cohort: targetCohort,
+                requirement: target,
+                progress,
+                timeline,
+            });
+            return { today, now, progress, count, freshUser, timeline };
+        },
+        [user, updateUser],
+    );
 
     const postMark = useCallback(
         async (item: StudyItem, stop: boolean) => {
             if (!task) throw new Error('No task to mark');
-            const { progress: fresh, count, user: freshUser } = await freshCount();
+            const {
+                today,
+                now,
+                progress: fresh,
+                count,
+                freshUser,
+                timeline,
+            } = await readProgress(task, cohort, true);
+            if (doneKeys(timeline, task.id).has(item.key)) return;
             // The count rises by one when the item is the unit, never past the target. A book
             // counted in pages records the mark and leaves the count to the member.
             const newCount = countsItems(task, mapping) && count < totalCount ? count + 1 : count;
             // The fetched record carries a pause or a task switch made on another device.
             const minutes = peek(freshUser);
-            const now = DateTime.now();
             const at = now.toUTC().toISO();
             const mark = { key: item.key, name: item.name, minutes, at };
-            const today = dayEntry(entriesRef.current, task.id, now);
-            let entry: TimelineEntry;
+            const studyInfo: StudyEntry['studyInfo'] = {
+                items: [...(today?.studyInfo.items ?? []), mark],
+                lastMark: newCount !== count ? 'counted' : 'uncounted',
+            };
             if (today) {
                 const edit = editDayEntry(today, {
-                    items: [...today.studyInfo.items, mark],
+                    studyInfo,
                     newCount,
                     minutes,
                     task,
@@ -804,8 +847,7 @@ export function useStudy(
                     updated: [edit.entry],
                     deleted: [],
                 });
-                entry = edit.entry;
-                commitEntries((prev) => prev.map((e) => (e.id === edit.entry.id ? edit.entry : e)));
+                setEntries((prev) => prev.map((e) => (e.id === edit.entry.id ? edit.entry : e)));
             } else {
                 const resp = await apiRef.current.updateUserProgress({
                     cohort,
@@ -815,12 +857,11 @@ export function useStudy(
                     incrementalMinutesSpent: minutes,
                     date: now,
                     notes: '',
-                    studyInfo: { items: [mark] },
+                    studyInfo,
                 });
                 // A backend without the study field answers without it. The hook keeps the mark either way.
-                const created = { ...resp.data.timelineEntry, studyInfo: { items: [mark] } };
-                entry = created;
-                commitEntries((prev) => [created, ...prev]);
+                const created = { ...resp.data.timelineEntry, studyInfo };
+                setEntries((prev) => [created, ...prev]);
             }
             trackEvent(AnalyticsEvent.UpdateProgress, {
                 requirement_id: task.id,
@@ -831,13 +872,10 @@ export function useStudy(
                 new_count: newCount,
                 incremental_minutes: minutes,
             });
-            // The seconds this post did not count carry over to the next item.
-            const carried = commit(minutes, { stop });
-            rememberMark({ itemKey: item.key, entryId: entry.id, counted: newCount !== count });
             // The next mark refreshes the record, and it must read the clock after this deduction.
-            await carried;
+            await commit(minutes, { stop });
         },
-        [task, cohort, mapping, totalCount, freshCount, peek, commit, commitEntries, rememberMark],
+        [task, cohort, mapping, totalCount, readProgress, peek, commit],
     );
 
     // One post per item. A second request while the first is queued or posting shares its result.
@@ -862,17 +900,13 @@ export function useStudy(
         (itemKey: string) =>
             enqueue(async () => {
                 // A mark queued behind the click may have become the last one by now.
-                const last = lastMarkRef.current;
-                if (!task || last?.itemKey !== itemKey) return;
-                const entry = entriesRef.current.find((e) => e.id === last.entryId);
-                if (!entry) return;
-                const { progress: fresh } = await freshCount();
-                const items = (entry.studyInfo?.items ?? []).filter((i) => i.key !== itemKey);
-                // The time was still spent, so only the item and its count leave the entry.
-                const newCount = last.counted ? entry.newCount - 1 : entry.newCount;
+                if (!task) return;
+                const { today: entry, progress: fresh, count } = await readProgress(task, cohort);
+                if (!entry || !canUndoMark(entry, itemKey, count)) return;
+                const { items, lastMark } = entry.studyInfo;
                 const edit = editDayEntry(entry, {
-                    items,
-                    newCount,
+                    studyInfo: { items: items.slice(0, -1), lastMark: 'undone' },
+                    newCount: lastMark === 'counted' ? count - 1 : count,
                     minutes: 0,
                     task,
                     cohort,
@@ -885,11 +919,10 @@ export function useStudy(
                     updated: [edit.entry],
                     deleted: [],
                 });
-                commitEntries((prev) => prev.map((e) => (e.id === edit.entry.id ? edit.entry : e)));
-                rememberMark(undefined);
+                setEntries((prev) => prev.map((e) => (e.id === edit.entry.id ? edit.entry : e)));
                 await reopen();
             }),
-        [enqueue, task, cohort, freshCount, commitEntries, rememberMark, reopen],
+        [enqueue, task, cohort, readProgress, reopen],
     );
 
     // The other task's minutes go on that task as a record without a mark, and its count stays
@@ -908,18 +941,15 @@ export function useStudy(
                     requirements.find((r) => r.id === other.taskId);
                 if (!user || !otherTask) throw new Error('Task not found');
                 const otherCohort = taskCohort(otherTask, user);
-                const otherProgress = user.progress[otherTask.id];
-                const now = DateTime.now();
-                const count = getCurrentCount({
-                    cohort: otherCohort,
-                    requirement: otherTask,
+                const {
+                    today,
+                    now,
                     progress: otherProgress,
-                    timeline: entriesRef.current,
-                });
-                const today = dayEntry(entriesRef.current, otherTask.id, now);
+                    count,
+                } = await readProgress(otherTask, otherCohort);
                 if (today) {
                     const edit = editDayEntry(today, {
-                        items: today.studyInfo.items,
+                        studyInfo: today.studyInfo,
                         newCount: count,
                         minutes: other.minutes,
                         task: otherTask,
@@ -933,7 +963,7 @@ export function useStudy(
                         updated: [edit.entry],
                         deleted: [],
                     });
-                    commitEntries((prev) =>
+                    setEntries((prev) =>
                         prev.map((e) => (e.id === edit.entry.id ? edit.entry : e)),
                     );
                 } else {
@@ -946,7 +976,7 @@ export function useStudy(
                         date: now,
                         notes: '',
                     });
-                    commitEntries((prev) => [resp.data.timelineEntry, ...prev]);
+                    setEntries((prev) => [resp.data.timelineEntry, ...prev]);
                 }
                 trackEvent(AnalyticsEvent.UpdateProgress, {
                     requirement_id: otherTask.id,
@@ -960,7 +990,7 @@ export function useStudy(
             }
             await switchHere(agreed.taskId);
         });
-    }, [enqueue, foreign, switchHere, user, requirements, commitEntries]);
+    }, [enqueue, foreign, switchHere, user, requirements, readProgress]);
 
     const setMode = useCallback((item: StudyItem, kind: StudyMode['kind']) => {
         if (pendingEditsRef.current || boardUnsavedRef.current) {
@@ -1108,7 +1138,11 @@ export function useStudy(
             timerKept,
             markItemDone,
             undoMark,
-            canUndo: lastMark?.itemKey === current.key,
+            canUndo: canUndoMark(
+                dayEntry(entries, task.id, DateTime.now()),
+                current.key,
+                currentCount,
+            ),
             switchTimer,
             keepTimer,
             takeOverTimer: takeOver,
