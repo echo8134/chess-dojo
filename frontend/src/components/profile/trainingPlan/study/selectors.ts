@@ -272,7 +272,10 @@ export function pointerDone(
 
 /** How the reader opens an item. */
 export type StudyMode =
-    { kind: 'read' } | { kind: 'lesson' } | { kind: 'solve'; playBothSides: boolean };
+    | { kind: 'read' }
+    | { kind: 'book' }
+    | { kind: 'lesson' }
+    | { kind: 'solve'; playBothSides: boolean };
 
 const READ: StudyMode = { kind: 'read' };
 const LESSON: StudyMode = { kind: 'lesson' };
@@ -298,6 +301,7 @@ export function resolveMode(preset: StudyMode, override?: StudyMode['kind']): St
     if (!override || override === preset.kind) {
         return preset;
     }
+    if (override === 'book') return { kind: 'book' };
     if (override === 'read') return READ;
     return override === 'solve' && preset.kind === 'read' ? SOLVE : preset;
 }

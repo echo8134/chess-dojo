@@ -543,7 +543,7 @@ export function createFakeCourseServer(
         ) {
             fail(
                 400,
-                'Invalid request: offeredModes must contain only read or solve, each at most once',
+                'Invalid request: offeredModes must contain only read, solve or book, each at most once',
             );
         }
         if (!['', 'off', 'chapter', 'section'].includes(course.milestoneMode)) {

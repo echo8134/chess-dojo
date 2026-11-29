@@ -117,7 +117,7 @@ type Course struct {
 	// The mode of items that do not set their own. Stored, not interpreted.
 	DefaultMode string `dynamodbav:"defaultMode,omitempty" json:"defaultMode,omitempty"`
 
-	// Nil offers every mode. An explicit empty list allows only the chapter's own mode.
+	// Nil offers Read and Solve. An explicit empty list allows only the chapter's own mode.
 	OfferedModes []string `dynamodbav:"offeredModes,omitempty" json:"offeredModes,omitzero"`
 
 	// A client label for the course, such as games, opening, tactics or lesson.

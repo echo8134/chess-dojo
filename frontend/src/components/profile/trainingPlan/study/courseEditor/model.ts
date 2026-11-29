@@ -3,6 +3,8 @@
  * or an HTTP status. Both UIs, the reader and the lesson player see only these types.
  */
 
+import type { OfferedMode } from '@jackstenglein/chess-dojo-common/src/database/course';
+
 declare const brand: unique symbol;
 type Brand<T, Name extends string> = T & { readonly [brand]: Name };
 
@@ -20,8 +22,11 @@ export type ItemId = Brand<string, 'ItemId'>;
 export const ITEM_MODES = ['read', 'solve', 'memorize', 'lesson'] as const;
 export type ItemMode = (typeof ITEM_MODES)[number];
 
-export const OFFERED_MODES = ['read', 'solve'] as const;
-export type OfferedMode = (typeof OFFERED_MODES)[number];
+export {
+    DEFAULT_OFFERED_MODES,
+    OFFERED_MODES,
+} from '@jackstenglein/chess-dojo-common/src/database/course';
+export type { OfferedMode } from '@jackstenglein/chess-dojo-common/src/database/course';
 
 export type Side = 'white' | 'black';
 
@@ -131,7 +136,7 @@ export interface CourseSettings {
     kind?: CourseKind;
     /** The mode of every item whose own mode is `inherit`. */
     defaultMode?: ItemMode;
-    /** Missing offers every choice; an empty list offers only the chapter's mode. */
+    /** Missing offers Read and Solve. An empty list offers only the chapter's mode. */
     offeredModes?: OfferedMode[];
     audience: Audience;
     /** Whether members may clone, download or copy the items as PGN. */

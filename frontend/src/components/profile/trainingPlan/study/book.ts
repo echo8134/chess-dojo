@@ -5,7 +5,15 @@ import {
     DirectoryItemTypes,
 } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { shortHash } from './copies';
-import { ItemId, ItemPlan, MilestoneText, OfferedMode, readCourse } from './courseEditor';
+import {
+    DEFAULT_OFFERED_MODES,
+    ItemId,
+    ItemPlan,
+    MilestoneText,
+    OFFERED_MODES,
+    OfferedMode,
+    readCourse,
+} from './courseEditor';
 
 /** A game from a course, shown from the course's PGN until the student has a copy. */
 export interface CanonicalItem {
@@ -54,10 +62,11 @@ async function gameItemKey(game: GameKey): Promise<string> {
     return `game:${await shortHash(`${game.cohort}/${game.id}`)}`;
 }
 
-/** The chapter's own view stays available. Lesson and Memorize keep their existing practice board. */
-export function canSwitchStudyMode(item: StudyItem): boolean {
-    if (item.kind === 'own' || item.offeredModes === undefined) return true;
-    return item.offeredModes.includes(item.plan.mode === 'read' ? 'solve' : 'read');
+/** Lesson and Memorize use their own practice board in the Solve slot. */
+export function availableStudyModes(item: StudyItem): readonly OfferedMode[] {
+    if (item.kind === 'own' || item.offeredModes === undefined) return DEFAULT_OFFERED_MODES;
+    const ownMode = item.plan.mode === 'read' ? 'read' : 'solve';
+    return OFFERED_MODES.filter((mode) => mode === ownMode || item.offeredModes?.includes(mode));
 }
 
 export function courseBook(course: Course): StudyBook {

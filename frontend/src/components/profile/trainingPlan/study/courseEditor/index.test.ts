@@ -13,6 +13,7 @@ describe('the public surface', () => {
     it('exports the entry points, the read functions and the store', () => {
         expect(Object.keys(courseEditor).sort()).toEqual([
             'COURSE_KINDS',
+            'DEFAULT_OFFERED_MODES',
             'ITEM_MODES',
             'MILESTONE_TEXT_LIMIT',
             'OFFERED_MODES',

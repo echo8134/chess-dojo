@@ -343,6 +343,7 @@ func TestOfferedModesSurviveSaveAndRead(t *testing.T) {
 		{"legacy", "", nil},
 		{"chapterOnly", "[]", []string{}},
 		{"solve", `["solve"]`, []string{"solve"}},
+		{"readSolveBook", `["read","solve","book"]`, []string{"read", "solve", "book"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input, err := putCourseInput(&Course{OfferedModes: tc.modes}, "", true)

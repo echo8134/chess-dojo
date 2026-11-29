@@ -465,6 +465,7 @@ describe('CourseManagePage', () => {
             await openPage(ref);
             expect(checkbox('Read')).toBeChecked();
             expect(checkbox('Solve')).toBeChecked();
+            expect(checkbox('Book')).not.toBeChecked();
             expect(exportSwitch()).not.toBeChecked();
             expect(modes()).toHaveAccessibleDescription(
                 'Students can switch between Read and practice in every chapter.',
@@ -473,8 +474,20 @@ describe('CourseManagePage', () => {
                 'The Reader hides PGN export and copy tools from students.',
             );
 
+            fireEvent.click(checkbox('Book'));
+            await done();
+            expect(serverCourse(ref).offeredModes).toEqual(['read', 'solve', 'book']);
+
+            cleanup();
+            await openPage(ref);
+            expect(checkbox('Book')).toBeChecked();
+            expect(modes()).toHaveAccessibleDescription(
+                'Book shows the full line in every chapter, including practice solutions. In a task, students can mark a chapter Done from Book without attempting it.',
+            );
+            fireEvent.click(checkbox('Book'));
             fireEvent.click(checkbox('Read'));
             fireEvent.click(exportSwitch());
+            mocks.push.mockClear();
             await done();
             expect(serverCourse(ref)).toMatchObject({ offeredModes: ['solve'], allowExport: true });
 

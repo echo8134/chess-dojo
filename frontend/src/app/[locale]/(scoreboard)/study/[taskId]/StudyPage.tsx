@@ -16,8 +16,13 @@ import type { SolveReview } from '@/components/profile/trainingPlan/study/SolveC
 import { StudyBoardActions } from '@/components/profile/trainingPlan/study/StudyBoardActions';
 import { StudyCatalog } from '@/components/profile/trainingPlan/study/StudyCatalog';
 import { StudyLayout } from '@/components/profile/trainingPlan/study/StudyLayout';
-import { PracticeStatus, StudyPanel } from '@/components/profile/trainingPlan/study/StudyPanel';
+import {
+    PracticeStatus,
+    StudyPanel,
+    StudyPanelProps,
+} from '@/components/profile/trainingPlan/study/StudyPanel';
 import { chapterOf, StudyItem } from '@/components/profile/trainingPlan/study/book';
+import { BookView } from '@/components/profile/trainingPlan/study/bookview/BookView';
 import { canEditCourse, ItemView } from '@/components/profile/trainingPlan/study/courseEditor';
 import {
     ChapterEditorHandle,
@@ -37,10 +42,12 @@ import { isCourseAuthorOrAdmin } from '@/database/course';
 import PgnErrorBoundary from '@/games/view/PgnErrorBoundary';
 import { useNextSearchParams } from '@/hooks/useNextSearchParams';
 import LoadingPage from '@/loading/LoadingPage';
+import { useLightMode } from '@/style/useLightMode';
 import { Chess } from '@jackstenglein/chess';
 import { MenuBook } from '@mui/icons-material';
 import {
     Button,
+    Card,
     Container,
     Dialog,
     DialogActions,
@@ -279,32 +286,29 @@ function StudyReadyView({
         session.undoMark(current.key).then(() => markRequest.onSuccess(), markRequest.onFailure);
     };
 
-    const renderPanel = (status?: PracticeStatus, solveReview?: SolveReview) => (
+    const panelProps: StudyPanelProps = {
+        book,
+        current,
+        session,
+        hasCopy: hasCopy && !preview,
+        onOpenCopy: preview ? () => setSavedPreview(undefined) : undefined,
+        isDone,
+        isLesson: board?.isLesson,
+        mark: session && { canUndo: session.canUndo, saving: markRequest.isLoading(), onUndo },
+        onMarkDone,
+        onSelect: (item) => void onSelect(item),
+        onSetMode,
+    };
+    const renderPracticePanel = (status: PracticeStatus, solveReview?: SolveReview) => (
         <StudyPanel
-            book={book}
-            current={current}
-            session={session}
-            hasCopy={hasCopy && !preview}
-            onOpenCopy={preview ? () => setSavedPreview(undefined) : undefined}
-            isDone={isDone}
+            {...panelProps}
             status={status}
-            isLesson={board?.isLesson}
             solveReview={solveReview}
             practiceExport={
-                status && board && !board.disableExport && course
+                board && !board.disableExport && course
                     ? { getPgn: board.latestPgn, beforeFinish: isCourseAuthorOrAdmin(user, course) }
                     : undefined
             }
-            mark={
-                session && {
-                    canUndo: session.canUndo,
-                    saving: markRequest.isLoading(),
-                    onUndo,
-                }
-            }
-            onMarkDone={onMarkDone}
-            onSelect={onSelect}
-            onSetMode={onSetMode}
         />
     );
 
@@ -314,7 +318,7 @@ function StudyReadyView({
             name: READER_TAB,
             tooltip: tNav('reader'),
             icon: <MenuBook />,
-            element: renderPanel(),
+            element: <StudyPanel {...panelProps} />,
         },
     ];
 
@@ -381,7 +385,7 @@ function StudyReadyView({
                         {board.mode.kind === 'lesson' ? (
                             <LessonBoard
                                 board={board}
-                                panel={renderPanel}
+                                panel={renderPracticePanel}
                                 onComplete={onSolveComplete}
                             />
                         ) : board.mode.kind === 'solve' ? (
@@ -393,9 +397,11 @@ function StudyReadyView({
                                     current.offeredModes !== undefined &&
                                     !current.offeredModes.includes('read')
                                 }
-                                panel={renderPanel}
+                                panel={renderPracticePanel}
                                 onComplete={onSolveComplete}
                             />
+                        ) : board.mode.kind === 'book' ? (
+                            <BookPane board={board} panel={panelProps} />
                         ) : (
                             <ReadPane
                                 board={board}
@@ -444,6 +450,37 @@ function StudyBoardVisit({ onChange }: { onChange: (mounted: boolean) => void })
         return () => onChange(false);
     }, [onChange]);
     return null;
+}
+
+function BookPane({ board, panel }: { board: StudyBoard; panel: StudyPanelProps }) {
+    const light = useLightMode();
+    const [pgn] = useState(board.latestPgn);
+    return (
+        <Card
+            variant={light ? 'outlined' : 'elevation'}
+            elevation={light ? undefined : 3}
+            sx={{
+                height: {
+                    xs: 'max(400px, calc(100svh - var(--navbar-height, 64px) - 80px))',
+                    md: 'max(400px, calc(100svh - var(--navbar-height, 64px) - 32px))',
+                },
+                display: 'flex',
+                flexDirection: 'column',
+                boxShadow: 'none',
+            }}
+        >
+            <StudyPanel
+                {...panel}
+                bookContent={
+                    <BookView
+                        pgn={pgn}
+                        orientation={board.orientation}
+                        itemKey={panel.current.key}
+                    />
+                }
+            />
+        </Card>
+    );
 }
 
 /** The row under the board, made once so a toggle does not change the board's context. */

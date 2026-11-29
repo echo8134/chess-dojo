@@ -117,7 +117,7 @@ export interface Course {
     /** The mode of items that do not set their own. Any string; the course editor parses it. */
     defaultMode?: string;
 
-    /** Additional modes available to students. An absent list offers all modes. */
+    /** Additional modes available to students. An absent list offers Read and Solve. */
     offeredModes?: string[];
 
     /** A label for the course, such as tactics. Any string; the course editor parses it. */

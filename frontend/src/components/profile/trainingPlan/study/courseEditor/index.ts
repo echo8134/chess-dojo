@@ -32,7 +32,13 @@ export type {
     NewResult,
     OpenResult,
 } from './editor';
-export { COURSE_KINDS, ITEM_MODES, MILESTONE_TEXT_LIMIT, OFFERED_MODES } from './model';
+export {
+    COURSE_KINDS,
+    DEFAULT_OFFERED_MODES,
+    ITEM_MODES,
+    MILESTONE_TEXT_LIMIT,
+    OFFERED_MODES,
+} from './model';
 export type {
     ApplyResult,
     Audience,

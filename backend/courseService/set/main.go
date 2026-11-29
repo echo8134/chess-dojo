@@ -32,9 +32,10 @@ const memberCourseLimit = 20
 const memberTextLimit = 100
 
 var (
-	memberCourseKinds = []string{"", "games", "opening", "tactics", "lesson"}
-	memberCourseModes = []string{"", "read", "solve", "memorize", "lesson"}
-	boardOrientations = []string{"", "white", "black"}
+	memberCourseKinds  = []string{"", "games", "opening", "tactics", "lesson"}
+	memberCourseModes  = []string{"", "read", "solve", "memorize", "lesson"}
+	offeredCourseModes = []string{"read", "solve", "book"}
+	boardOrientations  = []string{"", "white", "black"}
 
 	// memberIdSuffix follows "{owner}." in the id of a MEMBER course, so that a
 	// deleted course's id, and the links to it, can only be reused by its owner.
@@ -288,8 +289,8 @@ func conflict(user *database.User, course *database.Course, cause *errors.Error)
 
 func checkCourse(course *database.Course) error {
 	for i, mode := range course.OfferedModes {
-		if (mode != "read" && mode != "solve") || slices.Contains(course.OfferedModes[:i], mode) {
-			return invalidField("offeredModes", "must contain only read or solve, each at most once")
+		if !slices.Contains(offeredCourseModes, mode) || slices.Contains(course.OfferedModes[:i], mode) {
+			return invalidField("offeredModes", "must contain only read, solve or book, each at most once")
 		}
 	}
 	if err := checkMilestones(course); err != nil {

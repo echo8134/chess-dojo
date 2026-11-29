@@ -24,8 +24,8 @@ import {
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { use } from 'react';
-import { canSwitchStudyMode, chapterOf, neighbours, StudyBook, StudyItem } from './book';
+import { ReactNode, use } from 'react';
+import { availableStudyModes, chapterOf, neighbours, StudyBook, StudyItem } from './book';
 import { LessonCard, LessonControls } from './LessonCard';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
@@ -55,6 +55,7 @@ export interface StudyPanelProps {
     onOpenCopy?: () => void;
     isDone: boolean;
     status?: PracticeStatus;
+    bookContent?: ReactNode;
     isLesson?: boolean;
     solveReview?: SolveReview;
     practiceExport?: { getPgn: () => string; beforeFinish: boolean };
@@ -78,6 +79,7 @@ export function StudyPanel({
     onOpenCopy,
     isDone,
     status,
+    bookContent,
     isLesson,
     solveReview,
     practiceExport,
@@ -89,10 +91,14 @@ export function StudyPanel({
     const t = useTranslations('study');
     const chapter = chapterOf(book, current);
     const { prev, next } = neighbours(book, current, session?.done);
-    const mode: StudyMode['kind'] =
-        status?.kind === 'lesson' ? 'lesson' : status ? 'solve' : 'read';
-    const canSwitch = canSwitchStudyMode(current);
+    const modes = availableStudyModes(current);
     const practiceMode = isLesson ? 'lesson' : 'solve';
+    const mode = status ? practiceMode : bookContent ? 'book' : 'read';
+    const labels = {
+        read: t('solve.read'),
+        solve: isLesson ? t('manage.modes.lesson') : t('solve.solve'),
+        book: t('manage.modes.book'),
+    };
     const onNext = next ? () => onSelect(next) : undefined;
     const undo = mark?.canUndo ? mark : undefined;
     const complete =
@@ -134,7 +140,7 @@ export function StudyPanel({
                         state={status.state}
                         send={status.send}
                         onNext={onNext}
-                        onRead={canSwitch ? () => onSetMode('read') : undefined}
+                        onRead={modes.includes('read') ? () => onSetMode('read') : undefined}
                     />
                 ) : status ? (
                     <SolveCard
@@ -142,12 +148,19 @@ export function StudyPanel({
                         review={solveReview ?? { kind: 'read', open: () => onSetMode('read') }}
                     />
                 ) : (
-                    <UnderboardPgnText />
+                    (bookContent ?? <UnderboardPgnText />)
                 )}
             </Stack>
             {session && <TimerBanner session={session} />}
             <Stack sx={{ flexShrink: 0, borderTop: 1, borderColor: 'divider', p: 1.5, gap: 1 }}>
-                <Stack direction='row' sx={{ alignItems: 'center', gap: 1 }}>
+                <Stack
+                    direction='row'
+                    sx={{
+                        alignItems: 'center',
+                        gap: 1,
+                        flexWrap: modes.includes('book') ? 'wrap' : 'nowrap',
+                    }}
+                >
                     {session ? (
                         session.timer.kind === 'attached' && (
                             <TimerButton taskId={session.task.id} />
@@ -155,12 +168,12 @@ export function StudyPanel({
                     ) : (
                         <StudyBrowseNotice />
                     )}
-                    {!canSwitch &&
+                    {!modes.includes('read') &&
                         practiceExport &&
                         (practiceExport.beforeFinish || complete || status?.kind === 'givenUp') && (
                             <PracticeCopyButton getPgn={practiceExport.getPgn} />
                         )}
-                    {canSwitch && (
+                    {modes.length > 1 && (
                         <ToggleButtonGroup
                             size='small'
                             exclusive
@@ -168,19 +181,28 @@ export function StudyPanel({
                             onChange={(_, kind: StudyMode['kind'] | null) =>
                                 kind && onSetMode(kind)
                             }
-                            aria-label={isLesson ? t('lesson.modeSwitch') : t('solve.modeSwitch')}
+                            aria-label={
+                                modes.includes('book')
+                                    ? t('bookView.modeSwitch')
+                                    : isLesson
+                                      ? t('lesson.modeSwitch')
+                                      : t('solve.modeSwitch')
+                            }
                             data-testid='study-mode-switch'
                             sx={{ ml: 'auto', flexShrink: 0 }}
                         >
-                            <ToggleButton value='read' data-testid='study-mode-read'>
-                                {t('solve.read')}
-                            </ToggleButton>
-                            <ToggleButton
-                                value={practiceMode}
-                                data-testid={`study-mode-${practiceMode}`}
-                            >
-                                {isLesson ? t('manage.modes.lesson') : t('solve.solve')}
-                            </ToggleButton>
+                            {modes.map((choice) => {
+                                const value = choice === 'solve' ? practiceMode : choice;
+                                return (
+                                    <ToggleButton
+                                        key={value}
+                                        value={value}
+                                        data-testid={`study-mode-${value}`}
+                                    >
+                                        {labels[choice]}
+                                    </ToggleButton>
+                                );
+                            })}
                         </ToggleButtonGroup>
                     )}
                 </Stack>

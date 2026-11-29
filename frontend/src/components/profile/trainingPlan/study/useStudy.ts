@@ -24,8 +24,8 @@ import { isAxiosError } from 'axios';
 import { DateTime } from 'luxon';
 import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+    availableStudyModes,
     CanonicalItem,
-    canSwitchStudyMode,
     chapterOf,
     concatBooks,
     courseBook,
@@ -1041,7 +1041,11 @@ export function useStudy(
     const mayExportCourse = sourceCourse && canExportCourse(user, sourceCourse);
     const board = useMemo<StudyBoard | undefined>(() => {
         if (!current) return undefined;
-        const override = canSwitchStudyMode(current) ? overrides.get(current.key) : undefined;
+        const choice = overrides.get(current.key);
+        const override =
+            choice && availableStudyModes(current).includes(choice === 'lesson' ? 'solve' : choice)
+                ? choice
+                : undefined;
         const modeFor = (plan: ItemPlan) => resolveMode(planMode(plan), override);
         // applySelection clears chessRef when the item changes, so chessRef holds this item's game.
         const latest = (pgn: string) => () => chessRef.current?.renderPgn() ?? pgn;

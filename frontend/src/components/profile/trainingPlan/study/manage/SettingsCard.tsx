@@ -17,6 +17,7 @@ import {
     CourseEditor,
     CourseKind,
     CourseOutline,
+    DEFAULT_OFFERED_MODES,
     ITEM_MODES,
     ItemMode,
     OFFERED_MODES,
@@ -39,20 +40,24 @@ export interface SettingsCardProps {
 export function SettingsCard({ apply, outline, onDelete, onDeleted }: SettingsCardProps) {
     const t = useTranslations('study.manage');
     const { settings, family } = outline;
-    const offeredModes = settings.offeredModes ?? OFFERED_MODES;
-    const modeChoice =
-        offeredModes.length === OFFERED_MODES.length ? 'both' : (offeredModes[0] ?? 'own');
+    const offeredModes = settings.offeredModes ?? DEFAULT_OFFERED_MODES;
+    const modeChoice = offeredModes.includes('book')
+        ? 'withBook'
+        : offeredModes.length === DEFAULT_OFFERED_MODES.length
+          ? 'both'
+          : (offeredModes[0] ?? 'own');
     const items = outline.sections.reduce((n, section) => n + section.items.length, 0);
 
     function setModeOffered(mode: OfferedMode, checked: boolean) {
         const selected = OFFERED_MODES.filter((choice) =>
             choice === mode ? checked : offeredModes.includes(choice),
         );
+        const isDefault =
+            selected.length === DEFAULT_OFFERED_MODES.length &&
+            DEFAULT_OFFERED_MODES.every((choice) => selected.includes(choice));
         apply({
             type: 'setCourseSettings',
-            settings: {
-                offeredModes: selected.length === OFFERED_MODES.length ? undefined : selected,
-            },
+            settings: { offeredModes: isDefault ? undefined : selected },
         });
     }
 

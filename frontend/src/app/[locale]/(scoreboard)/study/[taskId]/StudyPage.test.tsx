@@ -8,7 +8,7 @@ import {
     readCourse,
 } from '@/components/profile/trainingPlan/study/courseEditor';
 import { polgarPart1 } from '@/components/profile/trainingPlan/study/overviewFixtures';
-import { BookMapping } from '@/components/profile/trainingPlan/study/selectors';
+import { BookMapping, resolveMode } from '@/components/profile/trainingPlan/study/selectors';
 import type { SolveStatus } from '@/components/profile/trainingPlan/study/SolveBoard';
 import { StudyMode, StudySessionState } from '@/components/profile/trainingPlan/study/useStudy';
 import { Timer, TimerContext, TimerControlsContext } from '@/components/timer/TimerContext';
@@ -239,7 +239,7 @@ function readyOn(
     } = {},
 ) {
     const { course, copyPgn, lesson } = options;
-    const mode = options.mode ?? { kind: lesson ? 'lesson' : 'read' };
+    const initialMode: StudyMode = options.mode ?? { kind: lesson ? 'lesson' : 'read' };
     const book = course
         ? courseBook(course)
         : {
@@ -262,6 +262,7 @@ function readyOn(
     } as unknown as StudySessionState;
     mocks.useStudy.mockImplementation(() => {
         const [current, setCurrent] = useState(book.chapters[0].items[0]);
+        const [mode, setMode] = useState(initialMode);
         return {
             status: 'ready',
             session,
@@ -272,7 +273,10 @@ function readyOn(
                 return true;
             },
             showSavedChapter: mocks.showSavedChapter,
-            setMode: () => true,
+            setMode: (_item: StudyItem, next: StudyMode['kind']) => {
+                setMode(resolveMode(initialMode, next));
+                return true;
+            },
             workedOn: new Set(),
             pendingEdits: false,
             onBoardUnsaved: vi.fn(),
@@ -282,7 +286,7 @@ function readyOn(
                 pgn: lesson?.pgn ?? copyPgn ?? '',
                 latestPgn: () => lesson?.pgn ?? copyPgn ?? '',
                 mode,
-                isLesson: mode.kind === 'lesson',
+                isLesson: initialMode.kind === 'lesson',
                 orientation: lesson?.side ?? 'white',
                 context: copyPgn ? { game: { id: 'personal-copy' } } : {},
                 disableExport: !options.exportAllowed,
@@ -821,6 +825,51 @@ describe('StudyPage: offered modes', () => {
     const mapping = { mapped: false, startCount: 0, unit: '' };
     const pgn =
         '[Event "Position"]\n[FEN "r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 22"]\n[SetUp "1"]\n\n22... Ra1# *';
+
+    it('reads, marks and leaves a chapter through the same mode switch in Book', async () => {
+        const session = readyOn(mapping, {
+            course: { ...polgarPart1, defaultMode: 'read', offeredModes: ['solve', 'book'] },
+            copyPgn: '1. e4 {Pressure on the centre.} e5 *',
+        });
+        const book = () => screen.getByRole('button', { name: 'Book' });
+        const read = () => screen.getByTestId('study-mode-read');
+        fireEvent.click(book());
+        expect(book()).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByText('Pressure on the centre.')).toBeVisible();
+        expect(screen.queryByTestId('pgn-text')).toBeNull();
+        fireEvent.click(screen.getByTestId('study-start-timer'));
+        expect(timer.onStart).toHaveBeenCalledWith('task-1');
+        fireEvent.click(screen.getByTestId('study-mark-done'));
+        await waitFor(() => expect(session.markItemDone).toHaveBeenCalledOnce());
+        session.canUndo = true;
+        fireEvent.click(screen.getByTestId('study-mode-solve'));
+        expect(screen.getByTestId('study-solve-card')).toBeVisible();
+        fireEvent.click(book());
+        fireEvent.click(screen.getByTestId('study-undo-mark'));
+        await waitFor(() => expect(session.undoMark).toHaveBeenCalledOnce());
+        fireEvent.click(read());
+        expect(screen.getByTestId('pgn-text')).toBeVisible();
+        expect(read()).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(book());
+        fireEvent.click(screen.getByTestId('study-mark-next'));
+        expect(within(screen.getByTestId('study-panel')).getByText('Problem 308')).toBeVisible();
+    });
+
+    it('shows the lesson line and enables Done in Book before practice when Read is off', async () => {
+        readyOn(mapping, {
+            course: { ...polgarPart1, defaultMode: 'lesson', offeredModes: ['book'] },
+            lesson: { side: 'black', pgn: '[Event "Intro"]\n\n{Welcome} 1. e4 *' },
+        });
+        expect(screen.getByRole('button', { name: 'Start lesson' })).toBeVisible();
+        fireEvent.click(screen.getByTestId('study-mode-book'));
+        expect(screen.getByRole('button', { name: '1. e4' })).toBeVisible();
+        expect(screen.getByTestId('study-mark-done')).toBeEnabled();
+        expect(screen.queryByTestId('study-mode-read')).toBeNull();
+        fireEvent.click(screen.getByTestId('study-mode-lesson'));
+        fireEvent.click(screen.getByRole('button', { name: 'Start lesson' }));
+        expect(await screen.findByText('Lesson complete')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Open in Read' })).toBeNull();
+    });
 
     it('offers no mode switch in a read-only game collection', async () => {
         readyOn(mapping, {

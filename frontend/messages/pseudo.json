@@ -4478,6 +4478,18 @@
         "randomColor": "[PlayMaia.randomColor]"
     },
     "study": {
+        "bookView": {
+            "modeSwitch": "[T] Chapter view",
+            "board": "[T] Position",
+            "close": "[T] Close board",
+            "locate": "[T] Show move in text",
+            "locatePosition": "[T] Show position in text",
+            "showPosition": "[T] Show position",
+            "variation": "[T] Variation",
+            "gameLine": "[T] Game line",
+            "positionAfter": "[T] After {move}",
+            "startingPosition": "[T] Starting position"
+        },
         "admin": {
             "title": "[T] Courses for Reader",
             "cohort": "Cohort",
@@ -4597,6 +4609,7 @@
             "largestItem": "[T] {title} ({size})",
             "tooLarge": "[T] The course would hold {size}. The limit is {limit}. Shorten these chapters or move some to another course. The largest are {largest}.",
             "modes": {
+                "book": "[T] Book",
                 "read": "[T] Read",
                 "solve": "[T] Solve",
                 "memorize": "[T] Memorize",
@@ -4740,6 +4753,7 @@
                 "defaultModeHelper": "[T] A chapter can set its own mode.",
                 "offeredModes": "[T] Modes students can choose",
                 "offeredModesHelp": {
+                    "withBook": "[T] Book shows the full line in every chapter, including practice solutions. In a task, students can mark a chapter Done from Book without attempting it.",
                     "both": "[T] Students can switch between Read and practice in every chapter.",
                     "read": "[T] Students can switch to Read from a practice chapter. Read chapters stay in Read.",
                     "solve": "[T] Students can switch to Solve from a Read chapter. Practice chapters stay in their own mode.",

@@ -1318,8 +1318,8 @@ describe('storedBytes', () => {
 
 describe('readCourse', () => {
     it('keeps each recognized offered mode once when reading stored settings', () => {
-        const course = stored([], { offeredModes: ['solve', 'unknown', 'read', 'solve'] });
-        expect(readCourse(course).settings.offeredModes).toEqual(['read', 'solve']);
+        const course = stored([], { offeredModes: ['solve', 'unknown', 'book', 'read', 'solve'] });
+        expect(readCourse(course).settings.offeredModes).toEqual(['read', 'solve', 'book']);
     });
 
     it('reads settings from the stored fields and parses the new ones', () => {

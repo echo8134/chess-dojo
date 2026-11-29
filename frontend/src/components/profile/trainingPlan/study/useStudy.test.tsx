@@ -648,6 +648,36 @@ describe('useStudy: the board for the current item', () => {
         },
     );
 
+    it('accepts Book only while the course offers it, even when another switch is available', async () => {
+        const { study } = await ready(KEY_A);
+        const chooseBook = () =>
+            act(() => {
+                study().setMode(study().current, 'book');
+            });
+        chooseBook();
+        expect(study().board?.mode.kind).toBe('read');
+
+        mocks.api.getCourse.mockResolvedValue({
+            data: { course: { ...course, offeredModes: ['book'] } },
+        });
+        await act(async () => {
+            await courseStore.refresh(mocks.api, course);
+        });
+        chooseBook();
+        expect(study().board).toMatchObject({ key: `${KEY_A}:book`, mode: { kind: 'book' } });
+
+        act(() => {
+            study().setMode(study().current, 'solve');
+        });
+        expect(study().board?.mode.kind).toBe('read');
+        chooseBook();
+        mocks.api.getCourse.mockResolvedValue({ data: { course } });
+        await act(async () => {
+            await courseStore.refresh(mocks.api, course);
+        });
+        await waitFor(() => expect(study().board?.mode.kind).toBe('read'));
+    });
+
     it('drops a previous Solve override when the course stops offering Solve', async () => {
         const { study } = await ready(KEY_A);
         act(() => {

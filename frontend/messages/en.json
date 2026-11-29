@@ -4478,6 +4478,18 @@
         "randomColor": "Random Color"
     },
     "study": {
+        "bookView": {
+            "modeSwitch": "Chapter view",
+            "board": "Position",
+            "close": "Close board",
+            "locate": "Show move in text",
+            "locatePosition": "Show position in text",
+            "showPosition": "Show position",
+            "variation": "Variation",
+            "gameLine": "Game line",
+            "positionAfter": "After {move}",
+            "startingPosition": "Starting position"
+        },
         "admin": {
             "title": "Courses for Reader",
             "cohort": "Cohort",
@@ -4597,6 +4609,7 @@
             "largestItem": "{title} ({size})",
             "tooLarge": "The course would hold {size}. The limit is {limit}. Shorten these chapters or move some to another course. The largest are {largest}.",
             "modes": {
+                "book": "Book",
                 "read": "Read",
                 "solve": "Solve",
                 "memorize": "Memorize",
@@ -4740,6 +4753,7 @@
                 "defaultModeHelper": "A chapter can set its own mode.",
                 "offeredModes": "Modes students can choose",
                 "offeredModesHelp": {
+                    "withBook": "Book shows the full line in every chapter, including practice solutions. In a task, students can mark a chapter Done from Book without attempting it.",
                     "both": "Students can switch between Read and practice in every chapter.",
                     "read": "Students can switch to Read from a practice chapter. Read chapters stay in Read.",
                     "solve": "Students can switch to Solve from a Read chapter. Practice chapters stay in their own mode.",
