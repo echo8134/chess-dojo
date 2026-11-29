@@ -103,6 +103,20 @@ describe('ReaderPage', () => {
         await screen.findByTestId('reader-page');
     }
 
+    it('links admins to Courses for Reader', async () => {
+        mocks.auth.user = { ...member, isAdmin: true };
+        await renderReader();
+        expect(screen.getByRole('link', { name: 'Courses for Reader' })).toHaveAttribute(
+            'href',
+            '/admin/courses/study',
+        );
+    });
+
+    it('hides the Courses for Reader link from members', async () => {
+        await renderReader();
+        expect(screen.queryByRole('link', { name: 'Courses for Reader' })).toBeNull();
+    });
+
     it('uses only summaries on both visits to a list of ordinary and paid courses', async () => {
         const rows = Array.from({ length: 10 }, (_, index) => ({
             course: { ...courses[0], id: String(index) },

@@ -1,11 +1,12 @@
 'use client';
 
 import { RequestSnackbar } from '@/api/Request';
+import { Link } from '@/components/navigation/Link';
 import CustomTaskEditor from '@/components/profile/trainingPlan/CustomTaskEditor';
 import { Course, CourseType } from '@/database/course';
 import { CustomTaskCategory, RequirementCategory, TaskMaterial } from '@/database/requirement';
 import LoadingPage from '@/loading/LoadingPage';
-import { Container, Stack, Typography } from '@mui/material';
+import { Button, Container, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { CohortBlock } from './CohortBlock';
@@ -33,7 +34,7 @@ interface NewStudy {
 }
 
 export function ReaderPage() {
-    const t = useTranslations('study.overview');
+    const t = useTranslations('study');
     const state = useReaderOverview();
     const [newStudy, setNewStudy] = useState<NewStudy>();
 
@@ -43,7 +44,7 @@ export function ReaderPage() {
     if (state.status === 'error') {
         return (
             <Container sx={{ py: 5 }}>
-                <Typography color='error'>{t('loadFailed')}</Typography>
+                <Typography color='error'>{t('overview.loadFailed')}</Typography>
                 <RequestSnackbar request={state.request} />
             </Container>
         );
@@ -54,7 +55,20 @@ export function ReaderPage() {
         <Container maxWidth='xl' sx={{ py: 4 }} data-testid='reader-page'>
             <Stack spacing={3}>
                 <Stack spacing={2}>
-                    <Stack direction='row' sx={{ justifyContent: 'flex-end' }}>
+                    <Stack
+                        direction='row'
+                        sx={{
+                            justifyContent: 'flex-end',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 2,
+                        }}
+                    >
+                        {user.isAdmin && (
+                            <Button size='small' component={Link} href='/admin/courses/study'>
+                                {t('admin.title')}
+                            </Button>
+                        )}
                         <CohortSwitch
                             cohorts={model.cohorts}
                             value={viewCohort}
