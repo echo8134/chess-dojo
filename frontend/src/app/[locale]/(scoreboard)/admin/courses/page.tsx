@@ -40,7 +40,7 @@ export default function AdminCourseListPage() {
         }
     }, [request]);
 
-    const courses = request.data ?? [];
+    const courses = request.data?.filter((course) => course.type !== CourseType.Study) ?? [];
     const groups = groupByType(courses);
 
     return (
@@ -61,20 +61,21 @@ export default function AdminCourseListPage() {
                         </IconButton>
                         <Typography variant='h5'>Courses</Typography>
                     </Stack>
-                    <Stack direction='row' sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                        <Button component={Link} href='/admin/courses/study' variant='outlined'>
-                            {t('title')}
-                        </Button>
-                        <Button
-                            component={Link}
-                            href='/admin/courses/new'
-                            variant='contained'
-                            startIcon={<AddIcon />}
-                        >
-                            New course
-                        </Button>
-                    </Stack>
+                    <Button
+                        component={Link}
+                        href='/admin/courses/new'
+                        variant='contained'
+                        startIcon={<AddIcon />}
+                    >
+                        New course
+                    </Button>
                 </Stack>
+
+                <Typography variant='body2' color='text.secondary'>
+                    {t.rich('catalogueStudyNotice', {
+                        link: (label) => <Link href='/admin/courses/study'>{label}</Link>,
+                    })}
+                </Typography>
 
                 {request.isLoading() && courses.length === 0 ? (
                     <LoadingPage />

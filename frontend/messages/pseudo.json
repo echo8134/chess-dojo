@@ -4479,7 +4479,7 @@
     },
     "study": {
         "admin": {
-            "title": "Courses for Reader",
+            "title": "[T] Courses for Reader",
             "cohort": "Cohort",
             "cohorts": "Cohorts",
             "task": "Training plan task",
@@ -4488,6 +4488,7 @@
             "assignmentHelp": "Use the seed script to change which courses a training plan task includes.",
             "assignmentsFailed": "Task assignments could not be loaded.",
             "catalogue": "Course catalogue",
+            "catalogueStudyNotice": "[T] Manage study courses in <link>Courses for Reader</link>.",
             "dojoCourses": "Dojo courses",
             "memberCourses": "Member courses",
             "username": "Username",
