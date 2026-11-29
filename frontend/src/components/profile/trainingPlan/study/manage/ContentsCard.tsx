@@ -47,6 +47,7 @@ import { useMemo, useRef, useState } from 'react';
 import {
     CourseEditor,
     CourseOutline,
+    EditOp,
     ItemId,
     ItemView,
     SectionId,
@@ -106,19 +107,12 @@ export interface ContentsCardProps {
     apply: CourseEditor['apply'];
 }
 
+type SectionNameEdit = Extract<EditOp, { type: 'addSection' | 'renameSection' }>;
+
 export function ContentsCard(props: ContentsCardProps) {
     const t = useTranslations('study.manage');
     const { outline, apply, onAddChapters } = props;
-    const [renaming, setRenaming] = useState<SectionView>();
-
-    const addSection = () => {
-        const name = t('sectionNumber', { number: outline.sections.length + 1 });
-        const result = apply({ type: 'addSection', name });
-        if (result.ok && result.created.section) {
-            const id = result.created.section;
-            setRenaming({ id, name, items: [], locked: false });
-        }
-    };
+    const [nameEdit, setNameEdit] = useState<SectionNameEdit>();
 
     if (outline.sections.length === 0) {
         return (
@@ -162,7 +156,12 @@ export function ContentsCard(props: ContentsCardProps) {
                     <Button
                         size='small'
                         startIcon={<CreateNewFolderOutlined />}
-                        onClick={addSection}
+                        onClick={() =>
+                            setNameEdit({
+                                type: 'addSection',
+                                name: t('sectionNumber', { number: outline.sections.length + 1 }),
+                            })
+                        }
                     >
                         {t('contents.addSection')}
                     </Button>
@@ -173,15 +172,20 @@ export function ContentsCard(props: ContentsCardProps) {
             }
         >
             <SelectionBar {...props} />
-            <ContentsGrid {...props} onRename={setRenaming} />
-            {renaming && (
-                <RenameSectionDialog
-                    section={renaming}
-                    onClose={() => setRenaming(undefined)}
-                    onRename={(name) => {
-                        const result = apply({ type: 'renameSection', section: renaming.id, name });
+            <ContentsGrid
+                {...props}
+                onRename={(section) =>
+                    setNameEdit({ type: 'renameSection', section: section.id, name: section.name })
+                }
+            />
+            {nameEdit && (
+                <SectionNameDialog
+                    edit={nameEdit}
+                    onClose={() => setNameEdit(undefined)}
+                    onSave={(name) => {
+                        const result = apply({ ...nameEdit, name });
                         if (result.ok) return;
-                        if (result.error.kind === 'tooLarge') {
+                        if (nameEdit.type === 'renameSection' && result.error.kind === 'tooLarge') {
                             return t('contents.renameTooLarge', {
                                 size: kilobytes(t, result.error.bytes),
                                 limit: kilobytes(t, result.error.limit),
@@ -615,22 +619,23 @@ function SectionHeader({
     );
 }
 
-function RenameSectionDialog({
-    section,
+function SectionNameDialog({
+    edit,
     onClose,
-    onRename,
+    onSave,
 }: {
-    section: SectionView;
+    edit: SectionNameEdit;
     onClose: () => void;
-    onRename: (name: string) => string | undefined;
+    onSave: (name: string) => string | undefined;
 }) {
     const t = useTranslations('study.manage');
-    const [name, setName] = useState(section.name);
+    const [name, setName] = useState(edit.name);
     const [failure, setFailure] = useState<string>();
-    useDirtyDraft(name !== section.name);
+    useDirtyDraft(name !== edit.name);
     const save = () => {
-        if (name.trim() && name.trim() !== section.name) {
-            const error = onRename(name.trim());
+        const sectionName = name.trim() || edit.name;
+        if (edit.type === 'addSection' || sectionName !== edit.name) {
+            const error = onSave(sectionName);
             if (error) {
                 setFailure(error);
                 return;
@@ -640,7 +645,9 @@ function RenameSectionDialog({
     };
     return (
         <Dialog open onClose={onClose} fullWidth maxWidth='xs'>
-            <DialogTitle>{t('contents.renameTitle')}</DialogTitle>
+            <DialogTitle>
+                {t(edit.type === 'addSection' ? 'contents.addSection' : 'contents.renameTitle')}
+            </DialogTitle>
             <DialogContent>
                 <TextField
                     autoFocus

@@ -1109,14 +1109,52 @@ describe('CourseManagePage', () => {
         expect(guards()).toBe(false);
     });
 
+    it('cancels Add section without saving a section', async () => {
+        await openPage();
+        const writes = mocks.server.writes;
+        fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Section name' }), {
+            target: { value: 'Endgames' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await done();
+        expect(stored().sections.map((section) => section.name)).toEqual([
+            'Mate in one',
+            'Mate in two',
+        ]);
+        expect(mocks.server.writes).toBe(writes);
+    });
+
+    it.each(['Endgames', 'Section 3'])('adds one section named %s on Save', async (name) => {
+        await openPage();
+        fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+        const dialog = within(screen.getByRole('dialog'));
+        const input = dialog.getByRole('textbox', { name: 'Section name' });
+        expect(input).toHaveValue('Section 3');
+        fireEvent.change(input, { target: { value: name } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+        await done();
+        expect(stored().sections.map((section) => section.name)).toEqual([
+            'Mate in one',
+            'Mate in two',
+            name,
+        ]);
+    });
+
     it.each(['Add section', 'Chapters open in'])(
         'explains the size refusal from %s',
         async (action) => {
             mocks.server.seed({ ...polgar(), description: 'x'.repeat(410000) });
             await openPage();
-            if (action === 'Add section')
+            if (action === 'Add section') {
                 fireEvent.click(screen.getByRole('button', { name: action }));
-            else choose(screen.getByRole('combobox', { name: action }), 'Memorize');
+                const dialog = within(screen.getByRole('dialog'));
+                const name = dialog.getByRole('textbox', { name: 'Section name' });
+                fireEvent.change(name, { target: { value: 'E' } });
+                fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+                expect(dialog.getByRole('alert')).toHaveTextContent(/shorten these chapters/i);
+                expect(name).toHaveValue('E');
+            } else choose(screen.getByRole('combobox', { name: action }), 'Memorize');
             expect(screen.queryByTestId('course-notice')).toHaveTextContent(/400 KB/);
             expect(stored().sections).toHaveLength(2);
             expect(stored().settings.defaultMode).toBeUndefined();
