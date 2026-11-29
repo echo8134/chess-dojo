@@ -1013,6 +1013,7 @@
         "profile": "[T] Profile",
         "settings": "[T] Settings",
         "coachPortal": "[T] Coach Portal",
+        "admin": "[T] Admin Portal",
         "signOut": "[T] Sign Out",
         "signIn": "[T] Sign In",
         "signUp": "[T] Sign Up",
