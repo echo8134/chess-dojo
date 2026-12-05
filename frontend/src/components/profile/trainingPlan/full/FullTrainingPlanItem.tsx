@@ -34,6 +34,7 @@ import { useTimelineContext } from '../../activity/useTimeline';
 import { TaskTimerIconButton } from '../daily/TaskTimerIconButton';
 import { MINIMUM_TASKS } from '../suggestedTasks';
 import { TaskDialog, TaskDialogView } from '../TaskDialog';
+import { TaskStudyButton } from '../TaskStudyButton';
 
 interface FullTrainingPlanItemProps {
     user: User;
@@ -162,7 +163,7 @@ export const FullTrainingPlanItem = ({
                     }}
                 >
                     <Grid
-                        size={{ xs: 'grow', md: 9 }}
+                        size='grow'
                         onClick={() =>
                             setTaskDialogView(
                                 isCurrentUser && hasProgress
@@ -215,6 +216,7 @@ export const FullTrainingPlanItem = ({
                             <Typography
                                 sx={{
                                     opacity: blocker.isBlocked ? 0.5 : 1,
+                                    overflowWrap: 'anywhere',
                                     fontWeight: 600,
                                 }}
                             >
@@ -287,6 +289,9 @@ export const FullTrainingPlanItem = ({
                                 >
                                     {time}
                                 </Typography>
+                            )}
+                            {isCurrentUser && !blocker.isBlocked && (
+                                <TaskStudyButton task={requirement} placement='row' />
                             )}
                             {UpdateElement}
 

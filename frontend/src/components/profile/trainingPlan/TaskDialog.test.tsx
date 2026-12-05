@@ -8,7 +8,11 @@ import { TaskDialog, TaskDialogView } from './TaskDialog';
 const mocks = vi.hoisted(() => ({
     user: { username: 'viewer', dojoCohort: '1400-1500', progress: {} },
     owner: 'viewer',
+    entries: [],
+    updateUserProgress: vi.fn(),
 }));
+
+vi.mock('@/components/navigation/Link', () => ({ Link: 'a' }));
 
 vi.mock('@/auth/Auth', () => ({
     useAuth: () => ({ user: mocks.user }),
@@ -18,7 +22,7 @@ vi.mock('@/auth/Auth', () => ({
 vi.mock('@/components/profile/activity/useTimeline', () => ({
     useTimelineContext: () => ({
         owner: mocks.owner,
-        entries: [],
+        entries: mocks.entries,
         onNewEntry: vi.fn(),
         request: { isLoading: () => false },
     }),
@@ -29,14 +33,18 @@ vi.mock('@/api/cache/requirements', () => ({
 }));
 
 vi.mock('@/api/Api', () => ({
-    useApi: () => ({ updateUserProgress: vi.fn() }),
+    useApi: () => ({ updateUserProgress: mocks.updateUserProgress }),
 }));
 
 vi.mock('@mui/x-date-pickers-pro', () => ({
     DateTimePicker: () => <input aria-label='Date' readOnly />,
 }));
 
-const task = makeTask({ id: 'polgar', name: 'Solve Polgar M2s' });
+const task = makeTask({
+    id: 'polgar',
+    name: 'Solve Polgar M2s',
+    material: [{ kind: 'COURSE', courseType: 'TACTICS', courseId: 'polgar-book' }],
+});
 
 const timer: Timer = {
     timerSeconds: 0,
@@ -55,13 +63,13 @@ const timer: Timer = {
     getLabel: () => 'Start Timer',
 };
 
-function renderDialog(initialView: TaskDialogView, onClose = vi.fn()) {
+function renderDialog(initialView: TaskDialogView, onClose = vi.fn(), selectedTask = task) {
     return renderWithIntl(
         <TimerContext value={timer}>
             <TaskDialog
                 open
                 onClose={onClose}
-                task={task}
+                task={selectedTask}
                 initialView={initialView}
                 progress={undefined}
                 cohort={COHORT}
@@ -74,6 +82,44 @@ describe('TaskDialog', () => {
     afterEach(() => {
         cleanup();
         mocks.owner = 'viewer';
+        mocks.updateUserProgress.mockReset();
+    });
+
+    it.each(Object.values(TaskDialogView))('opens the linked Reader from %s', (view) => {
+        renderDialog(view);
+        expect(screen.getByRole('link', { name: 'Study' })).toHaveAttribute(
+            'href',
+            '/study/polgar',
+        );
+    });
+
+    it.each(Object.values(TaskDialogView))('omits Study in %s without material', (view) => {
+        renderDialog(view, vi.fn(), { ...task, material: [] });
+        expect(screen.queryByRole('link', { name: 'Study' })).not.toBeInTheDocument();
+    });
+
+    it('keeps unsaved edits out of Study navigation and disables Study while saving', async () => {
+        const save = Promise.withResolvers<never>();
+        mocks.updateUserProgress.mockReturnValue(save.promise);
+        renderDialog(TaskDialogView.Progress);
+        fireEvent.change(screen.getByRole('textbox', { name: 'Comments' }), {
+            target: { value: 'Unsubmitted notes' },
+        });
+        const study = screen.getByRole('link', { name: 'Study' });
+        study.addEventListener('click', (event) => event.preventDefault(), { once: true });
+        fireEvent.click(study);
+        expect(mocks.updateUserProgress).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByTestId('task-updater-save-button'));
+        expect(mocks.updateUserProgress).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('link', { name: 'Study' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Study' })).toBeDisabled();
+
+        save.reject(new Error('Save failed'));
+        expect(await screen.findByRole('link', { name: 'Study' })).toHaveAttribute(
+            'href',
+            '/study/polgar',
+        );
     });
 
     it('shows the progress form for the owner', () => {
@@ -99,6 +145,7 @@ describe('TaskDialog', () => {
         mocks.owner = 'someone-else';
         renderDialog(TaskDialogView.Details);
 
+        expect(screen.queryByRole('link', { name: 'Study' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Log Training' })).not.toBeInTheDocument();
         expect(screen.queryByTestId('task-dialog-progress-button')).not.toBeInTheDocument();
         expect(screen.queryByTestId('task-updater-show-history-button')).not.toBeInTheDocument();

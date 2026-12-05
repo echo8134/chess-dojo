@@ -342,16 +342,10 @@ export const ProgressUpdater = ({
             <TaskDialogFooter
                 view={TaskDialogView.Progress}
                 setView={setView}
+                task={requirement}
+                onClose={onClose}
                 disabled={request.isLoading()}
             >
-                <Button
-                    color='inherit'
-                    onClick={onClose}
-                    disabled={request.isLoading()}
-                    sx={{ textTransform: 'none' }}
-                >
-                    {tCommon('cancel')}
-                </Button>
                 <Button
                     variant='contained'
                     data-testid='task-updater-save-button'

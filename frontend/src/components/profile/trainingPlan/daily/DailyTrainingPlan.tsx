@@ -3,6 +3,7 @@ import {
     formatTime,
     getCurrentCount,
     getTotalCount,
+    isBlocked,
     isPinnable,
     isRequirement,
     Requirement,
@@ -50,6 +51,7 @@ import { TaskDescription } from '../TaskDescription';
 import { TaskDialog, TaskDialogView } from '../TaskDialog';
 import { taskDisplayName } from '../taskDisplayName';
 import { TaskName } from '../TaskName';
+import { TaskStudyButton } from '../TaskStudyButton';
 import { getTaskUnit } from '../taskUnit';
 import { TrainingPlanContext } from '../TrainingPlanTab';
 import { useTrainingPlanProgress } from '../useTrainingPlan';
@@ -352,8 +354,15 @@ function DailyTrainingPlanItem({
     const tCommon = useTranslations('profile.trainingPlan.common');
     const tQuickLog = useTranslations('profile.trainingPlan.quickLog');
     const task = useTranslatedRequirement(suggestion.task) ?? suggestion.task;
-    const { isCurrentUser, pinnedTasks, openPinEditor, timeline, user, toggleSkip } =
-        use(TrainingPlanContext);
+    const {
+        isCurrentUser,
+        pinnedTasks,
+        openPinEditor,
+        timeline,
+        user,
+        toggleSkip,
+        allRequirements,
+    } = use(TrainingPlanContext);
     const isPinned = pinnedTasks.some((t) => t.id === task.id);
 
     const totalCount = getTotalCount(user.dojoCohort, task, true);
@@ -552,6 +561,9 @@ function DailyTrainingPlanItem({
                         </Tooltip>
                     )}
 
+                    {isCurrentUser &&
+                        !isBlocked(user.dojoCohort, user, task, allRequirements, timeline)
+                            .isBlocked && <TaskStudyButton task={task} placement='card' />}
                     {isCurrentUser && <TaskTimerIconButton taskId={task.id} />}
 
                     <Tooltip title={isCurrentUser ? tCommon('logTraining') : ''}>

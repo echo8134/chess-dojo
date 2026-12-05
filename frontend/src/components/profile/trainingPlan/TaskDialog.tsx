@@ -1,7 +1,6 @@
 import { useRequirements } from '@/api/cache/requirements';
 import { useAuth, useFreeTier } from '@/auth/Auth';
 import { formatTime } from '@/board/pgn/boardTools/underboard/clock/ClockUsage';
-import { Link } from '@/components/navigation/Link';
 import { useTimelineContext } from '@/components/profile/activity/useTimeline';
 import DeleteCustomTaskModal from '@/components/profile/trainingPlan/DeleteCustomTaskModal';
 import Position from '@/components/profile/trainingPlan/Position';
@@ -12,7 +11,6 @@ import {
     CustomTask,
     getTotalCount,
     getUnitScore,
-    hasMaterial,
     isComplete,
     isRequirement,
     Requirement,
@@ -338,6 +336,8 @@ function DetailsDialog({ task, onClose, cohort, setView, isOwner }: DetailsDialo
             {isOwner && (
                 <TaskDialogFooter
                     view={TaskDialogView.Details}
+                    task={task}
+                    onClose={onClose}
                     setView={setView}
                     extra={
                         timerRunning ? (
@@ -366,19 +366,6 @@ function DetailsDialog({ task, onClose, cohort, setView, isOwner }: DetailsDialo
                         )
                     }
                 >
-                    <Button color='inherit' onClick={onClose} sx={{ textTransform: 'none' }}>
-                        {tCommon('cancel')}
-                    </Button>
-                    {hasMaterial(task) && (
-                        <Button
-                            component={Link}
-                            href={`/study/${task.id}`}
-                            sx={{ textTransform: 'none' }}
-                            data-testid='task-study-button'
-                        >
-                            {t('study')}
-                        </Button>
-                    )}
                     <Button
                         variant='contained'
                         disableElevation
