@@ -25,7 +25,7 @@ import {
     Typography,
 } from '@mui/material';
 import { useFormatter, useTranslations } from 'next-intl';
-import { ReactNode, use, useRef } from 'react';
+import { ReactNode, use, useLayoutEffect, useRef } from 'react';
 import {
     availableStudyModes,
     chapterOf,
@@ -136,14 +136,43 @@ export function StudyPanel({
         !modes.includes('read') &&
         practiceExport &&
         (practiceExport.beforeFinish || complete || status?.kind === 'givenUp');
-    const toolsWidth = (bookControls ? 68 : 0) + (showCopy ? 34 : 0);
-    // Reserve space for the translated labels as well as the controls beside them.
-    const labelEms = options.reduce((sum, option) => sum + option.label.length, 0) / 2;
-    const modeSpace = (buttonPadding: number) =>
-        `@container footer-tools (max-width: calc(${labelEms}em + ${toolsWidth + options.length * buttonPadding}px))`;
-    const modeSwitch = modes.length > 1 && (
-        <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center' }}>
+    const rowRef = useRef<HTMLDivElement>(null);
+    const buttonsRef = useRef<HTMLDivElement>(null);
+    const showModes = modes.length > 1;
+    useLayoutEffect(() => {
+        const row = rowRef.current;
+        if (!row) return;
+        const [timer, navigation, tools] = row.children;
+        const buttons = buttonsRef.current;
+        const switchBox = buttons?.parentElement;
+        const width = (element: Element) => element.getBoundingClientRect().width;
+        const fit = () => {
+            const rowWidth = width(row);
+            if (rowWidth <= 0) return;
+            const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+            const besideNavigation = rowWidth - width(navigation) - 2 * gap;
+            // Keep measuring the full buttons while the native select occupies their place.
+            const fullTools =
+                width(tools) + (buttons && switchBox ? width(buttons) - width(switchBox) : 0);
+            const centered = Math.max(width(timer), fullTools) * 2 <= besideNavigation;
+            row.dataset.layout = centered
+                ? 'centered'
+                : width(timer) + fullTools <= besideNavigation
+                  ? 'buttons'
+                  : 'select';
+        };
+        fit();
+        const observer = new ResizeObserver(fit);
+        for (const element of [row, timer, navigation, tools, buttons, switchBox]) {
+            if (element) observer.observe(element, { box: 'border-box' });
+        }
+        return () => observer.disconnect();
+    }, [showModes]);
+
+    const modeSwitch = showModes && (
+        <Box sx={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
             <ToggleButtonGroup
+                ref={buttonsRef}
                 size='small'
                 exclusive
                 value={mode}
@@ -151,15 +180,12 @@ export function StudyPanel({
                 aria-label={modeLabel}
                 data-testid='study-mode-switch'
                 sx={{
+                    width: 'max-content',
                     whiteSpace: 'nowrap',
-                    [modeSpace(24)]: {
-                        '& .MuiToggleButton-root': { px: 0.25, letterSpacing: 0 },
-                    },
-                    [modeSpace(12)]: {
-                        '& .MuiToggleButton-root': { px: '1px', textTransform: 'none' },
-                    },
-                    [modeSpace(2)]: {
-                        display: 'none',
+                    '[data-layout="select"] &': {
+                        position: 'absolute',
+                        insetInlineEnd: 0,
+                        visibility: 'hidden',
                     },
                 }}
             >
@@ -178,17 +204,9 @@ export function StudyPanel({
                 inputProps={{ 'aria-label': modeLabel }}
                 sx={{
                     display: 'none',
-                    maxWidth: '100%',
                     fontSize: '0.8125rem',
-                    '& .MuiNativeSelect-select': {
-                        boxSizing: 'border-box',
-                        minWidth: 0,
-                        pr: '16px',
-                    },
-                    '& .MuiNativeSelect-icon': { width: 16 },
-                    [modeSpace(2)]: {
-                        display: 'inline-flex',
-                    },
+                    '& .MuiNativeSelect-select': { height: 'auto', lineHeight: 1.5, py: 0.75 },
+                    '[data-layout="select"] &': { display: 'inline-flex' },
                 }}
             >
                 {options.map(({ value, label }) => (
@@ -265,24 +283,31 @@ export function StudyPanel({
                 }}
             >
                 <Box
+                    ref={rowRef}
                     sx={{
-                        display: 'grid',
-                        gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
+                        display: 'flex',
+                        flexWrap: 'wrap',
                         alignItems: 'center',
-                        gap: 1,
-                        px: 1.5,
-                        height: 56,
-                        '@container study-footer (max-width: 660px)': { gap: 0, px: 0.5 },
-                        '@container study-footer (max-width: 380px)': { px: 0.25 },
+                        columnGap: 1,
+                        rowGap: 0.5,
+                        mx: 1.5,
+                        py: 0.5,
+                        minHeight: 56,
+                        '&[data-layout="centered"]': {
+                            display: 'grid',
+                            gridTemplateColumns: '1fr max-content 1fr',
+                        },
+                        '@container study-footer (max-width: 660px)': { columnGap: 0, mx: 0.5 },
+                        '@container study-footer (max-width: 380px)': { mx: 0.25 },
                         '@container study-footer (max-width: 340px)': {
-                            px: 0,
+                            mx: 0,
                             '& .MuiIconButton-root': { p: 0.5 },
                             '& .MuiButton-startIcon': { mx: 0 },
                             '& .MuiIconButton-sizeSmall': { width: 26, height: 30, p: 0.25 },
                         },
                     }}
                 >
-                    <Box sx={{ justifySelf: 'start' }}>
+                    <Box sx={{ width: 'max-content', whiteSpace: 'nowrap' }}>
                         {session?.timer.kind === 'attached' && (
                             <TimerButton taskId={session.task.id} />
                         )}
@@ -339,21 +364,22 @@ export function StudyPanel({
                             <ChevronRight />
                         </FooterAction>
                     </Stack>
-                    <Box sx={{ minWidth: 0, container: 'footer-tools / inline-size' }}>
-                        <Stack
-                            direction='row'
-                            sx={{
-                                justifyContent: 'flex-end',
-                                alignItems: 'center',
-                                gap: 0.75,
-                                '@container study-footer (max-width: 660px)': { gap: 0 },
-                            }}
-                        >
-                            {showCopy && <PracticeCopyButton getPgn={practiceExport.getPgn} />}
-                            {bookControls}
-                            {modeSwitch}
-                        </Stack>
-                    </Box>
+                    <Stack
+                        direction='row'
+                        sx={{
+                            width: 'max-content',
+                            marginInlineStart: 'auto',
+                            // The board's resize handle occupies the bottom-right corner in Read.
+                            pr: mode === 'read' ? '1.5rem' : 0,
+                            alignItems: 'center',
+                            gap: 0.75,
+                            '@container study-footer (max-width: 660px)': { gap: 0 },
+                        }}
+                    >
+                        {showCopy && <PracticeCopyButton getPgn={practiceExport.getPgn} />}
+                        {bookControls}
+                        {modeSwitch}
+                    </Stack>
                 </Box>
             </Box>
         </Stack>
@@ -408,6 +434,11 @@ function TimerButton({ taskId }: { taskId: string }) {
     const t = useTranslations('study.session');
     const timer = use(TimerContext);
     const time = formatTime(timer.timerSeconds);
+    const clock = (
+        <Box component='span' sx={{ fontVariantNumeric: 'tabular-nums', fontKerning: 'none' }}>
+            {time}
+        </Box>
+    );
 
     if (timer.isRunning) {
         return (
@@ -419,7 +450,7 @@ function TimerButton({ taskId }: { taskId: string }) {
                 data-testid='study-pause-timer'
                 sx={{ alignSelf: 'flex-start' }}
             >
-                {time}
+                {clock}
             </Button>
         );
     }
@@ -433,7 +464,7 @@ function TimerButton({ taskId }: { taskId: string }) {
             data-testid='study-start-timer'
             sx={{ alignSelf: 'flex-start' }}
         >
-            {timer.timerSeconds > 0 ? time : label}
+            {timer.timerSeconds > 0 ? clock : label}
         </Button>
     );
 }

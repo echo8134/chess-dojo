@@ -130,6 +130,39 @@ describe('chapter mode choices', () => {
         expect(screen.getByTestId('study-mode-solve')).toBeVisible();
     });
 
+    it.each([
+        { offerBook: false, name: 'Read or memorize', labels: ['Read', 'Memorize'] },
+        { offerBook: true, name: 'Read, Memorize, or Book', labels: ['Read', 'Memorize', 'Book'] },
+    ])(
+        'offers the same $name choices as buttons and in the dropdown',
+        ({ offerBook, name, labels }) => {
+            const { props } = renderPanel({
+                current: {
+                    ...first,
+                    plan: { mode: 'memorize', side: 'white' },
+                    offeredModes: offerBook ? ['read', 'book'] : ['read'],
+                },
+            });
+            const group = screen.getByRole('group', { name });
+            const select = screen.getByLabelText(name, { selector: 'select' });
+            expect(
+                within(group)
+                    .getAllByRole('button')
+                    .map((button) => button.textContent),
+            ).toEqual(labels);
+            expect(
+                within(select)
+                    .getAllByRole('option', { hidden: true })
+                    .map((option) => option.textContent),
+            ).toEqual(labels);
+            expect(select).toHaveValue('solve');
+            fireEvent.change(select, { target: { value: 'read' } });
+            expect(props.onSetMode).toHaveBeenLastCalledWith('read');
+            fireEvent.change(select, { target: { value: 'solve' } });
+            expect(props.onSetMode).toHaveBeenLastCalledWith('solve');
+        },
+    );
+
     it('hides the switch for a Book chapter without moves when the course switch is off', () => {
         renderPanel({
             current: { ...chapter, offeredModes: [] },
@@ -137,6 +170,7 @@ describe('chapter mode choices', () => {
             status: undefined,
         });
         expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+        expect(screen.queryByRole('combobox', { hidden: true })).toBeNull();
     });
 });
 
