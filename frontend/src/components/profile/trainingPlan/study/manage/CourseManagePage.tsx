@@ -36,6 +36,7 @@ import {
     useRef,
     useState,
 } from 'react';
+import { useLocalStorage } from 'usehooks-ts';
 import {
     canEditCourse,
     CourseEditor,
@@ -48,9 +49,11 @@ import {
     SectionId,
 } from '../courseEditor';
 import { AddChaptersDialog } from './AddChaptersDialog';
+import { AdvancedSwitch } from './AdvancedSwitch';
 import { CommitField, DraftCounter, FieldDraft } from './CommitField';
 import { ContentsCard } from './ContentsCard';
 import { CourseAboutCard, type AboutDraftKey } from './CourseAboutCard';
+import { courseAdvancedSettings } from './courseAdvancedSettings';
 import { Actions, CourseNotice, NoticeAlert, saveLabel } from './CourseNotice';
 import { CoursePartSwitcher } from './CoursePartSwitcher';
 import { DeleteCourseButton } from './DeleteCourseButton';
@@ -98,6 +101,10 @@ function ManageView({ editor }: { editor: CourseEditor }) {
     const [current, setCurrent] = useState<ItemId>();
     const [checked, setChecked] = useState<ItemId[]>([]);
     const [adding, setAdding] = useState(false);
+    const [advanced, setAdvanced] = useLocalStorage('study.manage.advanced', false, {
+        initializeWithValue: false,
+        deserializer: (stored) => stored === 'true',
+    });
     const [tab, setTab] = useState<'chapters' | 'milestones'>('chapters');
     const [refusal, setRefusal] = useState<EditError>();
     const deleting = useRef<ReturnType<typeof deleteCourse>>(undefined);
@@ -142,6 +149,18 @@ function ManageView({ editor }: { editor: CourseEditor }) {
     const previewHref = readerHref && `${readerHref}?view=read`;
     const editable = canEditCourse(user, { ...outline.ref, owner: outline.owner });
     const mayEditCourseProfile = outline.family === 'dojo' || outline.owner === user?.username;
+
+    const advancedSettings = courseAdvancedSettings(
+        outline.settings,
+        advanced,
+        mayEditCourseProfile,
+    );
+    const showTabs = advancedSettings.shows('milestones');
+    const showMilestones = showTabs && tab === 'milestones';
+    const changeAdvanced = (enabled: boolean) => {
+        if (!enabled) setTab('chapters');
+        setAdvanced(enabled);
+    };
 
     const items = outline.sections.flatMap((section) => section.items);
     const currentItem = items.find((view) => view.id === current) ?? items[0];
@@ -430,24 +449,9 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                         gap: 2,
                         alignItems: 'start',
                         gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 380px' },
-                        gridTemplateAreas: {
-                            xs: '"about" "chapters" "settings" "selected"',
-                            md: '"about sidebar" "chapters sidebar" ". sidebar"',
-                        },
-                        gridTemplateRows: { md: 'max-content max-content 1fr' },
                     }}
                 >
-                    {mayEditCourseProfile && (
-                        <Box sx={{ gridArea: 'about', minWidth: 0 }}>
-                            <CourseAboutCard
-                                about={outline.settings.about}
-                                kind={outline.settings.kind}
-                                draftFor={(field) => draftFor('course', field)}
-                                save={commitField}
-                            />
-                        </Box>
-                    )}
-                    <Stack sx={{ gap: 2, minWidth: 0, gridArea: 'chapters' }}>
+                    <Stack sx={{ gap: 2, minWidth: 0 }}>
                         {readerFailure && !gone && (
                             <Alert severity='warning' variant='outlined'>
                                 {t(`openFailed.${readerFailure}`)}
@@ -460,31 +464,33 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                             onDismissRefusal={() => setRefusal(undefined)}
                             onDiscard={discard}
                         />
-                        <Tabs
-                            value={tab}
-                            onChange={(_, next: typeof tab) => setTab(next)}
-                            aria-label={t('milestones.navigation')}
-                            sx={{ borderBottom: 1, borderColor: 'divider' }}
-                        >
-                            <Tab
-                                id='manage-chapters-tab'
-                                aria-controls='manage-content'
-                                value='chapters'
-                                label={t('contents.title')}
-                            />
-                            <Tab
-                                id='manage-milestones-tab'
-                                aria-controls='manage-content'
-                                value='milestones'
-                                label={t('milestones.tab')}
-                            />
-                        </Tabs>
+                        {showTabs && (
+                            <Tabs
+                                value={tab}
+                                onChange={(_, next: typeof tab) => setTab(next)}
+                                aria-label={t('milestones.navigation')}
+                                sx={{ borderBottom: 1, borderColor: 'divider' }}
+                            >
+                                <Tab
+                                    id='manage-chapters-tab'
+                                    aria-controls='manage-content'
+                                    value='chapters'
+                                    label={t('contents.title')}
+                                />
+                                <Tab
+                                    id='manage-milestones-tab'
+                                    aria-controls='manage-content'
+                                    value='milestones'
+                                    label={t('milestones.tab')}
+                                />
+                            </Tabs>
+                        )}
                         <Box
-                            role='tabpanel'
-                            id='manage-content'
-                            aria-labelledby={`manage-${tab}-tab`}
+                            role={showTabs ? 'tabpanel' : undefined}
+                            id={showTabs ? 'manage-content' : undefined}
+                            aria-labelledby={showTabs ? `manage-${tab}-tab` : undefined}
                         >
-                            {tab === 'chapters' ? (
+                            {!showMilestones ? (
                                 <ContentsCard
                                     outline={outline}
                                     current={currentItem?.id}
@@ -502,47 +508,51 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                                 />
                             )}
                         </Box>
-                    </Stack>
-                    <Stack
-                        sx={{
-                            display: { xs: 'contents', md: 'flex' },
-                            gridArea: 'sidebar',
-                            gap: 2,
-                        }}
-                    >
-                        <Box sx={{ gridArea: 'settings' }}>
-                            <SettingsCard
-                                onMilestones={() => {
-                                    setTab('milestones');
-                                    document.getElementById('manage-milestones-tab')?.focus();
-                                }}
-                                apply={apply}
-                                outline={outline}
-                                setCover={
-                                    mayEditCourseProfile
-                                        ? (image) => editor.setCover(image)
-                                        : undefined
-                                }
-                                onDelete={deleteUser && (() => removeCourse(deleteUser))}
-                                onDeleted={discard}
+                        {mayEditCourseProfile && (
+                            <CourseAboutCard
+                                advancedSettings={advancedSettings}
+                                kind={outline.settings.kind}
+                                draftFor={(field) => draftFor('course', field)}
+                                save={commitField}
                             />
-                        </Box>
-                        {currentItem && tab === 'chapters' && (
-                            <Box sx={{ gridArea: 'selected' }}>
-                                <SelectedItemCard
-                                    item={currentItem}
-                                    fieldDraft={draftFor({ item: currentItem.id }, 'name')}
-                                    apply={commitField}
-                                    readerHref={readerHref}
-                                    onFollow={follow}
-                                />
-                            </Box>
                         )}
+                    </Stack>
+                    <Stack sx={{ gap: 2, minWidth: 0 }}>
+                        <SettingsCard
+                            advancedSettings={advancedSettings}
+                            onMilestones={() => {
+                                setTab('milestones');
+                                document.getElementById('manage-milestones-tab')?.focus();
+                            }}
+                            apply={apply}
+                            outline={outline}
+                            setCover={
+                                mayEditCourseProfile ? (image) => editor.setCover(image) : undefined
+                            }
+                            onDelete={deleteUser && (() => removeCourse(deleteUser))}
+                            onDeleted={discard}
+                        />
+                        {currentItem && !showMilestones && (
+                            <SelectedItemCard
+                                item={currentItem}
+                                fieldDraft={draftFor({ item: currentItem.id }, 'name')}
+                                apply={commitField}
+                                readerHref={readerHref}
+                                onFollow={follow}
+                            />
+                        )}
+                        <AdvancedSwitch
+                            advanced={advanced}
+                            onAdvancedChange={changeAdvanced}
+                            count={advancedSettings.count}
+                        />
                     </Stack>
                 </Box>
 
                 {adding && (
                     <AddChaptersDialog
+                        advanced={advanced}
+                        onAdvancedChange={changeAdvanced}
                         editor={editor}
                         outline={outline}
                         onClose={() => setAdding(false)}

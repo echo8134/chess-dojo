@@ -177,6 +177,10 @@ function choose(combobox: HTMLElement, option: string) {
     fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
 }
 
+function toggleAdvanced() {
+    fireEvent.click(screen.getByRole('switch', { name: 'Advanced' }));
+}
+
 async function openPage(ref = REF) {
     renderWithIntl(<CourseManagePage courseRef={ref} />);
     await screen.findByText('Problem 1');
@@ -238,6 +242,7 @@ async function done() {
 
 describe('CourseManagePage', () => {
     beforeEach(() => {
+        window.localStorage.clear();
         mocks.server = createFakeCourseServer();
         mocks.user = member;
         mocks.push.mockReset();
@@ -248,12 +253,97 @@ describe('CourseManagePage', () => {
         if (seeded.status !== 200) throw new Error(JSON.stringify(seeded.body));
     });
 
-    it('opens the empty About guide above Chapters and saves the five answers', async () => {
+    it('puts chapters first and offers the advanced controls from the last switch', async () => {
         await openPage();
+        const add = screen.getByRole('button', { name: 'Add chapters' });
+        const about = screen.getByRole('button', { name: 'About this course' });
+        const advanced = screen.getByRole('switch', { name: 'Advanced' });
+        const before = (first: Element, second: Element) =>
+            expect(
+                first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
+            ).toBeTruthy();
+        before(add, about);
+        before(about, screen.getByText('Course settings'));
+        before(screen.getByText('Selected chapter'), advanced);
+        expect(advanced).not.toBeChecked();
+        expect(advanced).not.toHaveAccessibleDescription();
+        expect(screen.getByRole('textbox', { name: 'What will the reader study?' })).toBeVisible();
+        expect(screen.getByRole('combobox', { name: 'Who can open it' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Upload cover' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Delete course' })).toBeVisible();
+        const optional = () => [
+            screen.queryByRole('tab', { name: 'Milestones' }),
+            screen.queryByRole('textbox', { name: 'Reference 1' }),
+            screen.queryByRole('combobox', { name: 'Kind' }),
+            screen.queryByRole('combobox', { name: 'Chapters open in' }),
+            screen.queryByRole('switch', { name: 'Students can switch modes' }),
+            screen.queryByRole('switch', { name: 'Students may export and copy the PGN' }),
+        ];
+        for (const field of optional()) expect(field).toBeNull();
+        expect(screen.queryByText('Display options')).toBeNull();
+        expect(screen.queryByRole('tablist')).toBeNull();
+        expect(screen.queryByRole('tabpanel')).toBeNull();
+        toggleAdvanced();
+        for (const field of optional()) expect(field).toBeInTheDocument();
+        before(add, about);
+        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        toggleAdvanced();
+        expect(screen.getByRole('button', { name: 'Add chapters' })).toBeVisible();
+        expect(screen.getByText('Selected chapter')).toBeVisible();
+    });
+
+    it.each([
+        { settings: {}, count: 0 },
+        { settings: { allowExport: true }, count: 1 },
+        { settings: { milestoneMode: 'chapter', allowExport: true }, count: 2 },
+    ] as const)(
+        'reports $count advanced course settings and preserves them on a simple edit',
+        async ({ settings, count }) => {
+            mocks.server.seed({ ...polgar(), ...settings });
+            await openPage();
+            const advanced = screen.getByRole('switch', { name: 'Advanced' });
+            if (count === 0) expect(advanced).not.toHaveAccessibleDescription();
+            else
+                expect(advanced).toHaveAccessibleDescription(
+                    count === 1
+                        ? '1 advanced setting is set in this course.'
+                        : '2 advanced settings are set in this course.',
+                );
+            fireEvent.change(titleField(), { target: { value: 'Rook endings' } });
+            fireEvent.blur(titleField());
+            await done();
+            expect(serverCourse()).toMatchObject({ name: 'Rook endings', ...settings });
+        },
+    );
+
+    it('starts simple for an admin and remembers one preference for the page and dialog', async () => {
+        mocks.user = admin;
+        await openPage();
+        expect(screen.getByRole('switch', { name: 'Advanced' })).not.toBeChecked();
+        fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
+        toggleAdvanced();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        cleanup();
+        await openPage();
+        expect(
+            await screen.findByRole('switch', { name: 'Advanced', checked: true }),
+        ).toBeChecked();
+        fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
+        expect(
+            within(screen.getByRole('dialog')).getByRole('switch', { name: 'Advanced' }),
+        ).toBeChecked();
+        toggleAdvanced();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByRole('tablist')).toBeNull();
+    });
+
+    it('opens the empty About guide below Chapters and saves the five answers', async () => {
+        await openPage();
+        toggleAdvanced();
         const toggle = screen.getByRole('button', { name: 'About this course' });
         expect(toggle).toHaveAttribute('aria-expanded', 'true');
         expect(
-            toggle.compareDocumentPosition(screen.getByRole('tab', { name: 'Chapters' })) &
+            screen.getByRole('tab', { name: 'Chapters' }).compareDocumentPosition(toggle) &
                 Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
         const type = (label: string, text: string) => {
@@ -328,6 +418,7 @@ describe('CourseManagePage', () => {
             ],
         });
         await openPage();
+        toggleAdvanced();
         fireEvent.click(screen.getByRole('button', { name: /About this course/ }));
         const question = screen.getByRole('textbox', {
             name: 'What should the reader be able to spot, explain or do afterward?',
@@ -510,6 +601,7 @@ describe('CourseManagePage', () => {
         });
         try {
             await openPage();
+            toggleAdvanced();
             const text = screen.getByRole('textbox', { name: 'Reference 1' });
             fireEvent.change(text, { target: { value: 'Club archive' } });
             fireEvent.blur(text);
@@ -643,6 +735,7 @@ describe('CourseManagePage', () => {
 
     it('saves two chapter milestones and reloads their descriptions and student tasks', async () => {
         await openPage();
+        toggleAdvanced();
         fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
         expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
         expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull();
@@ -669,7 +762,7 @@ describe('CourseManagePage', () => {
         await done();
         cleanup();
         await openPage();
-        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }));
         expect(screen.getByRole('button', { name: 'Each chapter' })).toHaveAttribute(
             'aria-pressed',
             'true',
@@ -688,6 +781,7 @@ describe('CourseManagePage', () => {
 
     it('opens the active milestone control from Settings and keeps instructions when switched off', async () => {
         await openPage();
+        toggleAdvanced();
         fireEvent.click(screen.getByRole('button', { name: 'Milestones: Off' }));
         expect(screen.getByRole('tab', { name: 'Milestones', selected: true })).toHaveFocus();
         fireEvent.click(screen.getByRole('button', { name: 'Each section' }));
@@ -702,7 +796,7 @@ describe('CourseManagePage', () => {
         await done();
         cleanup();
         await openPage();
-        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }));
         expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
         fireEvent.click(screen.getByRole('button', { name: 'Each section' }));
         expect(screen.getByRole('textbox', { name: 'Student tasks' })).toHaveValue(
@@ -860,6 +954,7 @@ describe('CourseManagePage', () => {
 
     it.each([true, false])('stores the text-page choice (%s) for pasted PGN', async (checked) => {
         await openPage();
+        toggleAdvanced();
         fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
         const dialog = within(screen.getByRole('dialog'));
         const pasted = [
@@ -888,6 +983,7 @@ describe('CourseManagePage', () => {
 
     it('uses the mode select alone for a new empty board or position', async () => {
         await openPage();
+        toggleAdvanced();
         const dialog = await upload('pages.pgn', study);
         expect(dialog.getByRole('checkbox', { name: textPageLabel })).toBeChecked();
         fireEvent.click(dialog.getByRole('tab', { name: 'Position (FEN)' }));
@@ -905,6 +1001,7 @@ describe('CourseManagePage', () => {
 
     it('adds the preface, a commented heading and a trailing empty section from a file', async () => {
         await openPage();
+        toggleAdvanced();
         const dialog = await upload('example.pgn', study);
         expect(dialog.getByRole('checkbox', { name: splitLabel })).toBeChecked();
         expect(dialog.getByRole('checkbox', { name: textPageLabel })).toHaveAccessibleDescription(
@@ -925,6 +1022,7 @@ describe('CourseManagePage', () => {
 
     it('keeps all games together when grouping is unchecked', async () => {
         await openPage();
+        toggleAdvanced();
         const dialog = await upload('fallback.PGN', study.replace('[StudyName "My study"]', ''));
         fireEvent.click(dialog.getByRole('checkbox', { name: splitLabel }));
         expect(dialog.getByRole('checkbox', { name: textPageLabel })).toHaveAccessibleDescription(
@@ -943,6 +1041,7 @@ describe('CourseManagePage', () => {
 
     it('offers no heading option for games with moves and imports a heading-only file', async () => {
         await openPage();
+        toggleAdvanced();
         const dialog = await upload('games.pgn', '1. e4 *');
         expect(dialog.queryByRole('checkbox', { name: splitLabel })).toBeNull();
         expect(dialog.queryByRole('checkbox', { name: textPageLabel })).toBeNull();
@@ -958,6 +1057,7 @@ describe('CourseManagePage', () => {
 
     it('previews a grouped upload before confirming the parts and saves the sections in order', async () => {
         await openPage();
+        toggleAdvanced();
         const content = [1, 2, 3, 4]
             .map(
                 (i) =>
@@ -1013,6 +1113,9 @@ describe('CourseManagePage', () => {
         const dialog = await upload('three.pgn', largeChapters(3));
         expect(await dialog.findByText(/19 courses.*2 new courses.*limit is 20/)).toBeVisible();
         expect(dialog.getByRole('button', { name: 'Add 3 chapters' })).toBeDisabled();
+        toggleAdvanced();
+        expect(dialog.getByText(/19 courses.*2 new courses.*limit is 20/)).toBeVisible();
+        expect(dialog.getByRole('button', { name: 'Add 3 chapters' })).toBeDisabled();
         expect(mocks.server.writes).toBe(writes);
     });
 
@@ -1025,6 +1128,7 @@ describe('CourseManagePage', () => {
         const before = serverCourse();
         mocks.server.seed({ ...polgar(), id: 'member.previous-part', name: 'Polgar mates (2)' });
         await openPage();
+        toggleAdvanced();
         const dialog = await upload('one.pgn', largeChapters(1));
         const preview = await dialog.findByTestId('add-import-preview');
         expect(
@@ -1067,7 +1171,10 @@ describe('CourseManagePage', () => {
             const retry = await dialog.findByRole('button', { name: 'Retry' });
             const message = dialog.getByRole('alert');
             expect(message).toHaveTextContent(/import stopped at “Polgar mates \(3\)”/i);
-            const rows = within(message).getAllByRole('listitem');
+            const failureDetails = message.textContent;
+            toggleAdvanced();
+            expect(dialog.getByRole('alert').textContent).toBe(failureDetails);
+            const rows = within(dialog.getByRole('alert')).getAllByRole('listitem');
             expect(rows).toHaveLength(4);
             for (const [i, status] of ['Saved', 'Saved', fault.label, 'Not created'].entries()) {
                 expect(rows[i]).toHaveTextContent(
@@ -1103,6 +1210,7 @@ describe('CourseManagePage', () => {
 
     it('shows the automatic mode and lets the author restore it after choosing a fixed mode', async () => {
         await openPage();
+        toggleAdvanced();
         const field = screen.getByRole('combobox', { name: 'Chapters open in' });
         expect(field).toHaveTextContent('Automatic');
         expect(screen.getByText(/Read for games.*Solve for positions/)).toBeTruthy();
@@ -1130,13 +1238,20 @@ describe('CourseManagePage', () => {
                 });
                 expect(seeded.status).toBe(200);
             }
-            const modes = () => screen.getByRole('group', { name: 'Modes students can choose' });
+            const group = { name: 'Modes students can choose' };
+            const modes = () => screen.getByRole('group', group);
+            const reopenWithModes = async () => {
+                cleanup();
+                await openPage(ref);
+                await screen.findByRole('group', group);
+            };
             const checkbox = (name: string) => within(modes()).getByRole('checkbox', { name });
             const modeSwitch = () =>
                 screen.getByRole('switch', { name: 'Students can switch modes' });
             const exportSwitch = () =>
                 screen.getByRole('switch', { name: 'Students may export and copy the PGN' });
             await openPage(ref);
+            toggleAdvanced();
             expect(modeSwitch()).toBeChecked();
             expect(checkbox('Read')).toBeChecked();
             expect(checkbox('Solve')).toBeChecked();
@@ -1153,8 +1268,7 @@ describe('CourseManagePage', () => {
             await done();
             expect(serverCourse(ref).offeredModes).toEqual(['read', 'solve', 'book']);
 
-            cleanup();
-            await openPage(ref);
+            await reopenWithModes();
             expect(checkbox('Book')).toBeChecked();
             expect(modes()).toHaveAccessibleDescription(
                 'Students can choose the checked modes alongside the chapter’s own mode. Book shows practice solutions and lets students mark a task chapter Done without attempting it.',
@@ -1166,8 +1280,7 @@ describe('CourseManagePage', () => {
             await done();
             expect(serverCourse(ref)).toMatchObject({ offeredModes: ['solve'], allowExport: true });
 
-            cleanup();
-            await openPage(ref);
+            await reopenWithModes();
             expect(checkbox('Read')).not.toBeChecked();
             expect(checkbox('Solve')).toBeChecked();
             expect(exportSwitch()).toBeChecked();
@@ -1185,8 +1298,7 @@ describe('CourseManagePage', () => {
             expect(serverCourse(ref).offeredModes).toEqual([]);
             expect(readCourse(serverCourse(ref)).settings.allowExport).toBe(false);
 
-            cleanup();
-            await openPage(ref);
+            await reopenWithModes();
             expect(modes()).toHaveAccessibleDescription('Every chapter stays in its own mode.');
             expect(modeSwitch()).not.toBeChecked();
             expect(within(modes()).queryAllByRole('checkbox')).toHaveLength(0);
@@ -1205,8 +1317,7 @@ describe('CourseManagePage', () => {
             await done();
             expect(serverCourse(ref)).not.toHaveProperty('offeredModes');
 
-            cleanup();
-            await openPage(ref);
+            await reopenWithModes();
             fireEvent.click(modeSwitch());
             mocks.push.mockClear();
             await done();
@@ -1871,6 +1982,7 @@ describe('CourseManagePage', () => {
         async (action) => {
             mocks.server.seed({ ...polgar(), description: 'x'.repeat(410000) });
             await openPage();
+            toggleAdvanced();
             if (action === 'Add section') {
                 fireEvent.click(screen.getByRole('button', { name: action }));
                 const dialog = within(screen.getByRole('dialog'));
@@ -1879,7 +1991,12 @@ describe('CourseManagePage', () => {
                 fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
                 expect(dialog.getByRole('alert')).toHaveTextContent(/shorten these chapters/i);
                 expect(name).toHaveValue('E');
-            } else choose(screen.getByRole('combobox', { name: action }), 'Memorize');
+            } else {
+                choose(screen.getByRole('combobox', { name: action }), 'Memorize');
+                const refusal = screen.getByTestId('course-notice').textContent;
+                toggleAdvanced();
+                expect(screen.getByTestId('course-notice').textContent).toBe(refusal);
+            }
             expect(screen.queryByTestId('course-notice')).toHaveTextContent(/400 KB/);
             expect(stored().sections).toHaveLength(2);
             expect(stored().settings.defaultMode).toBeUndefined();

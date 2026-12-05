@@ -1,10 +1,7 @@
 import {
-    defaultCourseAbout,
     invalidCourseAboutField,
     isCourseSourceUrl,
     COURSE_ABOUT_LIMITS as limit,
-    normalizeCourseAbout,
-    type CourseAbout,
     type CourseAboutField,
     type CourseAboutKey,
     type CourseKind,
@@ -25,24 +22,11 @@ import { useTranslations } from 'next-intl';
 import { useId, useState } from 'react';
 import type { EditOp } from '../courseEditor';
 import { CommitField, type FieldDraft } from './CommitField';
+import { courseAboutAnswer, type CourseAdvancedSettings } from './courseAdvancedSettings';
 
 export type AboutDraftKey =
     CourseAboutKey | `${CourseAboutKey}.title` | `reference.${number}.${'label' | 'url'}`;
 type DraftFor = (field: AboutDraftKey) => FieldDraft;
-
-function answerText(field: CourseAboutField): string {
-    switch (field.key) {
-        case 'introduction':
-        case 'whenToCheck':
-            return field.text ?? '';
-        case 'steps':
-            return (field.steps ?? []).join('\n');
-        case 'outcomes':
-            return (field.outcomes ?? []).join('\n');
-        case 'references':
-            return (field.references ?? []).map((r) => r.label).join(' · ');
-    }
-}
 
 function editText(
     field: Exclude<CourseAboutField, { key: 'references' }>,
@@ -161,20 +145,35 @@ function ReferenceInputs({
 }
 
 export function CourseAboutCard({
-    about,
+    advancedSettings,
     kind,
     draftFor,
     save,
 }: {
-    about?: CourseAbout;
+    advancedSettings: CourseAdvancedSettings;
     kind?: CourseKind;
     draftFor: DraftFor;
     save: (op: Extract<EditOp, { type: 'setCourseAboutField' | 'setCourseAboutOrder' }>) => boolean;
 }) {
     const t = useTranslations('study.courseSettings.about');
-    const fields = normalizeCourseAbout(about) ?? defaultCourseAbout();
-    const summary = fields.map(answerText).find(Boolean)?.replace(/\s+/g, ' ');
-    const [open, setOpen] = useState(!summary);
+    const { fields, shows } = advancedSettings;
+    const hasReferenceDraft = () =>
+        Array.from({ length: limit.references }, (_, i) => i).some(
+            (i) =>
+                draftFor(`reference.${i}.label`).text !== undefined ||
+                draftFor(`reference.${i}.url`).text !== undefined,
+        );
+    const hasDraft = (field: CourseAboutField) =>
+        draftFor(field.key).text !== undefined ||
+        draftFor(`${field.key}.title`).text !== undefined ||
+        (field.key === 'references' && hasReferenceDraft());
+    const visibleFields = fields.filter((field) => shows(field.key) || hasDraft(field));
+    const summary = visibleFields.map(courseAboutAnswer).find(Boolean)?.replace(/\s+/g, ' ');
+    const [collapsed, setCollapsed] = useState<'summary' | 'empty' | undefined>(
+        summary ? 'summary' : undefined,
+    );
+    const open =
+        !collapsed || (collapsed === 'summary' && !summary) || visibleFields.some(hasDraft);
     const id = useId();
     const replace = (f: CourseAboutField) =>
         fields.map((previous) => (previous.key === f.key ? f : previous));
@@ -199,7 +198,7 @@ export function CourseAboutCard({
             <Button
                 aria-expanded={open}
                 aria-controls={id}
-                onClick={() => setOpen(!open)}
+                onClick={() => setCollapsed(open ? (summary ? 'summary' : 'empty') : undefined)}
                 sx={{
                     display: 'flex',
                     gap: 1.5,
@@ -232,7 +231,7 @@ export function CourseAboutCard({
             </Button>
             {open && (
                 <Stack id={id} spacing={2.75} sx={{ px: 2, pb: 2.5 }}>
-                    {fields.map((field, index) => {
+                    {visibleFields.map((field, index) => {
                         const key = field.key;
                         const question = t(`questions.${key}`);
                         const title = field.title || t(`titles.${key}`);
@@ -278,7 +277,7 @@ export function CourseAboutCard({
                                 ) : (
                                     <CommitField
                                         id={control}
-                                        value={answerText(field)}
+                                        value={courseAboutAnswer(field)}
                                         fieldDraft={draft}
                                         placeholder={t(`examples.${example}.${field.key}`)}
                                         fullWidth
@@ -305,88 +304,92 @@ export function CourseAboutCard({
                                         }}
                                     />
                                 )}
-                                <Box
-                                    component='details'
-                                    sx={{
-                                        mt: 0.75,
-                                        '& > summary': {
-                                            cursor: 'pointer',
-                                            color: 'text.secondary',
-                                            fontSize: '.8rem',
-                                            py: 0.5,
-                                        },
-                                    }}
-                                >
+                                {(shows(`display.${key}`) || titleDraft.text !== undefined) && (
                                     <Box
-                                        component='summary'
-                                        aria-label={t('displayFor', { name: question })}
+                                        component='details'
+                                        sx={{
+                                            mt: 0.75,
+                                            '& > summary': {
+                                                cursor: 'pointer',
+                                                color: 'text.secondary',
+                                                fontSize: '.8rem',
+                                                py: 0.5,
+                                            },
+                                        }}
                                     >
-                                        {field.hidden ? t('hidden') : field.title || t('display')}
-                                    </Box>
-                                    <Stack spacing={0.75} sx={{ mt: 1 }}>
-                                        <CommitField
-                                            label={t('visibleTitle')}
-                                            placeholder={t(`titles.${key}`)}
-                                            value={field.title ?? ''}
-                                            fieldDraft={titleDraft}
-                                            onCommit={(value) =>
-                                                apply({
-                                                    ...field,
-                                                    title: value.trim() || undefined,
-                                                })
-                                            }
-                                            error={
-                                                Array.from(titleDraft.text ?? '').length >
-                                                limit.title
-                                            }
-                                            helperText={t('titleHint')}
-                                            size='small'
-                                            slotProps={{ inputLabel: { shrink: true } }}
-                                        />
-                                        <Stack
-                                            direction='row'
-                                            sx={{
-                                                alignItems: 'center',
-                                                justifyContent: 'space-between',
-                                                flexWrap: 'wrap',
-                                            }}
+                                        <Box
+                                            component='summary'
+                                            aria-label={t('displayFor', { name: question })}
                                         >
-                                            <FormControlLabel
-                                                control={
-                                                    <Checkbox
-                                                        size='small'
-                                                        checked={!!field.hidden}
-                                                        onChange={(_, checked) =>
-                                                            apply({
-                                                                ...field,
-                                                                hidden: checked || undefined,
-                                                            })
-                                                        }
-                                                    />
+                                            {field.hidden
+                                                ? t('hidden')
+                                                : field.title || t('display')}
+                                        </Box>
+                                        <Stack spacing={0.75} sx={{ mt: 1 }}>
+                                            <CommitField
+                                                label={t('visibleTitle')}
+                                                placeholder={t(`titles.${key}`)}
+                                                value={field.title ?? ''}
+                                                fieldDraft={titleDraft}
+                                                onCommit={(value) =>
+                                                    apply({
+                                                        ...field,
+                                                        title: value.trim() || undefined,
+                                                    })
                                                 }
-                                                label={t('hide')}
+                                                error={
+                                                    Array.from(titleDraft.text ?? '').length >
+                                                    limit.title
+                                                }
+                                                helperText={t('titleHint')}
+                                                size='small'
+                                                slotProps={{ inputLabel: { shrink: true } }}
                                             />
-                                            {key !== 'introduction' && (
-                                                <Stack direction='row'>
-                                                    <IconButton
-                                                        aria-label={t('up', { name: title })}
-                                                        disabled={index <= 1}
-                                                        onClick={() => move(index, -1)}
-                                                    >
-                                                        <ArrowUpward fontSize='small' />
-                                                    </IconButton>
-                                                    <IconButton
-                                                        aria-label={t('down', { name: title })}
-                                                        disabled={index === fields.length - 1}
-                                                        onClick={() => move(index, 1)}
-                                                    >
-                                                        <ArrowDownward fontSize='small' />
-                                                    </IconButton>
-                                                </Stack>
-                                            )}
+                                            <Stack
+                                                direction='row'
+                                                sx={{
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    flexWrap: 'wrap',
+                                                }}
+                                            >
+                                                <FormControlLabel
+                                                    control={
+                                                        <Checkbox
+                                                            size='small'
+                                                            checked={!!field.hidden}
+                                                            onChange={(_, checked) =>
+                                                                apply({
+                                                                    ...field,
+                                                                    hidden: checked || undefined,
+                                                                })
+                                                            }
+                                                        />
+                                                    }
+                                                    label={t('hide')}
+                                                />
+                                                {shows('aboutOrder') && key !== 'introduction' && (
+                                                    <Stack direction='row'>
+                                                        <IconButton
+                                                            aria-label={t('up', { name: title })}
+                                                            disabled={index <= 1}
+                                                            onClick={() => move(index, -1)}
+                                                        >
+                                                            <ArrowUpward fontSize='small' />
+                                                        </IconButton>
+                                                        <IconButton
+                                                            aria-label={t('down', { name: title })}
+                                                            disabled={index === fields.length - 1}
+                                                            onClick={() => move(index, 1)}
+                                                        >
+                                                            <ArrowDownward fontSize='small' />
+                                                        </IconButton>
+                                                    </Stack>
+                                                )}
+                                            </Stack>
                                         </Stack>
-                                    </Stack>
-                                </Box>
+                                    </Box>
+                                )}
                             </Box>
                         );
                     })}

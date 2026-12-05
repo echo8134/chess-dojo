@@ -18,7 +18,7 @@ import {
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { type ReactElement, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
     blankGame,
     CourseEditor,
@@ -33,6 +33,7 @@ import {
     SectionId,
 } from '../courseEditor';
 import { previewMyGames } from './addMyGames';
+import { AdvancedSwitch } from './AdvancedSwitch';
 import { useDirtyDraft } from './CommitField';
 import { editErrorText, invalidSaveText, kilobytes, saveLabel } from './CourseNotice';
 import { FieldSelect, ModeSelect, SideSelect } from './ItemSelects';
@@ -45,6 +46,11 @@ const SOURCES: Source[] = ['paste', 'upload', 'mygames', 'empty', 'fen'];
 const NAMED_PROBLEMS = 5;
 
 const NEW_SECTION = 'new';
+
+interface ImportOption {
+    control: ReactElement;
+    summary: string | false | undefined;
+}
 
 /** What the chosen tab would add, or why it cannot add anything yet. */
 type Reading =
@@ -61,13 +67,22 @@ function fromImport(read: PgnImport): Reading {
 }
 
 export interface AddChaptersDialogProps {
+    advanced: boolean;
+    onAdvancedChange: (advanced: boolean) => void;
     editor: CourseEditor;
     outline: CourseOutline;
     onClose: () => void;
     onAdded: (items: ItemId[]) => void;
 }
 
-export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChaptersDialogProps) {
+export function AddChaptersDialog({
+    advanced,
+    onAdvancedChange,
+    editor,
+    outline,
+    onClose,
+    onAdded,
+}: AddChaptersDialogProps) {
     const t = useTranslations('study.manage');
     const [source, setSource] = useState<Source>('paste');
     const [text, setText] = useState('');
@@ -152,11 +167,11 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
 
     const sections = source === 'upload' && reading.kind === 'games' ? reading.sections : undefined;
     const groups = splitHeadings ? sections : undefined;
+    const importGames =
+        groups?.flatMap((group) => group.games) ?? (reading.kind === 'games' ? reading.games : []);
     const emptyPages =
-        (source === 'upload' || source === 'paste') && reading.kind === 'games'
-            ? (groups?.flatMap((group) => group.games) ?? reading.games).filter(
-                  (game) => game.emptyPage,
-              ).length
+        source === 'upload' || source === 'paste'
+            ? importGames.filter((game) => game.emptyPage).length
             : 0;
     const applyBook = emptyPages > 0 && emptyPagesAsBook;
     const importName = sectionName?.trim() || defaultSectionName;
@@ -224,10 +239,125 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     const busy = !!submission && !failure;
     const plan = preview?.ok ? preview : undefined;
     const split = !!plan && plan.parts.some((part) => part.ref.id !== editor.ref.id);
+    const detailedSplit = advanced && split;
     const chapterCount = plan
         ? plan.parts.reduce((sum, part) => sum + part.count, 0)
         : (groups?.reduce((sum, group) => sum + group.games.length, 0) ??
           (reading.kind === 'games' ? reading.games.length : 0));
+
+    const targetSection = outline.sections.find((section) => section.id === target);
+    const optionRows: Record<string, (ImportOption | false | undefined)[]> = {
+        file: [
+            sections && {
+                control: (
+                    <FormControlLabel
+                        key='headings'
+                        control={
+                            <Checkbox
+                                checked={splitHeadings}
+                                onChange={(_, checked) => setSplitHeadings(checked)}
+                            />
+                        }
+                        label={t('add.startSections')}
+                    />
+                ),
+                summary: t(
+                    splitHeadings ? 'add.sectionsSummary' : 'add.noSectionsFromHeadingsSummary',
+                ),
+            },
+            emptyPages > 0 && {
+                control: (
+                    <FormControl key='textPages' sx={{ mt: 1 }}>
+                        <FormControlLabel
+                            label={t('add.emptyPagesAsBook')}
+                            control={
+                                <Checkbox
+                                    checked={emptyPagesAsBook}
+                                    onChange={(_, checked) => setEmptyPagesAsBook(checked)}
+                                    slotProps={{
+                                        input: { 'aria-describedby': 'empty-pages-help' },
+                                    }}
+                                />
+                            }
+                        />
+                        <FormHelperText id='empty-pages-help'>
+                            {t('add.emptyPagesHelp', { count: emptyPages })}
+                        </FormHelperText>
+                    </FormControl>
+                ),
+                summary: t(
+                    !emptyPagesAsBook
+                        ? 'add.noTextPagesSummary'
+                        : plan?.skipped.length
+                          ? 'add.textPagesWithSkipsSummary'
+                          : 'add.textPagesSummary',
+                    { count: emptyPages },
+                ),
+            },
+        ],
+        destination: [
+            !foldersOnly &&
+                !groups && {
+                    control: (
+                        <FieldSelect
+                            key='target'
+                            label={t('add.addTo')}
+                            value={target}
+                            choices={[...outline.sections.map((s) => s.id), NEW_SECTION]}
+                            labelOf={(choice) =>
+                                choice === NEW_SECTION
+                                    ? t('add.newSection')
+                                    : (outline.sections.find((s) => s.id === choice)?.name ?? '')
+                            }
+                            onChange={setTarget}
+                        />
+                    ),
+                    summary:
+                        outline.sections.length > 1 &&
+                        targetSection &&
+                        t('add.targetSummary', { name: targetSection.name }),
+                },
+            !foldersOnly &&
+                showName && {
+                    control: (
+                        <TextField
+                            key='sectionName'
+                            fullWidth
+                            label={t('add.sectionName')}
+                            value={sectionName ?? defaultSectionName}
+                            onChange={(event) => setSectionName(event.target.value)}
+                        />
+                    ),
+                    summary:
+                        importName !== defaultSectionName
+                            ? t('add.namedSectionSummary', { name: importName })
+                            : !groups && !!lastOpen && t('add.newSectionSummary'),
+                },
+        ],
+        defaults: [
+            {
+                control: <ModeSelect key='mode' look='field' value={mode} onChange={setMode} />,
+                summary:
+                    mode !== 'inherit' &&
+                    importGames.some(
+                        (game) => !game.settings.mode && !(applyBook && game.emptyPage),
+                    ) &&
+                    t('add.modeSummary', { mode: t(`modes.${mode}`) }),
+            },
+            {
+                control: <SideSelect key='side' look='field' value={side} onChange={setSide} />,
+                summary:
+                    side !== 'auto' &&
+                    importGames.some((game) => !game.settings.side) &&
+                    t('add.sideSummary', { side: t(`sides.${side}`) }),
+            },
+        ],
+    };
+    const partsNote = t(outline.family === 'dojo' ? 'add.dojoParts' : 'add.memberParts');
+    const summaries = Object.values(optionRows)
+        .flat()
+        .flatMap((option) => (option && option.summary ? [option.summary] : []));
+    if (split) summaries.push(t('add.splitSummary', { count: plan.parts.length }), partsNote);
 
     const add = () => {
         if (!plan?.canImport || busy) return;
@@ -287,7 +417,9 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                             value={text}
                             onChange={(event) => setText(event.target.value)}
                             placeholder={t('add.pastePlaceholder')}
-                            helperText={t('add.eachGame')}
+                            helperText={
+                                advanced || reading.kind !== 'games' ? t('add.eachGame') : undefined
+                            }
                             slotProps={{ htmlInput: { 'aria-label': t('add.pgn') } }}
                         />
                     )}
@@ -332,17 +464,7 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                                     />
                                 </Button>
                             </Stack>
-                            {sections ? (
-                                <FormControlLabel
-                                    control={
-                                        <Checkbox
-                                            checked={splitHeadings}
-                                            onChange={(_, checked) => setSplitHeadings(checked)}
-                                        />
-                                    }
-                                    label={t('add.startSections')}
-                                />
-                            ) : (
+                            {!sections && (advanced || reading.kind !== 'games') && (
                                 <Typography
                                     variant='caption'
                                     sx={{ color: 'text.secondary', px: 1.75 }}
@@ -374,59 +496,37 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                             }
                         />
                     )}
-
-                    <ReadLine reading={reading} source={source} />
-                    {emptyPages > 0 && (
-                        <FormControl sx={{ mt: 1 }}>
-                            <FormControlLabel
-                                label={t('add.emptyPagesAsBook')}
-                                control={
-                                    <Checkbox
-                                        checked={emptyPagesAsBook}
-                                        onChange={(_, checked) => setEmptyPagesAsBook(checked)}
-                                        slotProps={{
-                                            input: { 'aria-describedby': 'empty-pages-help' },
-                                        }}
-                                    />
-                                }
-                            />
-                            <FormHelperText id='empty-pages-help'>
-                                {t('add.emptyPagesHelp', { count: emptyPages })}
-                            </FormHelperText>
-                        </FormControl>
-                    )}
-
-                    {!foldersOnly && (!groups || showName) && (
-                        <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>
-                            {!groups && (
-                                <FieldSelect
-                                    label={t('add.addTo')}
-                                    value={target}
-                                    choices={[...outline.sections.map((s) => s.id), NEW_SECTION]}
-                                    labelOf={(choice) =>
-                                        choice === NEW_SECTION
-                                            ? t('add.newSection')
-                                            : (outline.sections.find((s) => s.id === choice)
-                                                  ?.name ?? '')
-                                    }
-                                    onChange={setTarget}
-                                />
-                            )}
-                            {showName && (
-                                <TextField
-                                    fullWidth
-                                    label={t('add.sectionName')}
-                                    value={sectionName ?? defaultSectionName}
-                                    onChange={(event) => setSectionName(event.target.value)}
-                                />
-                            )}
-                        </Stack>
-                    )}
-                    <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>
-                        <ModeSelect look='field' value={mode} onChange={setMode} />
-                        <SideSelect look='field' value={side} onChange={setSide} />
-                    </Stack>
                 </Box>
+                <ReadLine reading={reading} source={source} />
+                {!advanced &&
+                    !submission &&
+                    plan?.canImport &&
+                    summaries.map((summary) => (
+                        <Typography key={summary} variant='body2' sx={{ mt: 0.5 }}>
+                            {summary}
+                        </Typography>
+                    ))}
+                {advanced &&
+                    !submission &&
+                    Object.entries(optionRows).map(([row, options]) => {
+                        const controls = options.flatMap((option) =>
+                            option ? [option.control] : [],
+                        );
+                        return (
+                            controls.length > 0 && (
+                                <Box
+                                    key={row}
+                                    sx={
+                                        row === 'file'
+                                            ? undefined
+                                            : { display: 'flex', gap: 2, mt: 2.5 }
+                                    }
+                                >
+                                    {controls}
+                                </Box>
+                            )
+                        );
+                    })}
 
                 {error?.kind === 'catalogueRequired' &&
                     (catalogue === 'failed' ? (
@@ -462,7 +562,7 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                                 : editErrorText(t, error, outline)}
                     </Alert>
                 )}
-                {plan && (split || plan.skipped.length > 0 || failure) && (
+                {plan && (detailedSplit || plan.skipped.length > 0 || failure) && (
                     <Alert
                         severity={failure ? 'error' : 'warning'}
                         variant='outlined'
@@ -478,10 +578,10 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                                     : saveLabel(t, failure.save).text}
                             </>
                         )}
-                        {split &&
+                        {detailedSplit &&
                             !failure &&
                             t('add.splitPreview', { limit: kilobytes(t, outline.size.limit) })}
-                        {(split || failure) && (
+                        {(detailedSplit || failure) && (
                             <Box component='ol' sx={{ pl: 3, my: 1 }}>
                                 {plan.parts.map((part, index) => {
                                     let status;
@@ -507,11 +607,9 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                                 })}
                             </Box>
                         )}
-                        {split &&
-                            !failure &&
-                            t(outline.family === 'dojo' ? 'add.dojoParts' : 'add.memberParts')}
+                        {detailedSplit && !failure && partsNote}
                         {plan.skipped.length > 0 && (
-                            <Box sx={{ mt: split ? 1 : 0 }}>
+                            <Box sx={{ mt: detailedSplit ? 1 : 0 }}>
                                 {plan.skipped.map(({ title, bytes }, i) => (
                                     <Typography key={i} variant='body2'>
                                         {t('add.skippedChapter', {
@@ -531,7 +629,10 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                     </Alert>
                 )}
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ flexWrap: 'wrap' }}>
+                <Box sx={{ mr: 'auto', pl: 1 }}>
+                    <AdvancedSwitch advanced={advanced} onAdvancedChange={onAdvancedChange} />
+                </Box>
                 <Button disabled={busy} onClick={onClose}>
                     {failure ? t('add.close') : t('cancel')}
                 </Button>

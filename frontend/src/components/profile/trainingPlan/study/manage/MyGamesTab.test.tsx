@@ -194,6 +194,7 @@ const splitLabel = 'Start a new section for each folder';
 
 describe('Add chapters from My Games', () => {
     beforeEach(() => {
+        localStorage.clear();
         mocks.server = createFakeCourseServer();
         mocks.user = member;
         currentApi = api();
@@ -221,6 +222,7 @@ describe('Add chapters from My Games', () => {
         expect(
             dialog.queryByRole('checkbox', { name: 'Chapters without moves are text pages' }),
         ).toBeNull();
+        fireEvent.click(dialog.getByRole('switch', { name: 'Advanced' }));
         fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Mode' }));
         fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Read' }));
         fireEvent.click(add);
@@ -461,6 +463,33 @@ describe('Add chapters from My Games', () => {
         ]);
     });
 
+    it('names five left-out games from a folder and counts the rest in both views', async () => {
+        mocks.tree = myGamesFixture('member', [
+            ...TREE,
+            {
+                folder: 'broken-games',
+                name: 'Broken games',
+                entries: Array.from({ length: 8 }, (_, i) => ({
+                    game: `broken-${i}`,
+                    players: [`Player ${i + 1}`, 'Guest'],
+                    pgn: '1. e4 e5 2. Ke3 *',
+                })),
+            },
+        ]);
+        const dialog = await openTab();
+        fireEvent.click(dialog.getByRole('checkbox', { name: 'Broken games' }));
+        for (const advanced of [false, true]) {
+            if (advanced) fireEvent.click(dialog.getByRole('switch', { name: 'Advanced' }));
+            const line = await dialog.findByText(/Player 1 vs Guest left out/);
+            expect(line).toBeVisible();
+            for (let player = 1; player <= 5; player++) {
+                expect(line).toHaveTextContent(`Player ${player} vs Guest left out`);
+            }
+            expect(line).not.toHaveTextContent(/Player [6-8] vs Guest/);
+            expect(line).toHaveTextContent('3 more games left out.');
+        }
+    });
+
     it('shows its progress and lists a game that cannot be read', async () => {
         const held = Promise.withResolvers<undefined>();
         mocks.holdGames = held.promise;
@@ -487,6 +516,8 @@ describe('Add chapters from My Games', () => {
         const dialog = await openTab();
         fireEvent.click(dialog.getByRole('checkbox', { name: 'Long vs Comment' }));
         fireEvent.click(dialog.getByRole('checkbox', { name: 'Longer vs Comment' }));
+        expect(await dialog.findByText('This import will be split into 2 courses.')).toBeVisible();
+        fireEvent.click(dialog.getByRole('switch', { name: 'Advanced' }));
         const preview = await dialog.findByTestId('add-import-preview');
         expect(preview).toHaveTextContent('My games course (2)');
         expect(dialog.getByRole('button', { name: 'Import across 2 courses' })).toBeEnabled();
