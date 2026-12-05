@@ -3,7 +3,13 @@
  * or an HTTP status. Both UIs, the reader and the lesson player see only these types.
  */
 
-import type { OfferedMode } from '@jackstenglein/chess-dojo-common/src/database/course';
+import type {
+    CourseAbout,
+    CourseAboutField,
+    CourseAboutKey,
+    CourseKind,
+    OfferedMode,
+} from '@jackstenglein/chess-dojo-common/src/database/course';
 
 declare const brand: unique symbol;
 type Brand<T, Name extends string> = T & { readonly [brand]: Name };
@@ -149,8 +155,8 @@ export type CourseFamily = 'dojo' | 'personal';
  * What the author calls the course. It is a label for the overview and a preset the settings
  * form offers for the default mode. Nothing else reads it.
  */
-export const COURSE_KINDS = ['games', 'opening', 'tactics', 'lesson'] as const;
-export type CourseKind = (typeof COURSE_KINDS)[number];
+export { COURSE_KINDS } from '@jackstenglein/chess-dojo-common/src/database/course';
+export type { CourseKind } from '@jackstenglein/chess-dojo-common/src/database/course';
 
 /**
  * `editors` means only people who may edit the course can open it: the owner of a personal
@@ -166,6 +172,7 @@ export interface MilestoneText {
 }
 
 export interface CourseSettings {
+    about?: CourseAbout;
     milestoneMode?: MilestoneMode;
     name: string;
     kind?: CourseKind;
@@ -205,6 +212,8 @@ export interface SectionView {
 
 /** Everything a UI shows about a course. Derived from the stored course on every change. */
 export interface CourseOutline {
+    owner: string;
+    coverUrl?: string;
     ref: CourseRef;
     family: CourseFamily;
     settings: CourseSettings;
@@ -225,7 +234,9 @@ export interface Placement {
  * op applies to a newer version of the course. The editor relies on that after a save conflict.
  */
 export type EditOp =
-    | { type: 'setCourseSettings'; settings: Partial<CourseSettings> }
+    | { type: 'setCourseSettings'; settings: Partial<Omit<CourseSettings, 'about'>> }
+    | { type: 'setCourseAboutField'; field: CourseAboutField }
+    | { type: 'setCourseAboutOrder'; keys: CourseAboutKey[] }
     | { type: 'addSection'; name: string; before?: SectionId }
     | { type: 'renameSection'; section: SectionId; name: string }
     | { type: 'moveSection'; section: SectionId; before?: SectionId }
@@ -292,6 +303,7 @@ export interface RebaseReport {
     }[];
     /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
     overwritten: ItemId[];
+    overwrittenAbout?: (CourseAboutKey | 'order')[];
     overwrittenMilestones?: {
         target:
             | { kind: 'item'; item: ItemId }
@@ -310,6 +322,8 @@ export interface RebaseReport {
 
 /** One of the caller's own courses, for the overview. A list row holds only summary fields. */
 export interface CourseSummary {
+    coverUrl?: string;
+    kind?: string;
     milestoneCount?: number;
     ref: CourseRef;
     name: string;

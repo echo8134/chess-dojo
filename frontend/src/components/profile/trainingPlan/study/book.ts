@@ -41,7 +41,7 @@ export type StudyItem = CanonicalItem | OwnItem;
 
 export interface StudyChapter {
     /** Absent for chapters assembled from a directory. */
-    course?: Pick<Course, 'type' | 'id' | 'owner' | 'allowExport'>;
+    course?: Pick<Course, 'type' | 'id' | 'owner' | 'allowExport' | 'kind' | 'coverUrl'>;
     milestones?: { mode: 'chapter' } | { mode: 'section'; id: string; text?: MilestoneText };
     name: string;
     items: StudyItem[];
@@ -76,6 +76,8 @@ export function courseBook(course: Course): StudyBook {
         id: course.id,
         owner: course.owner,
         allowExport: outline.settings.allowExport,
+        coverUrl: course.coverUrl,
+        kind: course.kind,
     };
     const mode = outline.settings.milestoneMode;
     const chapters = outline.sections.flatMap((section): StudyChapter[] =>
@@ -100,7 +102,7 @@ export function courseBook(course: Course): StudyBook {
                           id: item.id,
                           name: item.title,
                           pgn: item.pgn,
-                          milestone: item.milestone,
+                          milestone: mode === 'chapter' ? item.milestone : undefined,
                           plan: item.plan,
                           allowExport: source.allowExport,
                           offeredModes: outline.settings.offeredModes,

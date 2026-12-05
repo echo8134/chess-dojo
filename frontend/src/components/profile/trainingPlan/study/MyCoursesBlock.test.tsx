@@ -3,7 +3,9 @@ import { SubscriptionStatus, User } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { courseStore } from './courseEditor';
 import { createFakeCourseServer, FakeCourseServer } from './courseEditor/testing/fakeCourseServer';
+import { CourseMilestones } from './CourseMilestones';
 import { MyCoursesBlock } from './MyCoursesBlock';
 import { user } from './overviewFixtures';
 
@@ -61,6 +63,32 @@ describe('MyCoursesBlock', () => {
         cleanup();
     });
 
+    it('hides a stale list milestone strip when the reader already holds the course with milestones off', async () => {
+        mocks.user = subscriber;
+        const ref = { type: CourseType.Member, id: 'student.disabled-milestones' };
+        const result = mocks.server.put(subscriber, {
+            ...ref,
+            name: 'Past milestones',
+            milestoneMode: 'off',
+            milestoneCount: 5,
+            chapters: [
+                {
+                    name: 'Opening',
+                    milestoneTasks: 'Remember this later',
+                    modules: [
+                        { id: 'ops', pgns: ['[StudyMilestoneTasks "Look for checks"]\n\n1. e4 *'] },
+                    ],
+                },
+            ],
+        });
+        expect(result.status).toBe(200);
+        await courseStore.load(api(), ref);
+        const reads = mocks.server.requests.filter((r) => r.method === 'GET').length;
+        renderWithIntl(<CourseMilestones {...ref} count={5} />);
+        expect(screen.queryByTestId('milestone-strip')).toBeNull();
+        expect(mocks.server.requests.filter((r) => r.method === 'GET')).toHaveLength(reads);
+    });
+
     it('shows a saved milestone count without opening any of the member’s courses', async () => {
         mocks.user = subscriber;
         expect(
@@ -91,7 +119,7 @@ describe('MyCoursesBlock', () => {
         if (!openings || !endgames) throw new Error('a course is missing');
         expect(within(openings).getByText('Private')).toBeTruthy();
         expect(within(endgames).getByText('Visible to other members')).toBeTruthy();
-        expect(within(openings).getByRole('link', { name: 'Read' }).getAttribute('href')).toBe(
+        expect(within(openings).getByRole('link', { name: 'Contents' }).getAttribute('href')).toBe(
             '/study/course/MEMBER/student.openings-0001',
         );
         expect(within(openings).getByRole('link', { name: 'Manage' }).getAttribute('href')).toBe(
@@ -112,7 +140,7 @@ describe('MyCoursesBlock', () => {
 
         const rows = await screen.findAllByTestId('reader-own-course');
         expect(rows).toHaveLength(2);
-        expect(within(rows[0]).getByRole('link', { name: 'Read' })).toBeTruthy();
+        expect(within(rows[0]).getByRole('link', { name: 'Contents' })).toBeTruthy();
         expect(within(rows[0]).queryByRole('link', { name: 'Manage' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'New course' })).toBeNull();
     });

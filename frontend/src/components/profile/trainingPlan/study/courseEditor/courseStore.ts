@@ -35,12 +35,13 @@ export interface CourseStore {
      * Calls the listener after each newer version of the course, and after the course was
      * dropped. The reader hooks then build their book from `load` again, which answers from the
      * store or reads the course again. Item keys are stable, so the open item, the done marks
-     * and the working copies still match.
+     * and the working copies still match. With includeCurrent, a held course is delivered at
+     * subscription, or when first read. This lets a list row use the book without opening it.
      */
     subscribe(
         ref: CourseRef,
         listener: Listener,
-        options?: { refreshOnVisible?: boolean; notifyOnFirstRead?: boolean },
+        options?: { refreshOnVisible?: boolean; includeCurrent?: boolean },
     ): () => void;
 }
 
@@ -111,7 +112,7 @@ export function createCourseStore(
     const entries = new Map<string, Entry>();
     const listeners = new Map<
         string,
-        Set<{ listener: Listener; refreshOnVisible: boolean; notifyOnFirstRead: boolean }>
+        Set<{ listener: Listener; refreshOnVisible: boolean; includeCurrent: boolean }>
     >();
     const keyOf = (ref: CourseRef) => `${ref.type}/${ref.id}`;
     let sequence = 0;
@@ -132,14 +133,17 @@ export function createCourseStore(
         visibility?.onVisible(onVisible);
     }
 
+    function notify(listener: Listener, course: Course | undefined) {
+        try {
+            listener(course);
+        } catch (error) {
+            logger.error?.('The course store caught an error', error);
+        }
+    }
+
     function tell(key: string, course: Course | undefined, firstRead: boolean) {
         for (const subscription of listeners.get(key) ?? []) {
-            if (firstRead && !subscription.notifyOnFirstRead) continue;
-            try {
-                subscription.listener(course);
-            } catch (error) {
-                logger.error?.('The course store caught an error', error);
-            }
+            if (!firstRead || subscription.includeCurrent) notify(subscription.listener, course);
         }
     }
 
@@ -270,10 +274,12 @@ export function createCourseStore(
             const subscription = {
                 listener,
                 refreshOnVisible: options?.refreshOnVisible ?? true,
-                notifyOnFirstRead: options?.notifyOnFirstRead ?? false,
+                includeCurrent: options?.includeCurrent ?? false,
             };
             set.add(subscription);
             listeners.set(key, set);
+            const held = entries.get(key)?.held;
+            if (subscription.includeCurrent && held) notify(listener, held.course);
             return () => set.delete(subscription);
         },
 

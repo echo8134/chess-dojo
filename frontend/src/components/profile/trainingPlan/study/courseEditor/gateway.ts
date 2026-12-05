@@ -16,10 +16,11 @@ import { Course, CourseStatus, CourseType } from '@/database/course';
 import { CourseRef, CourseSummary } from './model';
 
 export type EditorCourseApi = Pick<CourseApiContextType, 'getCourse' | 'setCourse'> &
-    Partial<Pick<CourseApiContextType, 'listCourses'>>;
+    Partial<Pick<CourseApiContextType, 'listCourses' | 'setCourseCover'>>;
 
 /** The calls of api/courseApi.ts the editor makes. */
 export type CourseApi = Pick<CourseApiContextType, 'getCourse' | 'listCourses' | 'setCourse'> & {
+    setCourseCover?: CourseApiContextType['setCourseCover'];
     deleteCourse: typeof deleteCourse;
     listMemberCoursePage: typeof listMemberCoursePage;
 };
@@ -82,6 +83,7 @@ export interface CourseGateway {
      * the one this request computes.
      */
     write(course: Course): Promise<WriteResult>;
+    writeCover(course: Course, image: string | null): Promise<WriteResult>;
 
     /** Member courses, drafts included: the caller's own, or an admin's pick of a member's. */
     listMember(owner?: string): Promise<ListResult>;
@@ -111,6 +113,22 @@ export function httpCourseGateway(api: CourseApi): CourseGateway {
         async write(course) {
             try {
                 const { data } = await api.setCourse(course);
+                return { kind: 'saved', course: data };
+            } catch (error) {
+                const failure = writeFailure(error);
+                return failure === 'unread' ? readConflict(gateway, course) : failure;
+            }
+        },
+
+        async writeCover(course, image) {
+            try {
+                if (!api.setCourseCover) throw new Error('Course cover service unavailable');
+                const { data } = await api.setCourseCover(
+                    course.type,
+                    course.id,
+                    course.revision,
+                    image,
+                );
                 return { kind: 'saved', course: data };
             } catch (error) {
                 const failure = writeFailure(error);
@@ -173,6 +191,7 @@ export function courseApiOf(api: EditorCourseApi): CourseApi {
     return {
         getCourse: api.getCourse,
         setCourse: api.setCourse,
+        setCourseCover: api.setCourseCover,
         listCourses:
             api.listCourses ??
             (async (type) => (await listAdminCourses()).filter((course) => course.type === type)),
@@ -228,5 +247,7 @@ function summaryOf(course: Course): CourseSummary {
         name: course.name,
         audience: course.status === CourseStatus.Draft ? 'editors' : 'members',
         milestoneCount: course.milestoneCount,
+        coverUrl: course.coverUrl,
+        kind: course.kind,
     };
 }

@@ -352,6 +352,94 @@ afterEach(async () => {
 });
 
 describe('useStudy: book, current item and done marks', () => {
+    it('opens Contents on the requested working copy without fetching a game or starting a clock', async () => {
+        const copy = copyOf('copy-b', KEY_B, PGN_B);
+        mocks.api.listGamesByOwner.mockResolvedValue({ data: { games: [copy] } });
+        mocks.api.getGame.mockRejectedValue(new Error('Game offline'));
+        const view = renderHook(() => useStudy(TASK_SOURCE, KEY_B, false, 'contents'), { wrapper });
+        await waitFor(() => expect(view.result.current.status).toBe('ready'));
+        const study = view.result.current as StudyReady;
+        expect(study.current.key).toBe(KEY_B);
+        expect(study.workedOn.has(KEY_B)).toBe(true);
+        expect(study.courses[0].name).toBe(course.name);
+        expect(study.book.title).toBe(task.name);
+        expect(mocks.api.getGame).not.toHaveBeenCalled();
+        expect(setClock).not.toHaveBeenCalled();
+    });
+
+    it('keeps every stored part in order even when one is empty', async () => {
+        mocks.api.getCourse.mockImplementation((_type: string, id: string) =>
+            Promise.resolve({
+                data: {
+                    course:
+                        id === 'p1'
+                            ? { ...part1, owner: 'coach', chapters: [] }
+                            : { ...part2, owner: 'staff' },
+                },
+            }),
+        );
+        const { study } = await ready(null, POLGAR_SOURCE);
+        expect(study().courses).toMatchObject([
+            { type: CourseType.Study, id: 'p1', owner: 'coach', name: part1.name },
+            { type: CourseType.Study, id: 'p2', owner: 'staff', name: part2.name },
+        ]);
+        expect(study().book.chapters[0]?.course?.id).toBe('p2');
+    });
+
+    it('reports the most recent saved study activity for this task and cohort', async () => {
+        const from = (cohort: string, at: string) => ({
+            requirementId: 'task-1',
+            cohort,
+            createdAt: '2026-10-20T08:00:00Z',
+            studyInfo: { items: [{ ...studied(KEY_A), at }] },
+        });
+        mocks.api.listUserTimeline.mockResolvedValue({
+            entries: [
+                from('1500-1600', '2026-10-22T10:00:00Z'),
+                from('1000-1100', '2026-10-24T10:00:00Z'),
+                from('1500-1600', '2026-10-21T10:00:00Z'),
+            ],
+            lastEvaluatedKey: '',
+        });
+        const { study } = await ready();
+        expect(study().session?.lastStudy).toEqual({ at: '2026-10-22T10:00:00Z', itemKey: KEY_A });
+    });
+
+    it('keeps a time-only return separate from an earlier marked chapter', async () => {
+        mocks.api.listUserTimeline.mockResolvedValue({
+            entries: [
+                {
+                    requirementId: 'task-1',
+                    cohort: '1500-1600',
+                    studyInfo: { items: [{ ...studied(KEY_A), at: '2026-10-21T08:00:00Z' }] },
+                },
+                {
+                    requirementId: 'task-1',
+                    cohort: '1500-1600',
+                    date: '2026-10-22T12:00:00Z',
+                    minutesSpent: 30,
+                },
+            ],
+            lastEvaluatedKey: '',
+        });
+        const { study } = await ready();
+        expect(study().session?.lastStudy).toEqual({ at: '2026-10-22T12:00:00Z' });
+    });
+
+    it('suggests the fourth unmarked game when the first three have saved copies', async () => {
+        const games = problems('study-1', 1, 10);
+        mocks.api.getCourse.mockResolvedValue({ data: { course: games, isBlocked: false } });
+        const keys = readCourse(games).sections[0].items.map((item) => item.key);
+        mocks.api.listGamesByOwner.mockResolvedValue({
+            data: { games: keys.slice(0, 3).map((key, i) => copyOf(`copy-${i}`, key, PGN_A)) },
+        });
+        const { study } = await ready();
+        expect([...study().workedOn]).toEqual(keys.slice(0, 3));
+        expect(study().session?.done.size).toBe(0);
+        expect(study().session?.currentCount).toBe(0);
+        expect(study().current.key).toBe(keys[3]);
+    });
+
     it('opens on the URL item when it exists', async () => {
         const { study } = await ready(KEY_B);
         expect(study().current.key).toBe(KEY_B);
@@ -647,6 +735,64 @@ describe('useStudy: the board for the current item', () => {
             expect(study().board?.disableExport).toBe(!allowExport);
         },
     );
+
+    it.each(['read', 'solve'] as const)(
+        'keeps Book across chapters until the member returns to per-item %s',
+        async (mode) => {
+            mocks.api.getCourse.mockResolvedValue({
+                data: { course: { ...course, offeredModes: ['book', 'solve'] } },
+            });
+            const { study, unmount } = await ready(KEY_A);
+            const [first, next] = itemsOf(study().book);
+            act(() => {
+                study().setMode(first, 'solve');
+            });
+            act(() => {
+                study().setMode(first, 'book');
+            });
+            act(() => {
+                study().select(next);
+            });
+            expect(study().board?.mode.kind).toBe('book');
+            act(() => {
+                study().setMode(next, mode);
+            });
+            expect(study().board?.mode.kind).toBe(mode);
+            act(() => {
+                study().select(first);
+            });
+            expect(study().board?.mode.kind).toBe('solve');
+            act(() => {
+                study().setMode(first, 'book');
+            });
+            unmount();
+            const reopened = await ready(KEY_A);
+            expect(reopened.study().board?.mode.kind).toBe('read');
+        },
+    );
+
+    it('remembers Book separately for courses in a task', async () => {
+        mocks.user.dojoCohort = '2400+';
+        mocks.api.getCourse.mockImplementation((_type: string, id: string) =>
+            Promise.resolve({
+                data: { course: { ...(id === 'p1' ? part1 : part2), offeredModes: ['book'] } },
+            }),
+        );
+        const { study } = await ready(null, { kind: 'task', taskId: 'polgar' });
+        const first = study().book.chapters[0].items;
+        const second = study().book.chapters[1].items;
+        act(() => {
+            study().setMode(first[0], 'book');
+        });
+        act(() => {
+            study().select(second[0]);
+        });
+        expect(study().board?.mode.kind).toBe('read');
+        act(() => {
+            study().select(first[1]);
+        });
+        expect(study().board?.mode.kind).toBe('book');
+    });
 
     it('accepts Book only while the course offers it, even when another switch is available', async () => {
         const { study } = await ready(KEY_A);
@@ -3031,18 +3177,15 @@ describe('useStudy: the clock on another task', () => {
         expect(study().session?.timer).toEqual(foreign);
     });
 
-    it('keeps the other task timed on request, until the clock leaves it', async () => {
+    it('remembers showing the first timer notice for the reader visit when the clock moves', async () => {
         onOther(40);
         const { study, rerender } = await ready(null, POLGAR_SOURCE);
-        expect(study().session?.timerKept).toBe(false);
-        act(() => study().session?.keepTimer());
-        expect(study().session?.timerKept).toBe(true);
-        rerender();
-        expect(study().session?.timerKept).toBe(true);
-
+        expect(study().session?.timerNoticeShown).toBe(false);
+        act(() => study().session?.onTimerNoticeShown());
+        expect(study().session?.timerNoticeShown).toBe(true);
         mocks.user = { ...mocks.user, ...toUserFields(running('polgar', 0)) };
         rerender();
         expect(study().session?.timer).toEqual({ kind: 'attached', pausedBy: 'nobody' });
-        expect(study().session?.timerKept).toBe(false);
+        expect(study().session?.timerNoticeShown).toBe(true);
     });
 });

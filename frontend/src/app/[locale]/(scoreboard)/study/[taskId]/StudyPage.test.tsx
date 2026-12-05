@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => ({
     getCourse: vi.fn(),
     setCourse: vi.fn<(course: Course) => Promise<{ data: Course }>>(),
     guard: vi.fn(),
-    router: { push: vi.fn() },
+    router: { push: vi.fn(), replace: vi.fn() },
     showSavedChapter: vi.fn<(item: ItemView) => void>(),
 }));
 
@@ -54,7 +54,15 @@ vi.mock('@/auth/Auth', () => ({
 vi.mock('@/hooks/useNextSearchParams', () => ({
     useNextSearchParams: () => ({ searchParams: mocks.searchParams, setSearchParams: vi.fn() }),
 }));
-vi.mock('@/components/profile/trainingPlan/study/useStudy', () => ({
+vi.mock('@/components/profile/trainingPlan/study/CourseOverview', () => ({
+    CourseOverview: ({ readerHref }: { readerHref: (key: string) => string }) => (
+        <a data-testid='course-overview' href={readerHref('key/1')}>
+            Open chapter
+        </a>
+    ),
+}));
+vi.mock('@/components/profile/trainingPlan/study/useStudy', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/profile/trainingPlan/study/useStudy')>()),
     useStudy: mocks.useStudy,
 }));
 vi.mock('@/api/Api', () => ({
@@ -67,6 +75,7 @@ vi.mock('@/api/Api', () => ({
 vi.mock('@/i18n/navigation', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/i18n/navigation')>()),
     usePathname: () => '/study',
+    useRouter: () => mocks.router,
 }));
 vi.mock('@/api/cache/requirements', () => ({
     useRequirements: () => ({
@@ -177,14 +186,19 @@ describe('StudyPage: the cohort param', () => {
         mocks.searchParams = new URLSearchParams({ cohort: '1500-1600', item: 'k1' });
         renderWithIntl(<StudyPage source={TASK} />);
         await screen.findByTestId('loading');
-        expect(mocks.useStudy).toHaveBeenCalledWith(TASK, 'k1', false);
+        expect(mocks.useStudy).toHaveBeenCalledWith(TASK, 'k1', false, 'reader');
     });
 
     it("browses another cohort's share when the cohort param differs", async () => {
         mocks.searchParams = new URLSearchParams({ cohort: '1000-1100' });
         renderWithIntl(<StudyPage source={TASK} />);
         await screen.findByTestId('loading');
-        expect(mocks.useStudy).toHaveBeenCalledWith({ ...TASK, cohort: '1000-1100' }, null, false);
+        expect(mocks.useStudy).toHaveBeenCalledWith(
+            { ...TASK, cohort: '1000-1100' },
+            null,
+            false,
+            'reader',
+        );
     });
 });
 
@@ -273,6 +287,7 @@ function readyOn(
                 return true;
             },
             showSavedChapter: mocks.showSavedChapter,
+            bookMode: mode.kind === 'book',
             setMode: (_item: StudyItem, next: StudyMode['kind']) => {
                 setMode(resolveMode(initialMode, next));
                 return true;
@@ -304,6 +319,152 @@ function readyOn(
     );
     return session;
 }
+
+describe('StudyPage: course overview navigation', () => {
+    beforeEach(() => {
+        mocks.searchParams = new URLSearchParams();
+        mocks.useStudy.mockReset().mockReturnValue({ status: 'ready', current: first });
+        mocks.setStudyBoardMounted.mockClear();
+    });
+    afterEach(cleanup);
+
+    it('passes the card destination to Contents and preserves its cohort on a chapter link', () => {
+        mocks.searchParams = new URLSearchParams({
+            view: 'contents',
+            cohort: '1000-1100',
+            resume: 'k2',
+        });
+        renderWithIntl(<StudyPage source={TASK} />);
+        expect(mocks.useStudy).toHaveBeenCalledWith(
+            { ...TASK, cohort: '1000-1100' },
+            'k2',
+            false,
+            'contents',
+        );
+        const overview = screen.getByTestId('course-overview');
+        const href = new URL((overview as HTMLAnchorElement).href);
+        expect(href.pathname).toBe('/study/task-1');
+        expect(Object.fromEntries(href.searchParams)).toEqual({
+            cohort: '1000-1100',
+            item: 'key/1',
+        });
+        expect(mocks.setStudyBoardMounted).not.toHaveBeenCalled();
+    });
+
+    it('shows the cover, introduction and management link before the owner adds a chapter', () => {
+        const empty = {
+            type: CourseType.Member,
+            id: 'student.empty',
+            owner: 'student',
+            name: 'My empty course',
+            coverUrl: '/example-cover.png',
+            about: [{ key: 'introduction', text: 'Count the pawns before you move.' }],
+        };
+        mocks.useStudy.mockReturnValue({
+            status: 'empty',
+            book: { title: empty.name, skipped: 0, chapters: [] },
+            courses: [empty],
+        });
+        renderWithIntl(
+            <StudyPage source={{ kind: 'course', courseType: empty.type, courseId: empty.id }} />,
+        );
+        expect(screen.getByText('This course has no chapters yet.')).toBeVisible();
+        expect(screen.getByText('Count the pawns before you move.')).toBeVisible();
+        expect(screen.getByRole('presentation')).toHaveAttribute('src', '/example-cover.png');
+        expect(screen.getByRole('link', { name: 'Manage' })).toHaveAttribute(
+            'href',
+            '/study/course/MEMBER/student.empty/manage',
+        );
+    });
+
+    it('shows and manages the same assigned part on empty multipart Contents', () => {
+        mocks.searchParams = new URLSearchParams({ view: 'contents' });
+        const courses = ['first', 'second'].map((id) => ({
+            type: CourseType.Member,
+            id: 'student.' + id,
+            owner: 'student',
+            name: id,
+            coverUrl: '/' + id + '.png',
+            about: [{ key: 'introduction', text: id + ' guide' }],
+        }));
+        mocks.useStudy.mockReturnValue({
+            status: 'empty',
+            book: { title: 'Empty assignment', skipped: 0, chapters: [] },
+            courses,
+        });
+        renderWithIntl(<StudyPage source={TASK} />);
+        expect(screen.getByText('first guide')).toBeVisible();
+        expect(screen.queryByText('second guide')).toBeNull();
+        expect(screen.getByRole('presentation')).toHaveAttribute('src', '/first.png');
+        expect(screen.getByRole('link', { name: 'Manage' })).toHaveAttribute(
+            'href',
+            '/study/course/MEMBER/student.first/manage?task=task-1',
+        );
+    });
+
+    it('opens a standalone course at its contents and links directly to its reader', () => {
+        renderWithIntl(
+            <StudyPage source={{ kind: 'course', courseType: 'MEMBER', courseId: 'personal' }} />,
+        );
+        const link = screen.getByTestId('course-overview');
+        expect(link).toHaveAttribute('href', '/study/course/MEMBER/personal?item=key%2F1');
+    });
+
+    it.each([
+        { admin: true, done: [], destination: 'part-1' },
+        { admin: true, done: [first.key, second.key], destination: 'part-1' },
+        { admin: false, done: [], destination: undefined },
+    ])(
+        'opens the course-wide manager regardless of the next chapter or completion: %o',
+        ({ admin, done, destination }) => {
+            mocks.searchParams = new URLSearchParams({ view: 'manage', resume: second.key });
+            mocks.user.isAdmin = admin;
+            mocks.router.replace.mockReset();
+            const courses = ['part-1', 'part-2'].map((id) => ({
+                type: CourseType.Study,
+                id,
+                owner: 'staff',
+            }));
+            mocks.useStudy.mockReturnValue({
+                status: 'ready',
+                courses,
+                current: second,
+                book: {
+                    chapters: [
+                        { course: courses[0], items: [first] },
+                        { course: courses[1], items: [second] },
+                    ],
+                },
+                session: { done: new Set(done) },
+            });
+            renderWithIntl(<StudyPage source={TASK} />);
+            if (destination)
+                expect(mocks.router.replace).toHaveBeenCalledWith(
+                    `/study/course/STUDY/${destination}/manage?task=task-1`,
+                );
+            else {
+                expect(mocks.router.replace).not.toHaveBeenCalled();
+                expect(screen.getByTestId('course-overview')).toBeVisible();
+            }
+        },
+    );
+
+    it('links the catalog title back to the course overview in the same cohort', () => {
+        mocks.searchParams = new URLSearchParams({
+            item: 'k1',
+            cohort: '1000-1100',
+        });
+        readyOn({ mapped: false, startCount: 0, unit: '' });
+        const link = screen.getByRole<HTMLAnchorElement>('link', { name: 'Polgar' });
+        const href = new URL(link.href);
+        expect(href.pathname).toBe('/study/task-1');
+        expect(Object.fromEntries(href.searchParams)).toEqual({
+            view: 'contents',
+            cohort: '1000-1100',
+            resume: 'k1',
+        });
+    });
+});
 
 describe('StudyPage: editing a chapter', () => {
     const [section] = polgarPart1.chapters ?? [];
@@ -399,6 +560,7 @@ describe('StudyPage: editing a chapter', () => {
     });
 
     async function openMemberReader(id: string) {
+        mocks.searchParams.set('view', 'read');
         const course = { ...memberCourse, id };
         mocks.getCourse.mockResolvedValue({ data: { course } });
         const { useStudy } = await vi.importActual<
@@ -833,7 +995,10 @@ describe('StudyPage: offered modes', () => {
         });
         const book = () => screen.getByRole('button', { name: 'Book' });
         const read = () => screen.getByTestId('study-mode-read');
+        const settings = () => screen.queryByRole('button', { name: 'Book settings' });
+        expect(settings()).toBeNull();
         fireEvent.click(book());
+        expect(settings()).toBeVisible();
         expect(book()).toHaveAttribute('aria-pressed', 'true');
         expect(screen.getByText('Pressure on the centre.')).toBeVisible();
         expect(screen.queryByTestId('pgn-text')).toBeNull();
@@ -844,6 +1009,7 @@ describe('StudyPage: offered modes', () => {
         session.canUndo = true;
         fireEvent.click(screen.getByTestId('study-mode-solve'));
         expect(screen.getByTestId('study-solve-card')).toBeVisible();
+        expect(settings()).toBeNull();
         fireEvent.click(book());
         fireEvent.click(screen.getByTestId('study-undo-mark'));
         await waitFor(() => expect(session.undoMark).toHaveBeenCalledOnce());
@@ -853,6 +1019,98 @@ describe('StudyPage: offered modes', () => {
         fireEvent.click(book());
         fireEvent.click(screen.getByTestId('study-mark-next'));
         expect(within(screen.getByTestId('study-panel')).getByText('Problem 308')).toBeVisible();
+    });
+
+    it.each(['native', 'focus'])(
+        'keeps the %s fullscreen reader across chapter changes',
+        async (screenMode) => {
+            const [section] = polgarPart1.chapters ?? [];
+            readyOn(mapping, {
+                course: {
+                    ...polgarPart1,
+                    chapters: [{ ...section, modules: section.modules.slice(0, 3) }],
+                    offeredModes: ['book'],
+                },
+                copyPgn: '1. e4 e5 *',
+            });
+            fireEvent.click(screen.getByTestId('study-mode-book'));
+            const toggle = screen.getByRole('button', { name: 'Full screen' });
+            const dialog = toggle.closest('dialog');
+            const reader = dialog?.firstElementChild;
+            if (!dialog || !reader) throw new Error('Missing Book reader');
+            if (screenMode === 'native') {
+                Object.defineProperty(document, 'fullscreenEnabled', {
+                    configurable: true,
+                    value: true,
+                });
+                Object.defineProperty(reader, 'requestFullscreen', {
+                    value: () => {
+                        Object.defineProperty(document, 'fullscreenElement', {
+                            configurable: true,
+                            value: reader,
+                        });
+                        document.dispatchEvent(new Event('fullscreenchange'));
+                        return Promise.resolve();
+                    },
+                });
+            } else {
+                dialog.close = () => {
+                    dialog.open = false;
+                };
+                dialog.showModal = () => {
+                    dialog.open = true;
+                };
+            }
+            try {
+                fireEvent.click(toggle);
+                await screen.findByRole('button', { name: 'Exit full screen' });
+                for (const [control, chapter] of [
+                    ['study-next', 'Problem 308'],
+                    ['study-prev', 'Problem 307'],
+                ]) {
+                    fireEvent.click(screen.getByTestId(control));
+                    expect(
+                        within(screen.getByTestId('study-panel')).getByText(chapter),
+                    ).toBeVisible();
+                    expect(reader).toContainElement(screen.getByTestId('study-panel'));
+                    expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeVisible();
+                }
+                fireEvent.click(screen.getAllByTestId('study-item')[2]);
+                expect(
+                    within(screen.getByTestId('study-panel')).getByText('Problem 309'),
+                ).toBeVisible();
+                expect(reader).toContainElement(
+                    screen.getByRole('button', { name: 'Exit full screen' }),
+                );
+            } finally {
+                Reflect.deleteProperty(document, 'fullscreenEnabled');
+                Reflect.deleteProperty(document, 'fullscreenElement');
+            }
+        },
+    );
+
+    it('remembers Book text size when reopening settings and resets it to 16', () => {
+        readyOn(mapping, {
+            course: { ...polgarPart1, defaultMode: 'read', offeredModes: ['book'] },
+            copyPgn: '1. e4 e5 *',
+        });
+        const openSettings = () => {
+            fireEvent.click(screen.getByTestId('study-mode-book'));
+            fireEvent.click(screen.getByRole('button', { name: 'Book settings' }));
+            return within(screen.getByRole('dialog', { name: 'Book settings' }));
+        };
+        const menu = openSettings();
+        const slider = menu.getByRole('slider', { name: 'Text size' });
+        expect(slider).toHaveAttribute('min', '12');
+        expect(slider).toHaveAttribute('max', '32');
+        fireEvent.change(slider, { target: { value: '27' } });
+        expect(menu.getByText('27 px')).toBeVisible();
+        fireEvent.keyDown(slider, { key: 'Escape' });
+        fireEvent.click(screen.getByTestId('study-mode-read'));
+        const reopened = openSettings();
+        expect(reopened.getByRole('slider')).toHaveValue('27');
+        fireEvent.click(reopened.getByText('Reset'));
+        expect(reopened.getByRole('slider')).toHaveValue('16');
     });
 
     it('shows the lesson line and enables Done in Book before practice when Read is off', async () => {

@@ -1,5 +1,9 @@
 import { Chapter, Course, CourseModule, CourseModuleType, CourseType } from '@/database/course';
 import { Chess } from '@jackstenglein/chess';
+import {
+    COURSE_ABOUT_KEYS,
+    type CourseAbout,
+} from '@jackstenglein/chess-dojo-common/src/database/course';
 import { describe, expect, it } from 'vitest';
 import { cohortCourse, polgarPart1 } from '../overviewFixtures';
 import {
@@ -421,6 +425,14 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
             ctx.mint,
             ctx.course,
         ),
+    setCourseAboutField: (ctx) => ({
+        type: 'setCourseAboutField',
+        field: { key: ctx.pick(COURSE_ABOUT_KEYS), hidden: true },
+    }),
+    setCourseAboutOrder: () => ({
+        type: 'setCourseAboutOrder',
+        keys: ['introduction', 'outcomes', 'steps', 'whenToCheck', 'references'],
+    }),
     addSection: (ctx) => {
         const before = ctx.pick([undefined, anySection(ctx)]);
         return sealOp(
@@ -1317,6 +1329,41 @@ describe('storedBytes', () => {
 });
 
 describe('readCourse', () => {
+    it('round-trips the questions, order and visibility and counts them in the saved course', () => {
+        const seal = sealer();
+        const original = adopt(stored([], { kind: 'endgame', coverUrl: '/covers/one.png' }));
+        const fields: CourseAbout = [
+            { key: 'introduction', text: ' Study king endings. ' },
+            { key: 'references', title: 'Reading', hidden: true },
+            { key: 'outcomes', outcomes: ['Hold the opposition'] },
+            { key: 'whenToCheck' },
+            { key: 'steps' },
+        ];
+        let saved = ok(
+            original,
+            seal({ type: 'setCourseAboutOrder', keys: fields.map((f) => f.key) }),
+        );
+        for (const field of fields) saved = ok(saved, seal({ type: 'setCourseAboutField', field }));
+        expect(readCourse(saved).settings.about).toEqual([
+            { key: 'introduction', text: 'Study king endings.' },
+            { key: 'references', title: 'Reading', hidden: true },
+            { key: 'outcomes', outcomes: ['Hold the opposition'] },
+            { key: 'whenToCheck' },
+            { key: 'steps' },
+        ]);
+        expect(storedBytes(saved)).toBeGreaterThan(storedBytes(original));
+        let cleared = ok(
+            saved,
+            seal({ type: 'setCourseAboutOrder', keys: [...COURSE_ABOUT_KEYS] }),
+        );
+        for (const key of COURSE_ABOUT_KEYS) {
+            cleared = ok(cleared, seal({ type: 'setCourseAboutField', field: { key } }));
+        }
+        expect(cleared.about).toEqual([]);
+        expect(readCourse(cleared).settings.about).toBeUndefined();
+        expect(cleared.coverUrl).toBe('/covers/one.png');
+    });
+
     it('keeps each recognized offered mode once when reading stored settings', () => {
         const course = stored([], { offeredModes: ['solve', 'unknown', 'book', 'read', 'solve'] });
         expect(readCourse(course).settings.offeredModes).toEqual(['read', 'solve', 'book']);
@@ -1602,6 +1649,14 @@ function oneOfEach(): Record<LoggedOp['type'], LoggedOp> {
         setCourseSettings: seal({
             type: 'setCourseSettings',
             settings: { name: 'New name', audience: 'editors' },
+        }),
+        setCourseAboutField: seal({
+            type: 'setCourseAboutField',
+            field: { key: 'introduction', text: 'Start here.' },
+        }),
+        setCourseAboutOrder: seal({
+            type: 'setCourseAboutOrder',
+            keys: ['introduction', 'references', 'steps', 'outcomes', 'whenToCheck'],
         }),
         setItemMilestone: seal({
             type: 'setItemMilestone',

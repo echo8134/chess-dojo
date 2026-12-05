@@ -10,7 +10,7 @@ export function CourseMilestones({ type, id, count }: CourseRef & { count: numbe
             courseStore.subscribe(
                 { type, id },
                 (course) => setLatestCount(course?.milestoneCount ?? 0),
-                { refreshOnVisible: false, notifyOnFirstRead: true },
+                { refreshOnVisible: false, includeCurrent: true },
             ),
         [type, id],
     );

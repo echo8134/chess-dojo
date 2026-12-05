@@ -11,7 +11,7 @@ export function LinkButton({
     href,
     onFollow,
     ...props
-}: Pick<ButtonProps, 'variant' | 'startIcon' | 'sx' | 'children'> & {
+}: Pick<ButtonProps, 'variant' | 'startIcon' | 'sx' | 'children' | 'aria-label'> & {
     href?: string;
     onFollow: (href: string) => void;
 }) {

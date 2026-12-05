@@ -1,3 +1,4 @@
+import { Link } from '@/components/navigation/Link';
 import {
     Check,
     CheckCircle,
@@ -31,6 +32,7 @@ import type { StudySessionState } from './useStudy';
 
 export interface StudyCatalogProps {
     book: StudyBook;
+    contentsHref?: string;
     current: StudyItem;
     done: ReadonlySet<string>;
     workedOn: Set<string>;
@@ -54,6 +56,7 @@ export interface StudyCatalogProps {
  */
 export function StudyCatalog({
     book,
+    contentsHref,
     current,
     done,
     workedOn,
@@ -243,7 +246,13 @@ export function StudyCatalog({
             <Stack sx={{ px: 2, pt: 1.5, pb: 1, flexShrink: 0 }}>
                 <Stack direction='row' sx={{ alignItems: 'flex-start', gap: 1 }}>
                     <Typography variant='h6' sx={{ flexGrow: 1 }}>
-                        {book.title}
+                        {contentsHref ? (
+                            <Link href={contentsHref} color='inherit' underline='hover'>
+                                {book.title}
+                            </Link>
+                        ) : (
+                            book.title
+                        )}
                     </Typography>
                     {onCollapse && (
                         <IconButton

@@ -13,6 +13,12 @@
 import { ListMemberCoursesResponse } from '@/api/courseApi';
 import { countCourseMilestones, Course } from '@/database/course';
 import { dojoCohorts, User } from '@/database/user';
+import {
+    COURSE_KINDS,
+    CourseAbout,
+    invalidCourseAboutField,
+    normalizeCourseAbout,
+} from '@jackstenglein/chess-dojo-common/src/database/course';
 import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { CourseApi } from '../gateway';
 import { readItemFacts } from '../itemPgn';
@@ -79,6 +85,16 @@ const COURSE_PURCHASE_OPTION = {
     courseIds: omit(strings),
 } satisfies Record<keyof GoPurchaseOption, GoField>;
 
+const COURSE_REFERENCE: GoStruct = { label: str, url: omit(str) };
+const COURSE_ABOUT_FIELD: GoStruct = {
+    key: str,
+    title: omit(str),
+    hidden: omit(bool),
+    text: omit(str),
+    steps: omit(strings),
+    outcomes: omit(strings),
+    references: omit(sliceOf({ struct: COURSE_REFERENCE })),
+};
 const COURSE = {
     type: str,
     id: str,
@@ -96,6 +112,8 @@ const COURSE = {
     purchaseOptions: sliceOf({ struct: COURSE_PURCHASE_OPTION }),
     chapters: sliceOf({ ptr: CHAPTER }),
     imageUrl: omit(str),
+    coverUrl: omit(str),
+    about: omit(sliceOf({ struct: COURSE_ABOUT_FIELD })),
     videoUrl: omit(str),
     status: omit(str),
     hideChapterIndices: omit(bool),
@@ -113,6 +131,8 @@ const COURSE = {
 /** The structs a course body passes through, by their Go names. */
 export const GO_STRUCTS = {
     Course: COURSE,
+    CourseAboutField: COURSE_ABOUT_FIELD,
+    CourseReference: COURSE_REFERENCE,
     CoursePurchaseOption: COURSE_PURCHASE_OPTION,
     CourseSellingPoint: COURSE_SELLING_POINT,
     Chapter: CHAPTER,
@@ -138,6 +158,8 @@ interface GoCourse {
     purchaseOptions: GoPurchaseOption[] | null;
     chapters: (GoChapter | null)[] | null;
     imageUrl: string;
+    coverUrl: string;
+    about: CourseAbout | null;
     videoUrl: string;
     status: string;
     hideChapterIndices: boolean;
@@ -439,8 +461,10 @@ export function createFakeCourseServer(
             offeredModes: course.offeredModes,
         });
     // json.Unmarshal of `null` into a struct leaves it as it is: the zero course.
-    const decodeCourse = (body: unknown) =>
-        decodeValue({ struct: COURSE }, JSON.parse(JSON.stringify(body ?? null))) as GoCourse;
+    const decodeCourse = (body: unknown) => {
+        const raw: unknown = JSON.parse(JSON.stringify(body ?? null));
+        return decodeValue({ struct: COURSE }, raw) as GoCourse;
+    };
 
     const respond = (handle: () => unknown): FakeResponse => {
         try {
@@ -535,6 +559,15 @@ export function createFakeCourseServer(
 
     /** set/main.go checkCourse. */
     function checkCourse(course: GoCourse) {
+        if (course.about) {
+            const raw = encodeValue(COURSE.about.type, course.about) as CourseAbout;
+            const invalid = invalidCourseAboutField(raw);
+            if (invalid) fail(400, `Invalid request: about.${invalid} is invalid`);
+            course.about = decodeValue(
+                COURSE.about.type,
+                normalizeCourseAbout(raw),
+            ) as CourseAbout | null;
+        }
         const modes = course.offeredModes ?? [];
         if (
             modes.some((mode) => !validOfferedModes.has(mode)) ||
@@ -616,8 +649,8 @@ export function createFakeCourseServer(
             invalid('name', `must have 1 to ${MEMBER_TEXT_LIMIT} characters`);
         }
         checkStatus(course);
-        if (!['', 'games', 'opening', 'tactics', 'lesson'].includes(course.kind)) {
-            invalid('kind', 'must be empty or one of games, opening, tactics, lesson');
+        if (course.kind && !COURSE_KINDS.some((kind) => kind === course.kind)) {
+            invalid('kind', 'must be empty or one of ' + COURSE_KINDS.join(', '));
         }
         if (!['', 'read', 'solve', 'memorize', 'lesson'].includes(course.defaultMode)) {
             invalid('defaultMode', 'must be empty or one of read, solve, memorize, lesson');
@@ -694,6 +727,7 @@ export function createFakeCourseServer(
             defaultMode: course.defaultMode,
             offeredModes: course.offeredModes,
             kind: course.kind,
+            about: course.about,
             itemsKeyed: course.itemsKeyed,
             milestoneMode: course.milestoneMode,
         });
@@ -742,8 +776,23 @@ export function createFakeCourseServer(
         }
         const owner = authorizeWrite(caller, course, stored, owned);
         if (!stored) setNewCourseId(caller, course, owner.username);
+        const aboutProvided = course.about !== null;
         checkCourse(course);
+        const editable =
+            (course.type === 'STUDY' && caller.isAdmin) ||
+            (course.type === MEMBER &&
+                caller.username === (stored?.owner ?? owner.username) &&
+                course.id.startsWith(caller.username + '.') &&
+                (isSubscribed(caller) || caller.isAdmin));
+        if (!aboutProvided) course.about = stored?.about ?? null;
+        else if (
+            !editable &&
+            JSON.stringify(normalizeCourseAbout(course.about)) !==
+                JSON.stringify(normalizeCourseAbout(stored?.about))
+        )
+            fail(403, 'You do not have permission to edit this course guide.');
         course = setDefaults(course, owner);
+        course.coverUrl = stored?.coverUrl ?? '';
         course.milestoneCount = countCourseMilestones(course);
         course.revision = revisionOf(course, base);
 
@@ -811,6 +860,8 @@ export function createFakeCourseServer(
             'owner',
             'ownerDisplayName',
             'imageUrl',
+            'coverUrl',
+            'kind',
             'status',
             'milestoneCount',
         ] as const) {
@@ -936,6 +987,10 @@ export function createFakeCourseServer(
     const server: FakeCourseServer = {
         seed(course) {
             const decoded = decodeCourse(course);
+            decoded.about = decodeValue(
+                COURSE.about.type,
+                normalizeCourseAbout(decoded.about),
+            ) as CourseAbout | null;
             store(decoded);
         },
         stored(type, id) {

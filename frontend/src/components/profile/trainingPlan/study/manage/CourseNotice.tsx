@@ -161,6 +161,7 @@ function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeo
 
 function fieldConflictText(
     t: Translate,
+    about: ReturnType<typeof useTranslations<'study.courseSettings.about'>>,
     list: ReturnType<typeof useFormatter>['list'],
     report: RebaseReport,
     names: ReturnType<typeof outlineNames>,
@@ -178,6 +179,13 @@ function fieldConflictText(
             shortTitle(title) ||
             t('untitledChapter');
         add(`item:${item}`, name, t(`report.fields.${field}`));
+    }
+    for (const key of report.overwrittenAbout ?? []) {
+        add(
+            'about',
+            about('title'),
+            key === 'order' ? t('report.fields.aboutOrder') : about(`titles.${key}`),
+        );
     }
     const milestoneFields = {
         mode: 'milestoneMode',
@@ -261,6 +269,7 @@ export function CourseNotice({
     onDiscard?: () => void;
 }) {
     const t = useTranslations('study.manage');
+    const about = useTranslations('study.courseSettings.about');
     const { list } = useFormatter();
     const { save, report, outline } = state;
     const [names, setNames] = useState(() => outlineNames(outline));
@@ -284,7 +293,7 @@ export function CourseNotice({
                 skipped.length > 0 && skippedText(t, save.report, names),
                 overwritten.length > 0 &&
                     t('conflict.overwritten', { titles: titles(overwritten) }),
-                fieldConflictText(t, list, save.report, names, 'conflict'),
+                fieldConflictText(t, about, list, save.report, names, 'conflict'),
                 save.uncertain && t('conflict.uncertain'),
                 t('conflict.choices'),
             ]
@@ -402,6 +411,7 @@ export function CourseNotice({
         report.skipped.length ||
         report.overwritten.length ||
         report.overwrittenFields?.length ||
+        report.overwrittenAbout?.length ||
         report.overwrittenMilestones?.length
     ) {
         notices.push({
@@ -412,7 +422,7 @@ export function CourseNotice({
                 report.skipped.length > 0 && skippedText(t, report, names),
                 report.overwritten.length > 0 &&
                     t('report.overwritten', { titles: titles(report.overwritten) }),
-                fieldConflictText(t, list, report, names, 'report'),
+                fieldConflictText(t, about, list, report, names, 'report'),
             ]
                 .filter(Boolean)
                 .join(' '),

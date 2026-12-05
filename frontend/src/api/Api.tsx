@@ -59,6 +59,7 @@ import {
     listCourses,
     purchaseCourse,
     setCourse,
+    setCourseCover,
 } from './courseApi';
 import {
     DirectoryApiContextType,
@@ -362,6 +363,12 @@ export function ApiProvider({ children }: { children: ReactNode }) {
                 cancelUrl?: string,
             ) => purchaseCourse(idToken, type, id, purchaseOption, cancelUrl),
             setCourse: (course: Course) => setCourse(idToken, course),
+            setCourseCover: (
+                type: string,
+                id: string,
+                revision: string | undefined,
+                image: string | null,
+            ) => setCourseCover(idToken, type, id, revision, image),
 
             getLeaderboard: (
                 site: LeaderboardSite,

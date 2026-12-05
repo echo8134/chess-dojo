@@ -52,7 +52,12 @@ function Line({
                     <Typography
                         component='span'
                         variant='caption'
-                        sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.75 }}
+                        sx={{
+                            color: 'text.secondary',
+                            fontSize: 'calc(var(--book-font-size, 1rem) * 0.75)',
+                            fontWeight: 600,
+                            mr: 0.75,
+                        }}
                     >
                         {lineStarts ? t('variation') : t('gameLine')}
                     </Typography>
@@ -81,7 +86,8 @@ function Line({
                             borderLeft: 2,
                             borderColor: 'divider',
                             typography: 'body2',
-                            lineHeight: 1.7,
+                            fontSize: 'calc(var(--book-font-size, 1rem) * 0.875)',
+                            lineHeight: 'var(--book-leading, 1.7)',
                             color: 'text.secondary',
                         }}
                     >
@@ -102,7 +108,17 @@ export function Flow({ game, current, select }: FlowProps) {
     const intro = words(game.pgn.gameComment.comment);
     const result = game.pgn.renderResult();
     return (
-        <Box component='article' sx={{ minWidth: 0, typography: 'body1', lineHeight: 1.75 }}>
+        <Box
+            component='article'
+            sx={{
+                minWidth: 0,
+                typography: 'body1',
+                fontSize: 'var(--book-font-size, 1rem)',
+                lineHeight: 'var(--book-leading, 1.75)',
+                maxWidth: 'var(--book-width, none)',
+                mx: 'auto',
+            }}
+        >
             {intro && (
                 <Box sx={{ mb: 2 }}>
                     <Prose text={intro} fen={game.setUpFen()} />
@@ -110,7 +126,11 @@ export function Flow({ game, current, select }: FlowProps) {
             )}
             <Line moves={game.history()} depth={0} current={current} select={select} />
             {result !== '*' && (
-                <Typography component='div' variant='subtitle2' sx={{ mt: 1.5 }}>
+                <Typography
+                    component='div'
+                    variant='subtitle2'
+                    sx={{ mt: 1.5, fontSize: '0.875em' }}
+                >
                     {result}
                 </Typography>
             )}

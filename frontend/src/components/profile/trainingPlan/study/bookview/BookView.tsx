@@ -33,6 +33,10 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
     const locateLabel = t(current ? 'locate' : 'locatePosition');
 
     function select(move: Move) {
+        if (move === current) {
+            close();
+            return;
+        }
         // Stepping back across a fork must keep the continuation the reader chose.
         const end = move.variation[move.variation.length - 1];
         const moves = game.pgn.history.historyToMove(end);
@@ -87,7 +91,7 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
             step(event.key === 'ArrowLeft' ? -1 : 1);
-        } else if (event.key === 'Escape') {
+        } else if (event.key === 'Escape' && !book.current?.closest(':fullscreen, dialog:modal')) {
             event.preventDefault();
             close();
         }
@@ -108,7 +112,10 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                 flex: 1,
                 minHeight: 0,
                 gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) min(32%, 360px)' },
-                gridTemplateRows: { xs: 'minmax(0, 1fr) min(155px, 22svh)', sm: 'minmax(0, 1fr)' },
+                gridTemplateRows: {
+                    xs: 'minmax(0, 1fr) min(187px, calc(22svh + 32px))',
+                    sm: 'minmax(0, 1fr)',
+                },
                 gap: 1,
                 px: { xs: 1, sm: 1.5 },
                 pb: 1,
@@ -116,9 +123,17 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
         >
             <Box
                 ref={pane}
-                tabIndex={-1}
+                tabIndex={0}
                 data-book-scroll
                 sx={{
+                    minWidth: 0,
+                    minHeight: 0,
+                    outline: 'none',
+                    '&:focus-visible': {
+                        outline: '2px solid',
+                        outlineColor: 'primary.main',
+                        outlineOffset: '-2px',
+                    },
                     overflowY: 'auto',
                     overflowAnchor: 'none',
                     scrollbarGutter: 'stable',
@@ -129,7 +144,10 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                 <DiagramContext.Provider
                     value={{
                         active: diagram?.id,
-                        show: (position) => setSelection({ kind: 'diagram', ...position }),
+                        show: (position) => {
+                            if (position.id === diagram?.id) close();
+                            else setSelection({ kind: 'diagram', ...position });
+                        },
                     }}
                 >
                     <Flow game={game} current={current} select={select} />
@@ -138,7 +156,9 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                     <Button
                         size='small'
                         aria-current={line ? 'step' : undefined}
-                        onClick={() => setSelection({ kind: 'line', moves: [], index: -1 })}
+                        onClick={() =>
+                            line ? close() : setSelection({ kind: 'line', moves: [], index: -1 })
+                        }
                     >
                         {t('startingPosition')}
                     </Button>
@@ -150,8 +170,10 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                     aria-label={t('board')}
                     variant='outlined'
                     sx={{
-                        display: 'flex',
-                        flexDirection: { xs: 'row', sm: 'column' },
+                        display: { xs: 'grid', sm: 'flex' },
+                        gridTemplateColumns: 'auto auto',
+                        gridTemplateRows: 'minmax(0, 1fr) auto',
+                        flexDirection: 'column',
                         justifySelf: { xs: 'center', sm: 'stretch' },
                         alignSelf: { xs: 'stretch', sm: 'start' },
                         alignItems: 'center',
@@ -179,6 +201,8 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                     </Box>
                     <Stack
                         sx={{
+                            gridColumn: 2,
+                            gridRow: '1 / 3',
                             flexDirection: { xs: 'column', sm: 'row' },
                             width: { sm: 1 },
                             alignItems: 'center',
@@ -213,13 +237,17 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                                     <MyLocation fontSize='small' />
                                 </IconButton>
                             </Tooltip>
-                            <Tooltip title={t('close')}>
-                                <IconButton size='small' aria-label={t('close')} onClick={close}>
-                                    <Close fontSize='small' />
-                                </IconButton>
-                            </Tooltip>
                         </Stack>
                     </Stack>
+                    <Button
+                        variant='outlined'
+                        size='small'
+                        startIcon={<Close />}
+                        onClick={close}
+                        sx={{ gridColumn: 1, gridRow: 2, flexShrink: 0, alignSelf: 'stretch' }}
+                    >
+                        {t('close')}
+                    </Button>
                 </Paper>
             )}
         </Box>

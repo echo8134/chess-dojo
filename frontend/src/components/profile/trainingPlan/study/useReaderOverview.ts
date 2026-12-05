@@ -9,7 +9,7 @@ import { hasMaterial, TaskMaterial } from '@/database/requirement';
 import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, User } from '@/database/user';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { concatBooks, courseBook, itemsOf, StudyBook } from './book';
+import { concatBooks, courseBook, itemsOf } from './book';
 import { courseStore, type CourseRef, type CourseSummary } from './courseEditor';
 import { buildOverview, type OverviewBook, type OverviewModel } from './overview';
 import { isWorkbook, studyEntry, taskCohort } from './selectors';
@@ -39,16 +39,21 @@ interface TaskBookRequest {
     need?: number;
 }
 
+function overviewBook(course: Course): OverviewBook {
+    const { type, id, owner, name, kind, coverUrl } = course;
+    return { ...courseBook(course), firstCourse: { type, id, owner, name, kind, coverUrl } };
+}
+
 function watchTaskBook(
     study: TaskBookRequest,
-    read: (ref: CourseRef) => Promise<StudyBook | undefined>,
+    read: (ref: CourseRef) => Promise<OverviewBook | undefined>,
     onChange: (ref: CourseRef, course?: Course) => void,
     update: (book?: OverviewBook) => void,
 ) {
     let version = 0;
     const load = async () => {
         const requested = ++version;
-        const parts: StudyBook[] = [];
+        const parts: OverviewBook[] = [];
         for (const [index, part] of study.material.entries()) {
             const book = await read({ type: part.courseType, id: part.courseId });
             if (requested !== version) return;
@@ -58,7 +63,11 @@ function watchTaskBook(
             }
             parts.push(book);
             const prefix = concatBooks(parts[0].title, parts);
-            update({ ...prefix, partial: !study.onlyCourses || index + 1 < study.material.length });
+            update({
+                ...prefix,
+                firstCourse: parts[0].firstCourse,
+                partial: !study.onlyCourses || index + 1 < study.material.length,
+            });
             if (study.need !== undefined && itemsOf(prefix).length >= study.need) return;
         }
     };
@@ -173,7 +182,7 @@ export function useReaderOverview(): ReaderOverviewState {
     const walkKey = JSON.stringify({ username, studies });
     // The same course may back several tasks. Share the pending read and the accessible
     // prefix across these walks, including when the member list arrives after the public list.
-    const [reads] = useState(() => new Map<string, Promise<StudyBook | undefined>>());
+    const [reads] = useState(() => new Map<string, Promise<OverviewBook | undefined>>());
     useEffect(() => {
         const { username, studies } = JSON.parse(walkKey) as {
             username?: string;
@@ -194,14 +203,14 @@ export function useReaderOverview(): ReaderOverviewState {
             if (!pending) {
                 pending = courseStore
                     .load(apiRef.current, ref)
-                    .then(({ course, isBlocked }) => (isBlocked ? undefined : courseBook(course)))
+                    .then(({ course, isBlocked }) => (isBlocked ? undefined : overviewBook(course)))
                     .catch(() => undefined);
                 reads.set(id, pending);
             }
             return pending;
         };
         const onChange = (ref: CourseRef, course?: Course) => {
-            reads.set(key(ref), Promise.resolve(course && courseBook(course)));
+            reads.set(key(ref), Promise.resolve(course && overviewBook(course)));
         };
         const stops = studies.map((study) =>
             watchTaskBook(study, read, onChange, (book) => {
@@ -225,11 +234,23 @@ export function useReaderOverview(): ReaderOverviewState {
                       courses,
                       entries,
                       viewCohort,
+                      ownCourses: ownCourses?.owner === username ? ownCourses?.courses : undefined,
                       books: loaded?.books,
                       historyComplete,
                   })
                 : undefined,
-        [user, requirements, courses, entries, base, viewCohort, loaded, historyComplete],
+        [
+            user,
+            requirements,
+            courses,
+            entries,
+            base,
+            viewCohort,
+            loaded,
+            historyComplete,
+            ownCourses,
+            username,
+        ],
     );
 
     const previous = history?.owner === username ? history : undefined;

@@ -150,6 +150,7 @@ function DiagramButton({ fen }: { fen: string }) {
                 px: 0.5,
                 borderRadius: 0.5,
                 typography: 'caption',
+                fontSize: 'calc(var(--book-font-size, 1rem) * 0.75)',
                 color: 'primary.main',
                 textDecoration: 'underline',
                 '&[aria-current]': { bgcolor: 'primary.main', color: 'primary.contrastText' },

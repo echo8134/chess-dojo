@@ -117,7 +117,15 @@ describe('courseBook', () => {
             ],
         };
         const stored = { ...course, chapters: [chapter] };
-        expect(buildMilestones(courseBook(stored))).toBeUndefined();
+        for (const milestoneMode of [undefined, 'off']) {
+            const disabled = courseBook({ ...stored, milestoneMode });
+            expect(buildMilestones(disabled)).toBeUndefined();
+            expect(disabled.chapters[0].milestones).toBeUndefined();
+            expect(disabled.chapters[0].items[0]).not.toHaveProperty(
+                'milestone',
+                expect.anything(),
+            );
+        }
         expect(
             buildMilestones(courseBook({ ...stored, milestoneMode: 'section' }))?.milestones,
         ).toMatchObject([

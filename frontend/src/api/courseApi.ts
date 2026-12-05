@@ -55,6 +55,12 @@ export interface CourseApiContextType {
      * @returns An AxiosResponse containing the Course as saved in the database.
      */
     setCourse: (course: Course) => Promise<AxiosResponse<Course>>;
+    setCourseCover: (
+        type: string,
+        id: string,
+        revision: string | undefined,
+        image: string | null,
+    ) => Promise<AxiosResponse<Course>>;
 }
 
 /** A response to a getCourse request. */
@@ -218,6 +224,24 @@ export function setCourse(idToken: string, course: Course) {
         headers: { Authorization: 'Bearer ' + idToken },
         functionName: 'setCourse',
     });
+}
+
+export function setCourseCover(
+    idToken: string,
+    type: string,
+    id: string,
+    revision: string | undefined,
+    image: string | null,
+) {
+    return axiosService.put<Course>(
+        `/courses/${encodeURIComponent(type)}/${encodeURIComponent(id)}/cover`,
+        { revision: revision ?? '', imageData: image ?? '' },
+        {
+            headers: { Authorization: 'Bearer ' + idToken },
+            functionName: 'setCourseCover',
+            omitPayloadFromLogs: true,
+        },
+    );
 }
 
 /**

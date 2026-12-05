@@ -3,21 +3,12 @@ import { formatTime } from '@/database/requirement';
 import { User } from '@/database/user';
 import { CategoryColors } from '@/style/ThemeProvider';
 import { MenuBook, PlayArrow, Tune } from '@mui/icons-material';
-import {
-    Box,
-    Button,
-    Card,
-    Chip,
-    LinearProgress,
-    Menu,
-    MenuItem,
-    Stack,
-    Typography,
-} from '@mui/material';
+import { Box, Button, Card, Chip, LinearProgress, Stack, Typography } from '@mui/material';
 import { DateTime } from 'luxon';
 import { useTranslations } from 'next-intl';
-import { useState } from 'react';
+import { CourseCover } from './CourseCover';
 import { canEditCourse } from './courseEditor';
+import { courseManageHref, courseOverviewPart } from './courseParts';
 import { MilestoneStrip } from './milestones';
 import { CohortStudy } from './overview';
 import { singularUnit } from './selectors';
@@ -25,48 +16,6 @@ import { singularUnit } from './selectors';
 /** The newest entry's date relative to now, such as "yesterday" or "4 days ago". */
 export function relativeDate(iso: string): string {
     return DateTime.fromISO(iso).toRelative() ?? '';
-}
-
-/**
- * Manage beside Contents for someone who may edit the study's courses. A study in several parts
- * offers each part.
- */
-function ManageButton({ study, user }: { study: CohortStudy; user?: User }) {
-    const t = useTranslations('study.overview');
-    const [anchor, setAnchor] = useState<HTMLElement>();
-    const parts = (study.task.material ?? []).flatMap((material, index) =>
-        material.kind === 'COURSE' &&
-        canEditCourse(user, { type: material.courseType, id: material.courseId, owner: '' })
-            ? [
-                  {
-                      number: index + 1,
-                      href: `/study/course/${material.courseType}/${material.courseId}/manage`,
-                  },
-              ]
-            : [],
-    );
-    if (parts.length === 0) return null;
-    if (parts.length === 1) {
-        return (
-            <Button startIcon={<Tune />} component={Link} href={parts[0].href}>
-                {t('manage')}
-            </Button>
-        );
-    }
-    return (
-        <>
-            <Button startIcon={<Tune />} onClick={(event) => setAnchor(event.currentTarget)}>
-                {t('manage')}
-            </Button>
-            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(undefined)}>
-                {parts.map((part) => (
-                    <MenuItem key={part.href} component={Link} href={part.href}>
-                        {t('managePart', { number: part.number })}
-                    </MenuItem>
-                ))}
-            </Menu>
-        </>
-    );
 }
 
 export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: User }) {
@@ -92,14 +41,23 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
                 const started = study.done > 0 || !!milestones?.milestones.some((m) => m.done);
                 const reached = study.total > 0 && study.done >= study.total;
                 const percent = study.total ? Math.min(100, (100 * study.done) / study.total) : 0;
-                const hrefFor = (itemKey?: string) => {
+                const hrefFor = (itemKey?: string, view?: 'contents') => {
                     const params = new URLSearchParams();
-                    if (itemKey) params.set('item', itemKey);
+                    if (view) params.set('view', view);
+                    if (itemKey) params.set(view ? 'resume' : 'item', itemKey);
                     if (study.browse) params.set('cohort', study.cohort);
                     return `/study/${study.task.id}${params.size ? `?${params}` : ''}`;
                 };
                 const continueHref = hrefFor(next?.key);
-                const contentsHref = hrefFor();
+                const contentsHref = hrefFor(next?.key, 'contents');
+                const part = courseOverviewPart(study.courseParts);
+                const manageHref =
+                    part && canEditCourse(user, part)
+                        ? courseManageHref(
+                              part,
+                              study.courseParts.length > 1 ? study.task.id : undefined,
+                          )
+                        : undefined;
                 const action = study.browse ? t('read') : started ? t('continue') : t('start');
                 const lastItem = study.lastEntry?.studyInfo.items.at(-1);
                 return (
@@ -114,28 +72,44 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
                             sx={{ gap: 4, alignItems: 'stretch' }}
                         >
                             <Stack sx={{ flexGrow: 1, minWidth: 0 }}>
-                                <Stack direction='row' sx={{ alignItems: 'center', gap: 2, mb: 1 }}>
-                                    <Typography
-                                        variant='overline'
-                                        sx={{ color: 'primary.main', lineHeight: 1 }}
-                                    >
-                                        {study.browse
-                                            ? t('browsing')
-                                            : reached && study.workbook
-                                              ? t('targetReached')
-                                              : action}
-                                    </Typography>
-                                    <Chip
-                                        size='small'
-                                        label={study.task.category}
-                                        sx={{
-                                            backgroundColor: CategoryColors[study.task.category],
-                                            color: 'white',
-                                            fontWeight: 500,
-                                        }}
+                                <Stack
+                                    direction='row'
+                                    sx={{ alignItems: 'center', gap: 1.5, mb: 1 }}
+                                >
+                                    <CourseCover
+                                        src={part?.coverUrl}
+                                        kind={part?.kind}
+                                        size={{ xs: 48, sm: 60 }}
                                     />
+                                    <Box sx={{ minWidth: 0 }}>
+                                        <Stack
+                                            direction='row'
+                                            sx={{ alignItems: 'center', gap: 2, mb: 1 }}
+                                        >
+                                            <Typography
+                                                variant='overline'
+                                                sx={{ color: 'primary.main', lineHeight: 1 }}
+                                            >
+                                                {study.browse
+                                                    ? t('browsing')
+                                                    : reached && study.workbook
+                                                      ? t('targetReached')
+                                                      : action}
+                                            </Typography>
+                                            <Chip
+                                                size='small'
+                                                label={study.task.category}
+                                                sx={{
+                                                    backgroundColor:
+                                                        CategoryColors[study.task.category],
+                                                    color: 'white',
+                                                    fontWeight: 500,
+                                                }}
+                                            />
+                                        </Stack>
+                                        <Typography variant='h5'>{study.name}</Typography>
+                                    </Box>
                                 </Stack>
-                                <Typography variant='h5'>{study.name}</Typography>
                                 <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                                     {study.unit
                                         ? study.courseName
@@ -211,7 +185,15 @@ export function CohortBlock({ studies, user }: { studies: CohortStudy[]; user?: 
                                     >
                                         {t('contents')}
                                     </Button>
-                                    <ManageButton study={study} user={user} />
+                                    {manageHref && (
+                                        <Button
+                                            startIcon={<Tune />}
+                                            component={Link}
+                                            href={manageHref}
+                                        >
+                                            {t('manage')}
+                                        </Button>
+                                    )}
                                 </Stack>
                             </Stack>
                             <Stack

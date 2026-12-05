@@ -621,7 +621,7 @@
             "public": "Public",
             "private": "Private",
             "unlisted": "Unlisted",
-            "dateTooltip": "{date} \u2022 {time}",
+            "dateTooltip": "{date} • {time}",
             "moveDirectoryTitle": "Move {name}?",
             "moveGameTitle": "Move game?",
             "moveFoldersAndGamesTitle": "Move {dirCount} {dirCount, plural, =1 {folder} other {folders}} and {gameCount} {gameCount, plural, =1 {game} other {games}}?",
@@ -2095,8 +2095,8 @@
                 "sortOldestFirst": "Oldest first",
                 "sortTcShortest": "Time control (shortest)",
                 "sortTcLongest": "Time control (longest)",
-                "sortTcClassBulletToClassical": "Time class (bullet \u2192 classical)",
-                "sortTcClassClassicalToBullet": "Time class (classical \u2192 bullet)",
+                "sortTcClassBulletToClassical": "Time class (bullet → classical)",
+                "sortTcClassClassicalToBullet": "Time class (classical → bullet)",
                 "sortWhiteWinsFirst": "White wins first",
                 "sortBlackWinsFirst": "Black wins first",
                 "sortDrawsFirst": "Draws first",
@@ -3385,7 +3385,7 @@
             "difficultyLabel": "Difficulty",
             "difficultyEasiest": "Easiest (-600)",
             "difficultyEasier": "Easier (-300)",
-            "difficultyStandard": "Standard (\u00b1200)",
+            "difficultyStandard": "Standard (±200)",
             "difficultyHarder": "Harder (+300)",
             "difficultyHardest": "Hardest (+600)",
             "rated": "Rated",
@@ -3527,7 +3527,7 @@
             "bestFitCohortRange": "Best Fit Cohort Range ({range})",
             "usersLine": "<dim>Users:</dim> {count}",
             "avgScoreLine": "<dim>Avg Score:</dim> {score}",
-            "regressionCaptionRange": "Best fit is calculated as a linear regression over all users {min}\u2013{max}",
+            "regressionCaptionRange": "Best fit is calculated as a linear regression over all users {min}–{max}",
             "regressionCaptionPlus": "Best fit is calculated as a linear regression over all users {min}+",
             "seriesTestRating": "Test Rating",
             "seriesYourScore": "Your Score",
@@ -3557,9 +3557,9 @@
         "freeVolunteer": "Offering volunteer help",
         "volunteeringHeading": "Volunteering",
         "volunteeringIntro": "Please message @hellokostya on Discord if you're interested in helping out with any of the following categories:",
-        "volunteerAdmin": "Admin/Organizational \u2014 organizing events, both on-stream and off-stream, modding, etc.",
-        "volunteerProgramming": "Programming \u2014 Discord bots, contributions to the website, Google Sheets, and other tech stuff!",
-        "volunteerContent": "Content \u2014 thumbnails, posting clips on social media, etc."
+        "volunteerAdmin": "Admin/Organizational — organizing events, both on-stream and off-stream, modding, etc.",
+        "volunteerProgramming": "Programming — Discord bots, contributions to the website, Google Sheets, and other tech stuff!",
+        "volunteerContent": "Content — thumbnails, posting clips on social media, etc."
     },
     "blog": {
         "footer": {
@@ -4015,15 +4015,15 @@
                 "gameReviewCompleteDialogTitle": "Game Review Complete",
                 "completedReviewDescription": "Your game review was reviewed on a previous <stream>Twitch stream</stream>. If you missed the live stream, you can watch the review in the <vods>Twitch VODs</vods> or on the <youtube>ChessDojoLive Youtube channel</youtube>.",
                 "reviewerLabel": "Reviewer:",
-                "dateReviewedLabel": "Date Reviewed: {date} \u2022 {time}",
-                "dateRequestedLabel": "Date Requested: {date} \u2022 {time}",
+                "dateReviewedLabel": "Date Reviewed: {date} • {time}",
+                "dateRequestedLabel": "Date Requested: {date} • {time}",
                 "reviewTypeDisplayLabel": "Review Type: {type}",
                 "gameReviewPendingDialogTitle": "Game Review Pending",
                 "pendingReviewDescription": "Your game review is still in the queue. One of the senseis will review this game on a future <stream>Twitch stream</stream>. If you miss the live stream, you can watch the review in the <vods>Twitch VODs</vods> or on the <youtube>ChessDojoLive Youtube channel</youtube>.",
                 "currentQueuePositionLabel": "Current Position in Queue: <value></value>",
                 "estimatedReviewDateByLabel": "Estimated Review Date: by {date}",
                 "adminSettingsTitle": "Admin Settings",
-                "reviewRequestedLabel": "Review Requested: {date} \u2022 {time}",
+                "reviewRequestedLabel": "Review Requested: {date} • {time}",
                 "markReviewedButton": "Mark Reviewed",
                 "keyArrowLeft": "Arrow Left",
                 "keyArrowRight": "Arrow Right",
@@ -4070,7 +4070,7 @@
                 "replyPlaceholder": "Reply to {displayName} ({cohort})",
                 "replyCancelButton": "cancel",
                 "replyPostButton": "reply",
-                "updatedAt": "Updated at {date} \u2022 {time}"
+                "updatedAt": "Updated at {date} • {time}"
             },
             "directories": {},
             "share": {
@@ -4278,8 +4278,8 @@
             "previousPageLabel": "Go to previous page",
             "nextPageLabel": "Go to next page",
             "freeTierLimit": "Free-tier users can only access the first page of results",
-            "displayedRowsExact": "{from}\u2013{to} of {count}",
-            "displayedRowsWithMore": "{from}\u2013{to} of {count}+"
+            "displayedRowsExact": "{from}–{to} of {count}",
+            "displayedRowsWithMore": "{from}–{to} of {count}+"
         }
     },
     "upsell": {
@@ -4478,10 +4478,204 @@
         "randomColor": "Random Color"
     },
     "study": {
+        "courseSettings": {
+            "cover": {
+                "title": "Course cover",
+                "upload": "Upload cover",
+                "replace": "Replace cover",
+                "current": "Current cover",
+                "remove": "Remove cover",
+                "retry": "Try again",
+                "discard": "Discard change",
+                "hint": "PNG, JPEG or WebP, up to 25 MiB and 64 megapixels. The photo is cropped and resized to a square.",
+                "saving": "Saving cover…",
+                "errors": {
+                    "size": "Choose an image of 25 MiB or less.",
+                    "invalid": "Choose a valid PNG, JPEG or WebP image.",
+                    "dimensions": "Choose an image no larger than 16,384 pixels per side and 64 megapixels total.",
+                    "conflict": "The course changed elsewhere. Review the latest version before retrying.",
+                    "forbidden": "Your account cannot change this cover.",
+                    "tooLarge": "The server rejected the size of this cover update. Choose a smaller image or free up space in the course.",
+                    "notFound": "This course no longer exists.",
+                    "unavailable": "The cover could not be saved. Check your connection and try again.",
+                    "unsaved": "Save your course changes before updating the cover."
+                }
+            },
+            "about": {
+                "title": "About this course",
+                "titles": {
+                    "introduction": "Introduction",
+                    "steps": "How to study",
+                    "whenToCheck": "When to check",
+                    "outcomes": "What to look for",
+                    "references": "Sources and further study"
+                },
+                "questions": {
+                    "introduction": "What will the reader study?",
+                    "steps": "How should the reader work through one item?",
+                    "whenToCheck": "How long should the reader try, and when should they check or move on?",
+                    "outcomes": "What should the reader be able to spot, explain or do afterward?",
+                    "references": "Sources and further study"
+                },
+                "helpers": {
+                    "introduction": "Name the material and what distinguishes this selection. Mention prior knowledge only if needed.",
+                    "steps": "Give the steps in teaching order. Mention a board, partner or tool when it changes the exercise.",
+                    "whenToCheck": "Give a time, a stopping cue or a rule for another attempt.",
+                    "outcomes": "Describe something the reader could demonstrate at the board. One point is enough.",
+                    "references": "Credit the book, collection or author. Label an accompanying study or demonstration separately."
+                },
+                "limits": {
+                    "introduction": "Up to 320 characters.",
+                    "steps": "Up to 4 steps, one per line, 160 characters each.",
+                    "whenToCheck": "Up to 300 characters.",
+                    "outcomes": "Up to 5 points, one per line, 160 characters each.",
+                    "references": "Up to 3 references. Labels may contain 300 characters, optional HTTP(S) links 2,048."
+                },
+                "kinds": {
+                    "games": {
+                        "steps": "Where should the reader pause the replay?",
+                        "whenToCheck": "How long should they analyze a candidate move before checking it?"
+                    },
+                    "opening": {
+                        "steps": "Which side and starting position should they take?",
+                        "whenToCheck": "When does the sparring game leave the opening, and what should they review afterward?"
+                    },
+                    "middlegame": {
+                        "steps": "Which plans or candidate moves should they compare?",
+                        "whenToCheck": "If they spar, should both players take each color?"
+                    },
+                    "endgame": {
+                        "steps": "Which position should they set up, and which side plays for a win or draw?",
+                        "whenToCheck": "Which result calls for another attempt?"
+                    },
+                    "tactics": {
+                        "steps": "What should they calculate before entering a move?",
+                        "whenToCheck": "When should they check the solution or try again? Give an attempt count only if the source specifies one."
+                    },
+                    "lesson": {
+                        "steps": "What should they do after reading or watching this part?",
+                        "whenToCheck": "Leave this blank if the lesson gives no timing rule."
+                    },
+                    "none": {
+                        "steps": "What should they do after reading or watching one item?",
+                        "whenToCheck": "Leave this blank if the item gives no timing rule."
+                    }
+                },
+                "examples": {
+                    "games": {
+                        "introduction": "A selection of 49 games played by Boris Spassky.",
+                        "steps": "Play through the game.\nPause at a move Spassky passed over.\nAnalyze it without the engine and compare ideas with a partner.",
+                        "whenToCheck": "Allow 30 minutes per game. Give a plausible alternative 3–10 minutes before checking it.",
+                        "outcomes": "Explain who stood better and how the advantage became a win.",
+                        "references": "Spassky games · cohort Lichess study"
+                    },
+                    "tactics": {
+                        "introduction": "Polgar’s mate-in-two collection, starting at problem 307.",
+                        "steps": "Calculate the whole mating line.\nLook for a defense.\nCheck the published solution.",
+                        "whenToCheck": "Try an easier problem for 30 seconds to 3 minutes, or a harder one for 3–5 minutes before checking.",
+                        "outcomes": "Explain whether a missed mate came from an unfamiliar pattern or a miscalculated reply.",
+                        "references": "László Polgár, Chess: 5334 Problems, Combinations & Games"
+                    },
+                    "general": {
+                        "introduction": "Five annotated positions on the open file.",
+                        "steps": "Set up the position.\nChoose a plan and compare it with the annotation.",
+                        "whenToCheck": "Check the notes once you can explain your first choice.",
+                        "outcomes": "Show how the rook enters on the open file.",
+                        "references": "Book, author or study title"
+                    },
+                    "opening": {
+                        "introduction": "Three starting positions from the French Defense.",
+                        "steps": "Take Black and replay the model line.\nPlay a training game from the final position.",
+                        "whenToCheck": "Stop when both sides have left the prepared line, then compare the plans.",
+                        "outcomes": "Explain which pawn break Black is preparing.",
+                        "references": "French Defense training study"
+                    },
+                    "middlegame": {
+                        "introduction": "Five positions on the open file.",
+                        "steps": "Compare two candidate plans.\nPlay the position with each color.",
+                        "whenToCheck": "Compare with the notes after choosing a plan for both sides.",
+                        "outcomes": "Show how a rook can enter along the open file.",
+                        "references": "Annotated middlegame positions"
+                    },
+                    "endgame": {
+                        "introduction": "King and pawn endings with the opposition.",
+                        "steps": "Set up the position.\nPlay the defending side against a partner.",
+                        "whenToCheck": "Repeat until you can hold the draw with each defense.",
+                        "outcomes": "Demonstrate how the defender takes the opposition.",
+                        "references": "King and pawn endgame notes"
+                    },
+                    "lesson": {
+                        "introduction": "A guided lesson on freeing the king’s bishop.",
+                        "steps": "Read the explanation.\nPlay the move and explain which diagonal it opens.",
+                        "whenToCheck": "Replay the example if the bishop still cannot develop.",
+                        "outcomes": "Identify the pawn move that frees the bishop.",
+                        "references": "Lesson demonstration"
+                    }
+                },
+                "display": "Display options",
+                "displayFor": "Display options for {name}",
+                "visibleTitle": "Title shown to readers",
+                "titleHint": "Leave blank to use the default title. Up to 100 characters.",
+                "hide": "Hide from Contents",
+                "hidden": "Hidden from Contents",
+                "up": "Move {name} up",
+                "down": "Move {name} down",
+                "referenceLabel": "Reference {n}",
+                "referenceUrl": "Link {n} (optional)",
+                "removeReference": "Remove reference {n}"
+            }
+        },
+        "courseMap": {
+            "heading": "What is inside",
+            "collection": "All chapters",
+            "chapter": "Chapter {number}",
+            "round": "Round {round}",
+            "done": "Done",
+            "saved": "Saved copy",
+            "unseen": "No saved copy",
+            "unstarted": "No mark or copy",
+            "part": "Part {number}",
+            "range": "Chapters {first}–{last}",
+            "detailRange": "Chapter range",
+            "mapHelp": "Each square opens one chapter. {byPart, select, yes {Expand a part for larger links.} other {Expand a section for larger links.}}",
+            "keyboardHelp": "Use the arrow keys to move between chapters. Press Enter to open one.",
+            "cell": "Chapter {number}: {name} · {status}",
+            "expandPart": "{name}, chapters {first} to {last}",
+            "mapLabel": "{name} chapter map",
+            "legend": "Chapter status"
+        },
+        "coursePage": {
+            "taskPartProfile": "The task uses the cover and About from Part 1.",
+            "partContents": "View this part’s Contents",
+            "partPosition": "Part {current} of {total}",
+            "reader": "Reader",
+            "empty": "This course has no chapters yet.",
+            "less": "Show less",
+            "chapters": "{count, plural, one {# chapter} other {# chapters}}",
+            "parts": "{count, plural, one {# part} other {# parts}}",
+            "personal": "Personal course",
+            "course": "Course",
+            "cohort": "Cohort {cohort}"
+        },
         "bookView": {
+            "settings": "Book settings",
+            "reset": "Reset",
+            "size": "Text size",
+            "sizeValue": "{size} px",
+            "lineSpacing": "Line spacing",
+            "textWidth": "Text width",
+            "compact": "Compact",
+            "regular": "Regular",
+            "loose": "Loose",
+            "narrow": "Narrow",
+            "standard": "Standard",
+            "wide": "Wide",
+            "screen": "Full screen",
+            "exitScreen": "Exit full screen",
+            "screenFailed": "Could not change full screen. Please try again.",
             "modeSwitch": "Chapter view",
             "board": "Position",
-            "close": "Close board",
+            "close": "Hide board",
             "locate": "Show move in text",
             "locatePosition": "Show position in text",
             "showPosition": "Show position",
@@ -4622,6 +4816,9 @@
                 "auto": "Automatic"
             },
             "kinds": {
+                "none": "No kind",
+                "middlegame": "Middlegame & Strategy",
+                "endgame": "Endgame",
                 "games": "Games",
                 "opening": "Opening",
                 "tactics": "Tactics",
@@ -4694,6 +4891,7 @@
                     "side": "the side the student plays",
                     "placement": "the chapter placement",
                     "milestoneMode": "the milestone unit",
+                    "aboutOrder": "the order of the About fields",
                     "milestoneDescription": "the milestone description",
                     "milestoneTasks": "the student tasks"
                 },
@@ -4871,7 +5069,8 @@
                 "tasks": "Student tasks",
                 "tasksHelp": "One task per line.",
                 "empty": "Add a chapter to create the first milestone.",
-                "navigation": "Course management"
+                "navigation": "Course management",
+                "setting": "Milestones: {mode}"
             }
         },
         "noMaterial": "This task has no study material.",
@@ -4899,9 +5098,10 @@
             "timerSwitch": "Start timer here",
             "timerKeep": "Keep timing {name}",
             "timerMovedTitle": "Timing moved to another tab",
-            "timerMoved": "Another tab opened this task and has the timer now. This tab is not being timed.",
+            "timerMoved": "This tab is not being timed while the other tab has the timer.",
             "timerTakeOver": "Time here instead",
             "done": "Done",
+            "completed": "Completed",
             "previous": "Previous",
             "next": "Next",
             "undo": "Undo",
@@ -4960,6 +5160,30 @@
             "task": "Study task",
             "allComplete": "All milestones complete",
             "total": "{count, plural, one {# milestone} other {# milestones}}"
+        },
+        "courseContents": {
+            "upNext": "Up next",
+            "nextNumber": "{number} · Up next",
+            "done": "Done",
+            "saved": "Saved copy",
+            "stagesPage": "Stages {first}–{last} of {total}",
+            "earlier": "Earlier",
+            "later": "Later",
+            "showAll": "Show all {count, plural, one {# chapter} other {# chapters}}",
+            "more": "Read more",
+            "less": "Show less",
+            "action": "{action} · {chapter}",
+            "lastStudied": "Last studied {date}",
+            "progress": "{count, number} of {total, number}",
+            "browseGames": "Browse all {count, plural, one {# game} other {# games}}",
+            "browseChapters": "Browse all {count, plural, one {# chapter} other {# chapters}}",
+            "browsePuzzles": "Browse all {count, plural, one {# puzzle} other {# puzzles}}",
+            "taskProgress": "Task progress",
+            "steps": "{count, plural, one {# milestone} other {# milestones}}",
+            "sections": "{count, plural, one {# section} other {# sections}}",
+            "milestone": "Milestone {number}",
+            "current": "Current",
+            "stepCount": "{done} of {total} done"
         }
     }
 }

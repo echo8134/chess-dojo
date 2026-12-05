@@ -1,3 +1,4 @@
+import type { CourseAbout } from '@jackstenglein/chess-dojo-common/src/database/course';
 import { getSubscriptionStatus } from '@jackstenglein/chess-dojo-common/src/database/user';
 import { Position } from './requirement';
 import { SubscriptionStatus, User } from './user';
@@ -79,6 +80,10 @@ export interface Course {
 
     /** The thumbnail image of the course. */
     imageUrl?: string;
+
+    /** Reader cover stored by the dedicated image endpoint. */
+    coverUrl?: string;
+    about?: CourseAbout;
 
     /**
      * A YouTube URL introducing the course. Shown on the purchase page

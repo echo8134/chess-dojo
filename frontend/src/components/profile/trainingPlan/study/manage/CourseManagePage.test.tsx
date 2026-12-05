@@ -1,4 +1,6 @@
+import type { CourseApiContextType } from '@/api/courseApi';
 import { Course, CourseModuleType, CourseStatus, CourseType } from '@/database/course';
+import { Requirement } from '@/database/requirement';
 import { SubscriptionStatus, User } from '@/database/user';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { GridApiPro, gridRowNodeSelector, useGridApiRef } from '@mui/x-data-grid-pro';
@@ -9,6 +11,7 @@ import { RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { courseStore, deleteCourse, newCourse, openCourse, readCourse } from '../courseEditor';
 import { createFakeCourseServer, FakeCourseServer } from '../courseEditor/testing/fakeCourseServer';
+import { polgarTask } from '../overviewFixtures';
 import { CourseManagePage } from './CourseManagePage';
 import { handOver } from './sessionHandoff';
 
@@ -18,8 +21,20 @@ const mocks = vi.hoisted(() => ({
     server: undefined as unknown as FakeCourseServer,
     user: undefined as unknown as User,
     push: vi.fn(),
+    cover: vi.fn<CourseApiContextType['setCourseCover']>(),
     guard: undefined as GuardOptions | undefined,
     grid: undefined as RefObject<GridApiPro | null> | undefined,
+    query: '',
+    tasks: [] as Requirement[],
+}));
+
+vi.mock('next/navigation', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useSearchParams: () => new URLSearchParams(mocks.query),
+}));
+vi.mock('@/api/cache/requirements', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useRequirements: () => ({ requirements: mocks.tasks }),
 }));
 
 vi.mock('next-navigation-guard', () => ({
@@ -41,7 +56,7 @@ vi.mock('@mui/x-data-grid-pro', async (importOriginal) => {
     };
 });
 
-const api = () => mocks.server.api(() => mocks.user);
+const api = () => ({ ...mocks.server.api(() => mocks.user), setCourseCover: mocks.cover });
 
 vi.mock('@/api/Api', () => ({ useApi: () => api() }));
 vi.mock('@/api/courseApi', async (importOriginal) => ({
@@ -167,6 +182,55 @@ async function openPage(ref = REF) {
     await screen.findByText('Problem 1');
 }
 
+const COVER_PNG =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1bcAAAAASUVORK5CYII=';
+
+const COVER_WEBP =
+    'UklGRlwAAABXRUJQVlA4WAoAAAAQAAAAAAAAAAAAQUxQSAIAAAAAgFZQOCA0AAAA8AEAnQEqAQABAAEAHCWgAnS6AfgABEwAAP71uH/+mkeNI8aR8XD/7oE/dAn7oE/9zaAAAA==';
+
+/** Happy DOM has no image decoder or canvas encoder. */
+function decodedCover(width: number, height: number) {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (
+        this: HTMLImageElement,
+    ) {
+        queueMicrotask(() => this.dispatchEvent(new Event('load')));
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+        vi.fn().mockReturnValue({ drawImage }),
+    );
+    const encoded = new Blob([Uint8Array.from(atob(COVER_WEBP), (c) => c.charCodeAt(0))], {
+        type: 'image/webp',
+    });
+    const encode = vi
+        .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+        .mockImplementation((callback) => callback(encoded));
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:course-cover-input');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    vi.stubGlobal(
+        'Image',
+        class extends Image {
+            get naturalWidth() {
+                return width;
+            }
+            get naturalHeight() {
+                return height;
+            }
+            decode() {
+                return Promise.resolve();
+            }
+        },
+    );
+    return { drawImage, encode };
+}
+
+function selectCover(name = 'Upload cover') {
+    const bytes = Uint8Array.from(atob(COVER_PNG), (char) => char.charCodeAt(0));
+    fireEvent.change(screen.getByLabelText(name, { selector: 'input' }), {
+        target: { files: [new File([bytes], 'cover.png', { type: 'image/png' })] },
+    });
+}
+
 async function done() {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/study'));
@@ -177,12 +241,313 @@ describe('CourseManagePage', () => {
         mocks.server = createFakeCourseServer();
         mocks.user = member;
         mocks.push.mockReset();
+        mocks.cover.mockReset();
+        mocks.query = '';
+        mocks.tasks = [];
         const seeded = mocks.server.put(member, polgar());
         if (seeded.status !== 200) throw new Error(JSON.stringify(seeded.body));
     });
 
+    it('opens the empty About guide above Chapters and saves the five answers', async () => {
+        await openPage();
+        const toggle = screen.getByRole('button', { name: 'About this course' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(
+            toggle.compareDocumentPosition(screen.getByRole('tab', { name: 'Chapters' })) &
+                Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        const type = (label: string, text: string) => {
+            const field = screen.getByRole('textbox', { name: label });
+            fireEvent.change(field, { target: { value: text } });
+            fireEvent.blur(field);
+            return field;
+        };
+        type('What will the reader study?', 'Study two endgames.');
+        type(
+            'How should the reader work through one item?',
+            'Set up the position.\nPlay for a draw.',
+        );
+        type(
+            'How long should the reader try, and when should they check or move on?',
+            'Check after two minutes.',
+        );
+        type(
+            'What should the reader be able to spot, explain or do afterward?',
+            'Find the opposition.',
+        );
+        type('Reference 1', 'Workbook');
+        expect(type('Link 1 (optional)', 'javascript:alert(1)')).toHaveAttribute(
+            'aria-invalid',
+            'true',
+        );
+        type('Link 1 (optional)', 'https://example.org/collection');
+        const kind = screen.getByRole('combobox', { name: 'Kind' });
+        choose(kind, 'Middlegame & Strategy');
+        expect(
+            screen.getByText(/Which plans or candidate moves should they compare/),
+        ).toBeVisible();
+        await done();
+        expect(serverCourse()).toMatchObject({
+            kind: 'middlegame',
+            about: [
+                { key: 'introduction', text: 'Study two endgames.' },
+                { key: 'steps', steps: ['Set up the position.', 'Play for a draw.'] },
+                { key: 'whenToCheck', text: 'Check after two minutes.' },
+                { key: 'outcomes', outcomes: ['Find the opposition.'] },
+                {
+                    key: 'references',
+                    references: [{ label: 'Workbook', url: 'https://example.org/collection' }],
+                },
+            ],
+        });
+    });
+
+    it('collapses a saved guide to one summary that the author can reopen', async () => {
+        mocks.server.seed({
+            ...polgar(),
+            about: [{ key: 'introduction', text: 'Study the rook ending.' }],
+        });
+        await openPage();
+        const toggle = screen.getByRole('button', { name: /About this course/ });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(toggle).toHaveTextContent('Study the rook ending.');
+        expect(screen.queryByRole('textbox', { name: 'What will the reader study?' })).toBeNull();
+        fireEvent.click(toggle);
+        expect(screen.getByRole('textbox', { name: 'What will the reader study?' })).toHaveValue(
+            'Study the rook ending.',
+        );
+    });
+
+    it('retains field titles, visibility, order and hidden answers when the course is saved', async () => {
+        mocks.server.seed({
+            ...polgar(),
+            about: [
+                { key: 'introduction', text: 'Rook endings' },
+                { key: 'steps', steps: ['Set up both kings.'] },
+                { key: 'outcomes', outcomes: ['Recognize opposition.'] },
+            ],
+        });
+        await openPage();
+        fireEvent.click(screen.getByRole('button', { name: /About this course/ }));
+        const question = screen.getByRole('textbox', {
+            name: 'What should the reader be able to spot, explain or do afterward?',
+        });
+        const section = question.closest('section');
+        if (!section) throw new Error('Missing outcome editor');
+        const region = within(section);
+        fireEvent.click(region.getByText('Display options'));
+        const rename = region.getByRole('textbox', { name: 'Title shown to readers' });
+        fireEvent.change(rename, { target: { value: 'Endgame skills' } });
+        fireEvent.blur(rename);
+        fireEvent.click(region.getByRole('button', { name: 'Move Endgame skills up' }));
+        fireEvent.click(region.getByRole('button', { name: 'Move Endgame skills up' }));
+        fireEvent.click(region.getByRole('checkbox', { name: 'Hide from Contents' }));
+        expect(question).toHaveValue('Recognize opposition.');
+        await done();
+        expect(serverCourse()).toMatchObject({
+            about: [
+                { key: 'introduction' },
+                {
+                    key: 'outcomes',
+                    title: 'Endgame skills',
+                    hidden: true,
+                    outcomes: ['Recognize opposition.'],
+                },
+                { key: 'steps' },
+                { key: 'whenToCheck' },
+                { key: 'references' },
+            ],
+        });
+    });
+
+    it('offers a cover to the owner and rejects oversized and corrupt files before upload', async () => {
+        await openPage();
+        const input = screen.getByLabelText('Upload cover', { selector: 'input' });
+        fireEvent.change(input, {
+            target: {
+                files: [
+                    new File([new Uint8Array(25 * 1024 * 1024 + 1)], 'large.png', {
+                        type: 'image/png',
+                    }),
+                ],
+            },
+        });
+        expect(await screen.findByText(/choose an image of 25 MiB or less/i)).toBeInTheDocument();
+        fireEvent.change(input, {
+            target: { files: [new File(['hello'], 'invalid.png', { type: 'image/png' })] },
+        });
+        expect(await screen.findByText(/valid PNG, JPEG or WebP/i)).toBeInTheDocument();
+        expect(serverCourse().coverUrl).toBeUndefined();
+        expect(mocks.cover).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [16_385, 1],
+        [1, 16_385],
+        [8001, 8000],
+    ])('rejects a %i × %i cover before sending its bytes', async (width, height) => {
+        decodedCover(width, height);
+        const decode = vi.spyOn(Image.prototype, 'decode');
+        try {
+            await openPage();
+            selectCover();
+            expect(
+                await screen.findByText(/choose an image no larger than 16,384 pixels per side/i),
+            ).toBeInTheDocument();
+            expect(decode).not.toHaveBeenCalled();
+            expect(mocks.cover).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('uploads the encoded cover from a 50 MP phone photo larger than 2 MiB', async () => {
+        const { drawImage } = decodedCover(8192, 6144);
+        const photo = new File(
+            [new Uint8Array([0xff, 0xd8, 0xff]), new Uint8Array(4 * 1024 * 1024)],
+            'phone.jpg',
+            { type: 'image/jpeg' },
+        );
+        try {
+            await openPage();
+            fireEvent.change(screen.getByLabelText('Upload cover', { selector: 'input' }), {
+                target: { files: [photo] },
+            });
+            await waitFor(() => expect(mocks.cover).toHaveBeenCalledTimes(1));
+            expect(mocks.cover.mock.calls[0]?.[3]).toBe(COVER_WEBP);
+            expect(drawImage).toHaveBeenCalledWith(
+                expect.any(Image),
+                1024,
+                0,
+                6144,
+                6144,
+                0,
+                0,
+                768,
+                768,
+            );
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('explains a size refusal without offering to retry the same image', async () => {
+        decodedCover(4096, 4096);
+        mocks.cover.mockRejectedValue({ isAxiosError: true, response: { status: 413, data: {} } });
+        try {
+            await openPage();
+            selectCover();
+            expect(await screen.findByText(/server rejected the size/i)).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+            expect(mocks.cover).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('retries the encoded centered square bytes after a lost response', async () => {
+        const { drawImage, encode } = decodedCover(2400, 1200);
+        mocks.cover.mockRejectedValue(new Error('offline'));
+        try {
+            await openPage();
+            selectCover();
+            const retry = await screen.findByRole('button', { name: 'Try again' });
+            expect(mocks.cover.mock.calls[0]?.[3]).toBe(COVER_WEBP);
+            expect(drawImage).toHaveBeenCalledWith(
+                expect.any(Image),
+                600,
+                0,
+                1200,
+                1200,
+                0,
+                0,
+                768,
+                768,
+            );
+            fireEvent.click(retry);
+            await waitFor(() => expect(mocks.cover).toHaveBeenCalledTimes(2));
+            expect(mocks.cover.mock.calls[1]?.[3]).toBe(COVER_WEBP);
+            expect(encode).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(['decode', 'encode'])(
+        'keeps the old cover when a valid-looking file fails to %s',
+        async (failure) => {
+            const { encode } = decodedCover(20, 16);
+            if (failure === 'decode')
+                vi.spyOn(Image.prototype, 'decode').mockRejectedValue(new Error());
+            else encode.mockImplementation((done) => done(null));
+            try {
+                mocks.server.seed({ ...serverCourse(), coverUrl: '/old.png' });
+                await openPage();
+                selectCover('Replace cover');
+                expect(await screen.findByText(/valid PNG, JPEG or WebP/i)).toBeInTheDocument();
+                expect(screen.getByRole('button', { name: 'Replace cover' })).toBeEnabled();
+                expect(mocks.cover).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        },
+    );
+
+    it('uploads, replaces and removes the cover against the latest saved revision', async () => {
+        const { drawImage } = decodedCover(9, 13);
+        let changes = 0;
+        mocks.cover.mockImplementation(async (type, id, revision, body) => {
+            const current = serverCourse({ type, id });
+            expect(current.revision).toBe(revision);
+            expect(body === null || body === COVER_WEBP).toBe(true);
+            const updated = {
+                ...current,
+                coverUrl: body === null ? undefined : `/covers/${changes + 1}`,
+                revision: `cover-${++changes}`,
+            };
+            mocks.server.seed(updated);
+            return { ...(await api().getCourse(type, id)), data: updated };
+        });
+        try {
+            await openPage();
+            const text = screen.getByRole('textbox', { name: 'Reference 1' });
+            fireEvent.change(text, { target: { value: 'Club archive' } });
+            fireEvent.blur(text);
+            for (const [index, name] of ['Upload cover', 'Replace cover'].entries()) {
+                selectCover(name);
+                await waitFor(() =>
+                    expect(
+                        document.querySelector(`img[src="/covers/${index + 1}"]`),
+                    ).toBeInTheDocument(),
+                );
+                expect(serverCourse().about).toContainEqual({
+                    key: 'references',
+                    references: [{ label: 'Club archive' }],
+                });
+            }
+            expect(drawImage).toHaveBeenCalledWith(expect.any(Image), 0, 2, 9, 9, 0, 0, 9, 9);
+            fireEvent.click(screen.getByRole('button', { name: 'Remove cover' }));
+            await screen.findByRole('button', { name: 'Upload cover' });
+            expect(serverCourse().coverUrl).toBeUndefined();
+            expect(mocks.cover.mock.calls.map((call) => call[2]).slice(1)).toEqual([
+                'cover-1',
+                'cover-2',
+            ]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps cover and About controls owner-only when an admin edits another member’s course', async () => {
+        mocks.user = admin;
+        await openPage();
+        expect(screen.queryByRole('button', { name: 'Upload cover' })).not.toBeInTheDocument();
+        expect(screen.queryByTestId('manager-course-about')).toBeNull();
+    });
+
     afterEach(() => {
         cleanup();
+        vi.restoreAllMocks();
     });
 
     it('opens a course and shows its sections and items', async () => {
@@ -197,6 +562,83 @@ describe('CourseManagePage', () => {
             'Polgar mates',
         );
         expect(screen.getByTestId('course-save-state').textContent).toBe('Saved');
+    });
+
+    it('opens the chosen task part in one click after saving the current part', async () => {
+        mocks.query = 'task=polgar';
+        for (const id of ['member.first-part', 'member.last-part'])
+            mocks.server.seed({ ...polgar(), id });
+        mocks.tasks = [
+            {
+                ...polgarTask,
+                material: ['member.first-part', REF.id, 'member.last-part'].map((courseId) => ({
+                    kind: 'COURSE',
+                    courseType: 'MEMBER',
+                    courseId,
+                })),
+            },
+        ];
+        await openPage();
+        const switcher = within(screen.getByRole('navigation', { name: 'Part 2 of 3' }));
+        expect(switcher.getByRole('link', { name: 'Part 1' })).toHaveAttribute(
+            'href',
+            '/study/course/MEMBER/member.first-part/manage?task=polgar',
+        );
+        expect(switcher.getByText('The task uses the cover and About from Part 1.')).toBeVisible();
+        expect(switcher.getByRole('link', { name: 'View this part’s Contents' })).toHaveAttribute(
+            'href',
+            '/study/course/MEMBER/' + REF.id + '?view=contents',
+        );
+        const last = switcher.getByRole('link', { name: 'Part 3' });
+        const field = screen.getByRole('textbox', { name: 'Course name' });
+        fireEvent.change(field, { target: { value: '' } });
+        fireEvent.blur(field);
+        fireEvent.click(last);
+        await waitFor(() =>
+            expect(screen.getByTestId('course-notice')).toHaveTextContent(/needs a name/),
+        );
+        expect(mocks.push).not.toHaveBeenCalled();
+
+        fireEvent.change(field, { target: { value: 'Revised middle part' } });
+        fireEvent.blur(field);
+        fireEvent.click(last);
+        await waitFor(() =>
+            expect(mocks.push).toHaveBeenCalledWith(
+                '/study/course/MEMBER/member.last-part/manage?task=polgar',
+            ),
+        );
+        expect(serverCourse().name).toBe('Revised middle part');
+    });
+
+    it('ignores another task when it does not contain the open course', async () => {
+        mocks.query = 'task=polgar';
+        mocks.tasks = [polgarTask];
+        await openPage();
+        expect(screen.queryByRole('navigation', { name: /Part/ })).toBeNull();
+    });
+
+    it('offers links only to parts the member can edit', async () => {
+        mocks.server.seed({
+            ...polgar(),
+            id: 'member.unowned',
+            owner: 'another-user',
+            status: CourseStatus.Published,
+        });
+        mocks.server.seed({ ...polgar(), id: 'member.own-part' });
+        mocks.query = 'task=polgar';
+        mocks.tasks = [
+            {
+                ...polgarTask,
+                material: [REF.id, 'member.unowned', 'member.own-part'].map((courseId) => ({
+                    kind: 'COURSE',
+                    courseType: 'MEMBER',
+                    courseId,
+                })),
+            },
+        ];
+        await openPage();
+        expect(await screen.findByRole('link', { name: 'Part 3' })).toBeVisible();
+        expect(screen.queryByRole('link', { name: 'Part 2' })).toBeNull();
     });
 
     it('saves two chapter milestones and reloads their descriptions and student tasks', async () => {
@@ -244,11 +686,13 @@ describe('CourseManagePage', () => {
         );
     });
 
-    it('keeps section instructions when milestones switch off and back on', async () => {
+    it('opens the active milestone control from Settings and keeps instructions when switched off', async () => {
         await openPage();
-        fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Milestones: Off' }));
+        expect(screen.getByRole('tab', { name: 'Milestones', selected: true })).toHaveFocus();
         fireEvent.click(screen.getByRole('button', { name: 'Each section' }));
         expect(screen.getByText('2 milestones')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Milestones: Each section' })).toBeVisible();
         const tasks = screen.getByRole('textbox', { name: 'Student tasks' });
         expect(tasks).toHaveAttribute('maxlength', '2000');
         fireEvent.change(tasks, { target: { value: 'Sketch the final position.' } });
@@ -707,6 +1151,27 @@ describe('CourseManagePage', () => {
             return notice;
         }
 
+        it('names the competing About field and lets its author choose the saved version', async () => {
+            await openPage();
+            const remote = serverCourse();
+            remote.about = [{ key: 'introduction', text: 'Their introduction' }];
+            expect(mocks.server.put(member, remote).status).toBe(200);
+            const intro = screen.getByRole('textbox', { name: 'What will the reader study?' });
+            fireEvent.change(intro, { target: { value: 'My introduction' } });
+            fireEvent.blur(intro);
+            fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+            const notice = await screen.findByTestId('course-notice');
+            expect(notice).toHaveTextContent(
+                'For About this course, keeping your version would replace their edits to Introduction.',
+            );
+            fireEvent.click(within(notice).getByRole('button', { name: 'Take their version' }));
+            await waitFor(() => expect(intro).toHaveValue('Their introduction'));
+            expect(serverCourse().about).toContainEqual({
+                key: 'introduction',
+                text: 'Their introduction',
+            });
+        });
+
         it('keeps my changes on top of theirs and says what could not be applied', async () => {
             const notice = await conflicted();
 
@@ -863,7 +1328,9 @@ describe('CourseManagePage', () => {
         fireEvent.blur(field);
         fireEvent.click(screen.getByRole('link', { name: 'Preview' }));
         await waitFor(() =>
-            expect(mocks.push).toHaveBeenCalledWith('/study/course/MEMBER/member.polgar-0001'),
+            expect(mocks.push).toHaveBeenCalledWith(
+                '/study/course/MEMBER/member.polgar-0001?view=read',
+            ),
         );
         expect(storedItem('Problem 2').settings.mode).toBe('solve');
     });
@@ -1192,7 +1659,7 @@ describe('CourseManagePage', () => {
         );
         expect(screen.getByRole('link', { name: 'Preview' })).toHaveAttribute(
             'href',
-            '/study/course/MEMBER/member.polgar-0001',
+            '/study/course/MEMBER/member.polgar-0001?view=read',
         );
     });
 

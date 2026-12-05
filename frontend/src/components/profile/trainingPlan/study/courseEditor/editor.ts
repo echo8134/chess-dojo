@@ -157,6 +157,9 @@ export interface CourseEditor {
     /** Saves now and resolves when the draft is saved or cannot be for now. */
     flush(): Promise<SaveState>;
 
+    /** Flushes ordinary edits first, then serializes the cover update with later course saves. */
+    setCover(image: string | null): Promise<WriteResult['kind'] | 'unsaved'>;
+
     /**
      * Ends a `conflict`. `keepMine` saves my edits on top of the other editor's version, and
      * mine win for the boards and chapter fields the report lists as overwritten. When edits
@@ -358,6 +361,7 @@ interface Outbox {
  * `doubt` in idle and blocked carries an unanswered body's uncertainty to the next request.
  */
 type Phase =
+    | { kind: 'cover' }
     | { kind: 'idle'; doubt: boolean }
     | { kind: 'sending'; outbox: Outbox; attempt: number }
     | {
@@ -462,6 +466,7 @@ function createSession(
                 return pending.length || bound?.snapshot.kind === 'waiting'
                     ? { status: 'unsaved' }
                     : { status: 'saved' };
+            case 'cover':
             case 'sending':
                 return { status: 'saving' };
             case 'waiting':
@@ -493,6 +498,12 @@ function createSession(
             skipped: [...report.skipped, ...added.skipped],
             overwritten: [...report.overwritten, ...added.overwritten],
         };
+        if (added.overwrittenAbout?.length) {
+            report.overwrittenAbout = [
+                ...(report.overwrittenAbout ?? []),
+                ...added.overwrittenAbout,
+            ];
+        }
         if (added.overwrittenMilestones?.length) {
             report.overwrittenMilestones = [
                 ...(report.overwrittenMilestones ?? []),
@@ -666,6 +677,7 @@ function createSession(
         pullBoard();
         clearTimeout(autosave);
         switch (phase.kind) {
+            case 'cover':
             case 'sending':
                 return;
             case 'conflict':
@@ -1005,6 +1017,27 @@ function createSession(
             });
         },
 
+        async setCover(image) {
+            const flushed = await editor.flush();
+            if (flushed.status !== 'saved' || phase.kind !== 'idle' || !stored) return 'unsaved';
+            const outbox = { body: base, mark: env.store.mark(), sent: 0, doubt: false };
+            phase = { kind: 'cover' };
+            notify();
+            const result = await env.gateway.writeCover(base, image);
+            if (
+                result.kind === 'saved' ||
+                result.kind === 'conflict' ||
+                result.kind === 'notFound'
+            ) {
+                receive(result, outbox, 0);
+            } else {
+                phase = { kind: 'idle', doubt: false };
+                notify();
+                trySave();
+            }
+            return result.kind;
+        },
+
         resolveConflict(choice) {
             if (phase.kind !== 'conflict') return editor.flush();
             const conflict = phase;
@@ -1060,6 +1093,7 @@ function hasEntries(report: RebaseReport): boolean {
         report.skipped.length ||
         report.overwritten.length ||
         report.overwrittenFields?.length ||
+        report.overwrittenAbout?.length ||
         report.overwrittenMilestones?.length
     );
 }
@@ -1072,6 +1106,7 @@ function reportDifference(next: RebaseReport, shown: RebaseReport): RebaseReport
     return {
         skipped: added(next.skipped, shown.skipped),
         overwritten: next.overwritten.filter((item) => !shown.overwritten.includes(item)),
+        overwrittenAbout: added(next.overwrittenAbout ?? [], shown.overwrittenAbout ?? []),
         overwrittenMilestones: added(
             next.overwrittenMilestones ?? [],
             shown.overwrittenMilestones ?? [],

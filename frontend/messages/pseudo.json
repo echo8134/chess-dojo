@@ -4478,10 +4478,204 @@
         "randomColor": "[PlayMaia.randomColor]"
     },
     "study": {
+        "courseSettings": {
+            "cover": {
+                "title": "[T] Course cover",
+                "upload": "[T] Upload cover",
+                "replace": "[T] Replace cover",
+                "current": "[T] Current cover",
+                "remove": "[T] Remove cover",
+                "retry": "[T] Try again",
+                "discard": "[T] Discard change",
+                "hint": "[T] PNG, JPEG or WebP, up to 25 MiB and 64 megapixels. The photo is cropped and resized to a square.",
+                "saving": "[T] Saving cover…",
+                "errors": {
+                    "size": "[T] Choose an image of 25 MiB or less.",
+                    "invalid": "[T] Choose a valid PNG, JPEG or WebP image.",
+                    "dimensions": "[T] Choose an image no larger than 16,384 pixels per side and 64 megapixels total.",
+                    "conflict": "[T] The course changed elsewhere. Review the latest version before retrying.",
+                    "forbidden": "[T] Your account cannot change this cover.",
+                    "tooLarge": "[T] The server rejected the size of this cover update. Choose a smaller image or free up space in the course.",
+                    "notFound": "[T] This course no longer exists.",
+                    "unavailable": "[T] The cover could not be saved. Check your connection and try again.",
+                    "unsaved": "[T] Save your course changes before updating the cover."
+                }
+            },
+            "about": {
+                "title": "[T] About this course",
+                "titles": {
+                    "introduction": "[T] Introduction",
+                    "steps": "[T] How to study",
+                    "whenToCheck": "[T] When to check",
+                    "outcomes": "[T] What to look for",
+                    "references": "[T] Sources and further study"
+                },
+                "questions": {
+                    "introduction": "[T] What will the reader study?",
+                    "steps": "[T] How should the reader work through one item?",
+                    "whenToCheck": "[T] How long should the reader try, and when should they check or move on?",
+                    "outcomes": "[T] What should the reader be able to spot, explain or do afterward?",
+                    "references": "[T] Sources and further study"
+                },
+                "helpers": {
+                    "introduction": "[T] Name the material and what distinguishes this selection. Mention prior knowledge only if needed.",
+                    "steps": "[T] Give the steps in teaching order. Mention a board, partner or tool when it changes the exercise.",
+                    "whenToCheck": "[T] Give a time, a stopping cue or a rule for another attempt.",
+                    "outcomes": "[T] Describe something the reader could demonstrate at the board. One point is enough.",
+                    "references": "[T] Credit the book, collection or author. Label an accompanying study or demonstration separately."
+                },
+                "limits": {
+                    "introduction": "[T] Up to 320 characters.",
+                    "steps": "[T] Up to 4 steps, one per line, 160 characters each.",
+                    "whenToCheck": "[T] Up to 300 characters.",
+                    "outcomes": "[T] Up to 5 points, one per line, 160 characters each.",
+                    "references": "[T] Up to 3 references. Labels may contain 300 characters, optional HTTP(S) links 2,048."
+                },
+                "kinds": {
+                    "games": {
+                        "steps": "[T] Where should the reader pause the replay?",
+                        "whenToCheck": "[T] How long should they analyze a candidate move before checking it?"
+                    },
+                    "opening": {
+                        "steps": "[T] Which side and starting position should they take?",
+                        "whenToCheck": "[T] When does the sparring game leave the opening, and what should they review afterward?"
+                    },
+                    "middlegame": {
+                        "steps": "[T] Which plans or candidate moves should they compare?",
+                        "whenToCheck": "[T] If they spar, should both players take each color?"
+                    },
+                    "endgame": {
+                        "steps": "[T] Which position should they set up, and which side plays for a win or draw?",
+                        "whenToCheck": "[T] Which result calls for another attempt?"
+                    },
+                    "tactics": {
+                        "steps": "[T] What should they calculate before entering a move?",
+                        "whenToCheck": "[T] When should they check the solution or try again? Give an attempt count only if the source specifies one."
+                    },
+                    "lesson": {
+                        "steps": "[T] What should they do after reading or watching this part?",
+                        "whenToCheck": "[T] Leave this blank if the lesson gives no timing rule."
+                    },
+                    "none": {
+                        "steps": "[T] What should they do after reading or watching one item?",
+                        "whenToCheck": "[T] Leave this blank if the item gives no timing rule."
+                    }
+                },
+                "examples": {
+                    "games": {
+                        "introduction": "[T] A selection of 49 games played by Boris Spassky.",
+                        "steps": "[T] Play through the game.\nPause at a move Spassky passed over.\nAnalyze it without the engine and compare ideas with a partner.",
+                        "whenToCheck": "[T] Allow 30 minutes per game. Give a plausible alternative 3–10 minutes before checking it.",
+                        "outcomes": "[T] Explain who stood better and how the advantage became a win.",
+                        "references": "[T] Spassky games · cohort Lichess study"
+                    },
+                    "tactics": {
+                        "introduction": "[T] Polgar’s mate-in-two collection, starting at problem 307.",
+                        "steps": "[T] Calculate the whole mating line.\nLook for a defense.\nCheck the published solution.",
+                        "whenToCheck": "[T] Try an easier problem for 30 seconds to 3 minutes, or a harder one for 3–5 minutes before checking.",
+                        "outcomes": "[T] Explain whether a missed mate came from an unfamiliar pattern or a miscalculated reply.",
+                        "references": "[T] László Polgár, Chess: 5334 Problems, Combinations & Games"
+                    },
+                    "general": {
+                        "introduction": "[T] Five annotated positions on the open file.",
+                        "steps": "[T] Set up the position.\nChoose a plan and compare it with the annotation.",
+                        "whenToCheck": "[T] Check the notes once you can explain your first choice.",
+                        "outcomes": "[T] Show how the rook enters on the open file.",
+                        "references": "[T] Book, author or study title"
+                    },
+                    "opening": {
+                        "introduction": "[T] Three starting positions from the French Defense.",
+                        "steps": "[T] Take Black and replay the model line.\nPlay a training game from the final position.",
+                        "whenToCheck": "[T] Stop when both sides have left the prepared line, then compare the plans.",
+                        "outcomes": "[T] Explain which pawn break Black is preparing.",
+                        "references": "[T] French Defense training study"
+                    },
+                    "middlegame": {
+                        "introduction": "[T] Five positions on the open file.",
+                        "steps": "[T] Compare two candidate plans.\nPlay the position with each color.",
+                        "whenToCheck": "[T] Compare with the notes after choosing a plan for both sides.",
+                        "outcomes": "[T] Show how a rook can enter along the open file.",
+                        "references": "[T] Annotated middlegame positions"
+                    },
+                    "endgame": {
+                        "introduction": "[T] King and pawn endings with the opposition.",
+                        "steps": "[T] Set up the position.\nPlay the defending side against a partner.",
+                        "whenToCheck": "[T] Repeat until you can hold the draw with each defense.",
+                        "outcomes": "[T] Demonstrate how the defender takes the opposition.",
+                        "references": "[T] King and pawn endgame notes"
+                    },
+                    "lesson": {
+                        "introduction": "[T] A guided lesson on freeing the king’s bishop.",
+                        "steps": "[T] Read the explanation.\nPlay the move and explain which diagonal it opens.",
+                        "whenToCheck": "[T] Replay the example if the bishop still cannot develop.",
+                        "outcomes": "[T] Identify the pawn move that frees the bishop.",
+                        "references": "[T] Lesson demonstration"
+                    }
+                },
+                "display": "[T] Display options",
+                "displayFor": "[T] Display options for {name}",
+                "visibleTitle": "[T] Title shown to readers",
+                "titleHint": "[T] Leave blank to use the default title. Up to 100 characters.",
+                "hide": "[T] Hide from Contents",
+                "hidden": "[T] Hidden from Contents",
+                "up": "[T] Move {name} up",
+                "down": "[T] Move {name} down",
+                "referenceLabel": "[T] Reference {n}",
+                "referenceUrl": "[T] Link {n} (optional)",
+                "removeReference": "[T] Remove reference {n}"
+            }
+        },
+        "courseMap": {
+            "heading": "What is inside",
+            "collection": "All chapters",
+            "chapter": "Chapter {number}",
+            "round": "Round {round}",
+            "done": "Done",
+            "saved": "Saved copy",
+            "unseen": "No saved copy",
+            "unstarted": "No mark or copy",
+            "part": "Part {number}",
+            "range": "Chapters {first}–{last}",
+            "detailRange": "Chapter range",
+            "mapHelp": "Each square opens one chapter. {byPart, select, yes {Expand a part for larger links.} other {Expand a section for larger links.}}",
+            "keyboardHelp": "Use the arrow keys to move between chapters. Press Enter to open one.",
+            "cell": "Chapter {number}: {name} · {status}",
+            "expandPart": "{name}, chapters {first} to {last}",
+            "mapLabel": "{name} chapter map",
+            "legend": "Chapter status"
+        },
+        "coursePage": {
+            "taskPartProfile": "[T] The task uses the cover and About from Part 1.",
+            "partContents": "[T] View this part’s Contents",
+            "partPosition": "Part {current} of {total}",
+            "reader": "Reader",
+            "empty": "This course has no chapters yet.",
+            "less": "Show less",
+            "chapters": "{count, plural, one {# chapter} other {# chapters}}",
+            "parts": "{count, plural, one {# part} other {# parts}}",
+            "personal": "Personal course",
+            "course": "Course",
+            "cohort": "Cohort {cohort}"
+        },
         "bookView": {
+            "settings": "[T] Book settings",
+            "reset": "[T] Reset",
+            "size": "[T] Text size",
+            "sizeValue": "[T] {size} px",
+            "lineSpacing": "[T] Line spacing",
+            "textWidth": "[T] Text width",
+            "compact": "[T] Compact",
+            "regular": "[T] Regular",
+            "loose": "[T] Loose",
+            "narrow": "[T] Narrow",
+            "standard": "[T] Standard",
+            "wide": "[T] Wide",
+            "screen": "[T] Full screen",
+            "exitScreen": "[T] Exit full screen",
+            "screenFailed": "[T] Could not change full screen. Please try again.",
             "modeSwitch": "[T] Chapter view",
             "board": "[T] Position",
-            "close": "[T] Close board",
+            "close": "[T] Hide board",
             "locate": "[T] Show move in text",
             "locatePosition": "[T] Show position in text",
             "showPosition": "[T] Show position",
@@ -4622,6 +4816,9 @@
                 "auto": "[T] Automatic"
             },
             "kinds": {
+                "none": "[T] No kind",
+                "middlegame": "[T] Middlegame & Strategy",
+                "endgame": "[T] Endgame",
                 "games": "[T] Games",
                 "opening": "[T] Opening",
                 "tactics": "[T] Tactics",
@@ -4694,6 +4891,7 @@
                     "side": "the side the student plays",
                     "placement": "the chapter placement",
                     "milestoneMode": "the milestone unit",
+                    "aboutOrder": "the order of the About fields",
                     "milestoneDescription": "the milestone description",
                     "milestoneTasks": "the student tasks"
                 },
@@ -4871,7 +5069,8 @@
                 "tasks": "Student tasks",
                 "tasksHelp": "One task per line.",
                 "empty": "Add a chapter to create the first milestone.",
-                "navigation": "Course management"
+                "navigation": "Course management",
+                "setting": "[T] Milestones: {mode}"
             }
         },
         "noMaterial": "[T] This task has no study material.",
@@ -4899,9 +5098,10 @@
             "timerSwitch": "[T] Start timer here",
             "timerKeep": "[T] Keep timing {name}",
             "timerMovedTitle": "[T] Timing moved to another tab",
-            "timerMoved": "[T] Another tab opened this task and has the timer now. This tab is not being timed.",
+            "timerMoved": "[T] This tab is not being timed while the other tab has the timer.",
             "timerTakeOver": "[T] Time here instead",
             "done": "[T] Done",
+            "completed": "[T] Completed",
             "previous": "[T] Previous",
             "next": "[T] Next",
             "undo": "[T] Undo",
@@ -4960,6 +5160,30 @@
             "task": "Study task",
             "allComplete": "All milestones complete",
             "total": "{count, plural, one {# milestone} other {# milestones}}"
+        },
+        "courseContents": {
+            "upNext": "[T] Up next",
+            "nextNumber": "[T] {number} · Up next",
+            "done": "[T] Done",
+            "saved": "[T] Saved copy",
+            "stagesPage": "[T] Stages {first}–{last} of {total}",
+            "earlier": "[T] Earlier",
+            "later": "[T] Later",
+            "showAll": "[T] Show all {count, plural, one {# chapter} other {# chapters}}",
+            "more": "[T] Read more",
+            "less": "[T] Show less",
+            "action": "{action} · {chapter}",
+            "lastStudied": "Last studied {date}",
+            "progress": "{count, number} of {total, number}",
+            "browseGames": "[T] Browse all {count, plural, one {# game} other {# games}}",
+            "browseChapters": "[T] Browse all {count, plural, one {# chapter} other {# chapters}}",
+            "browsePuzzles": "[T] Browse all {count, plural, one {# puzzle} other {# puzzles}}",
+            "taskProgress": "Task progress",
+            "steps": "{count, plural, one {# milestone} other {# milestones}}",
+            "sections": "{count, plural, one {# section} other {# sections}}",
+            "milestone": "Milestone {number}",
+            "current": "Current",
+            "stepCount": "{done} of {total} done"
         }
     }
 }

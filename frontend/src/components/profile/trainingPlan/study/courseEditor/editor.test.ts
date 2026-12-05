@@ -12,6 +12,7 @@ import { TimelineEntry } from '@/database/timeline';
 import { SubscriptionStatus, User } from '@/database/user';
 import { logger } from '@/logging/logger';
 import { Chess, CommentType, Move } from '@jackstenglein/chess';
+import type { CourseAboutKey } from '@jackstenglein/chess-dojo-common/src/database/course';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { courseBook, itemsOf } from '../book';
@@ -2062,6 +2063,207 @@ async function openOn(fixture: Fixture, api: CourseApi, who: User = memberA, ref
 
 const putCount = (fixture: Fixture) =>
     fixture.server.requests.filter((request) => request.method === 'PUT').length;
+
+describe('concurrent course About edits', () => {
+    it('keeps the other tab’s About edit after a conflict merge', async () => {
+        const fixture = setup();
+        const first = await fixture.open(memberA);
+        const second = await openOn(
+            { ...fixture, store: createCourseStore({ channel: null, visibility: null }) },
+            fixture.server.api(() => memberA),
+        );
+        first.editor.apply({
+            type: 'setCourseAboutField',
+            field: { key: 'outcomes', title: 'Skills' },
+        });
+        expect((await first.editor.flush()).status).toBe('saved');
+        second.editor.apply({
+            type: 'setCourseAboutField',
+            field: { key: 'introduction', text: 'Find the plan.' },
+        });
+        expect((await second.editor.flush()).status).toBe('saved');
+        expect(second.writes).toEqual(['conflict', 'saved']);
+        expect(storedOutline(fixture.server).settings.about).toEqual(
+            expect.arrayContaining([
+                { key: 'introduction', text: 'Find the plan.' },
+                { key: 'outcomes', title: 'Skills' },
+            ]),
+        );
+    });
+
+    it('replays a reorder over a saved hidden field without restoring the stale answer', async () => {
+        const fixture = setup();
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(memberA)).editor;
+        const keys: CourseAboutKey[] = [
+            'introduction',
+            'outcomes',
+            'steps',
+            'whenToCheck',
+            'references',
+        ];
+        local.apply({ type: 'setCourseAboutOrder', keys });
+        remote.apply({
+            type: 'setCourseAboutField',
+            field: { key: 'outcomes', hidden: true, outcomes: ['Keep the opposition'] },
+        });
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('saved');
+        const fields = storedOutline(fixture.server).settings.about;
+        expect(fields?.map((field) => field.key)).toEqual(keys);
+        expect(fields?.[1]).toEqual({
+            key: 'outcomes',
+            hidden: true,
+            outcomes: ['Keep the opposition'],
+        });
+    });
+
+    it('reports competing orders, keeps the selected order and preserves other fields', async () => {
+        const fixture = setup();
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(memberA)).editor;
+        const keys: CourseAboutKey[] = [
+            'introduction',
+            'references',
+            'outcomes',
+            'whenToCheck',
+            'steps',
+        ];
+        local.apply({ type: 'setCourseAboutOrder', keys });
+        remote.apply({
+            type: 'setCourseAboutOrder',
+            keys: ['introduction', 'references', 'steps', 'outcomes', 'whenToCheck'],
+        });
+        remote.apply({ type: 'setCourseAboutField', field: { key: 'steps', title: 'Approach' } });
+        expect((await remote.flush()).status).toBe('saved');
+        expect(await local.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenAbout: ['order'] },
+        });
+        expect((await local.resolveConflict('keepMine')).status).toBe('saved');
+        const fields = storedOutline(fixture.server).settings.about;
+        expect(fields?.map((f) => f.key)).toEqual(keys);
+        expect(fields).toContainEqual({ key: 'steps', title: 'Approach' });
+    });
+
+    it('asks again when a later local edit would overwrite another saved About field', async () => {
+        const fixture = setup();
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(memberA)).editor;
+        remote.apply({ type: 'setCourseAboutField', field: { key: 'steps', hidden: true } });
+        remote.apply({ type: 'setCourseAboutField', field: { key: 'outcomes', title: 'Skills' } });
+        local.apply({
+            type: 'setCourseAboutField',
+            field: { key: 'steps', steps: ['Start here'] },
+        });
+        expect((await remote.flush()).status).toBe('saved');
+        expect(await local.flush()).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenAbout: ['steps'] },
+        });
+        local.apply({ type: 'setCourseAboutField', field: { key: 'outcomes', hidden: true } });
+        expect(await local.resolveConflict('keepMine')).toMatchObject({
+            status: 'conflict',
+            report: { overwrittenAbout: ['steps', 'outcomes'] },
+        });
+        expect(storedOutline(fixture.server).settings.about).toContainEqual({
+            key: 'outcomes',
+            title: 'Skills',
+        });
+        expect((await local.resolveConflict('keepMine')).status).toBe('saved');
+        expect(local.getState().report.overwrittenAbout).toEqual(['steps', 'outcomes']);
+        expect(storedOutline(fixture.server).settings.about).toContainEqual({
+            key: 'outcomes',
+            hidden: true,
+        });
+    });
+
+    it('saves matching changes to the same field without a conflict prompt', async () => {
+        const fixture = setup();
+        const local = (await fixture.open(memberA)).editor;
+        const remote = (await fixture.open(memberA)).editor;
+        for (const editor of [local, remote]) {
+            editor.apply({ type: 'setCourseAboutField', field: { key: 'steps', hidden: true } });
+        }
+        expect((await remote.flush()).status).toBe('saved');
+        expect((await local.flush()).status).toBe('saved');
+    });
+});
+
+describe('cover revisions', () => {
+    it('replays settings typed during upload on the returned cover revision', async () => {
+        const fixture = setup();
+        const inner = fixture.server.api(() => memberA);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const setCourseCover: NonNullable<CourseApi['setCourseCover']> = async (
+            type,
+            id,
+            revision,
+        ) => {
+            await gate;
+            const { data, ...response } = await inner.getCourse(type, id);
+            expect(data.course.revision).toBe(revision);
+            const updated = { ...data.course, coverUrl: '/cover/1', revision: 'cover-1' };
+            fixture.server.seed(updated);
+            return { ...response, data: updated };
+        };
+        const { editor, sent } = await openOn(fixture, { ...inner, setCourseCover });
+        const saving = editor.setCover('iVBOR');
+        await Promise.resolve();
+        expect(editor.getState().save.status).toBe('saving');
+        editor.apply({
+            type: 'setCourseAboutField',
+            field: { key: 'introduction', text: 'Find the plan.' },
+        });
+        const flushed = editor.flush();
+        release();
+        expect(await saving).toBe('saved');
+        expect((await flushed).status).toBe('saved');
+        expect(sent.map((c) => c.revision)).toEqual(['cover-1']);
+        const stored = (await fixture.store.load(inner, MEMBER_REF)).course;
+        expect(stored.coverUrl).toBe('/cover/1');
+        expect(stored.about).toContainEqual({ key: 'introduction', text: 'Find the plan.' });
+
+        editor.apply({ type: 'setCourseAboutField', field: { key: 'introduction' } });
+        expect((await editor.flush()).status).toBe('saved');
+        expect(sent.at(-1)?.about).toEqual([]);
+        expect((await fixture.store.load(inner, MEMBER_REF)).course.about).toBeUndefined();
+    });
+
+    it('adopts a conflicting cover and retries only when requested', async () => {
+        const fixture = setup();
+        const inner = fixture.server.api(() => memberA);
+        const setCourseCover = vi.fn<NonNullable<CourseApi['setCourseCover']>>(
+            async (type, id, revision) => {
+                const { data, ...response } = await inner.getCourse(type, id);
+                if (revision !== data.course.revision)
+                    throw axiosError(409, { course: data.course });
+                const updated = { ...data.course, coverUrl: '/cover/next', revision: 'next' };
+                fixture.server.seed(updated);
+                return { ...response, data: updated };
+            },
+        );
+        const { editor } = await openOn(fixture, { ...inner, setCourseCover });
+        const { data } = await inner.getCourse(MEMBER_REF.type, MEMBER_REF.id);
+        fixture.server.seed({
+            ...data.course,
+            name: 'Changed elsewhere',
+            coverUrl: '/cover/remote',
+            revision: 'remote',
+        });
+        expect(await editor.setCover('iVBOR')).toBe('conflict');
+        expect(setCourseCover).toHaveBeenCalledTimes(1);
+        expect(editor.getState().outline).toMatchObject({
+            coverUrl: '/cover/remote',
+            settings: { name: 'Changed elsewhere' },
+        });
+        expect(await editor.setCover('iVBOR')).toBe('saved');
+        expect(setCourseCover.mock.calls[1][2]).toBe('remote');
+    });
+});
 
 describe('a request without an answer is repeated with the same body (F1)', () => {
     it('stores my edits once when the server stored the body and answered 500', async () => {

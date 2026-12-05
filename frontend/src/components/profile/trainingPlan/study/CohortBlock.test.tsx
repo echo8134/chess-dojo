@@ -1,3 +1,4 @@
+import { CourseType } from '@/database/course';
 import { Requirement, RequirementCategory, ScoreboardDisplay } from '@/database/requirement';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, screen, within } from '@testing-library/react';
@@ -10,6 +11,8 @@ import {
     member,
     memberEntries,
     najdorfTask,
+    polgarPart1,
+    polgarPart2,
     polgarTask,
     requirements,
     user,
@@ -98,6 +101,20 @@ describe('task progress with course milestones', () => {
         at: memberEntries[0].createdAt,
     }));
 
+    it('uses the assigned course cover when the book is already prefetched', () => {
+        const coverUrl = 'https://pictures.example/edition-2.webp';
+        const model = buildOverview({
+            user: member,
+            requirements,
+            courses: [],
+            entries: [],
+            books: new Map([['study-1500-1600', courseBook({ ...cohortCourse, coverUrl })]]),
+        });
+        renderWithIntl(<CohortBlock studies={model.cohortStudies} />);
+        const tile = screen.getByTestId('reader-cohort-study');
+        expect(within(tile).getByAltText('')).toHaveAttribute('src', coverUrl);
+    });
+
     it('keeps a mixed task on its ordinary card when the only marked part has milestones', () => {
         const book = concatBooks('Two parts', [
             part,
@@ -168,6 +185,44 @@ describe('task progress with course milestones', () => {
         expect(screen.getByTestId('reader-continue')).toHaveAttribute('href', '/study/silman1');
     });
 
+    it('shows a personal course cover on its custom task without opening the book', () => {
+        const coverUrl = 'https://pictures.example/personal.webp';
+        const own = {
+            ref: { type: 'MEMBER', id: 'student.opening' },
+            name: 'My opening',
+            audience: 'editors' as const,
+            coverUrl,
+        };
+        const model = buildOverview({
+            user: user({
+                customTasks: [
+                    {
+                        ...najdorfTask,
+                        material: [
+                            { kind: 'COURSE', courseType: own.ref.type, courseId: own.ref.id },
+                        ],
+                    },
+                ],
+            }),
+            requirements: [],
+            courses: [],
+            entries: [],
+            ownCourses: [own],
+        });
+        renderWithIntl(
+            <YoursBlock
+                studies={model.studies}
+                courses={[]}
+                onNewStudy={vi.fn()}
+                onAddToPlan={vi.fn()}
+            />,
+        );
+        expect(within(screen.getByTestId('reader-study-row')).getByAltText('')).toHaveAttribute(
+            'src',
+            coverUrl,
+        );
+    });
+
     it('keeps the custom task count when the timeline does not identify the games it credits', () => {
         const model = buildOverview({
             user: user({
@@ -224,6 +279,92 @@ describe('CohortBlock: Manage', () => {
 
         expect(screen.getByRole('link', { name: 'Manage' }).getAttribute('href')).toBe(
             '/study/course/STUDY/silman-1/manage',
+        );
+    });
+
+    it('uses the first assigned part for the home cover and manager while the workbook pointer continues in the second', () => {
+        const studies = buildOverview({
+            user: user({
+                dojoCohort: '1000-1100',
+                progress: {
+                    polgar: {
+                        requirementId: 'polgar',
+                        counts: { '1000-1100': 510, ALL_COHORTS: 510 },
+                        minutesSpent: {},
+                        updatedAt: '',
+                    },
+                },
+            }),
+            requirements: [polgarTask],
+            courses: [
+                { ...polgarPart1, coverUrl: '/task-cover.png' },
+                { ...polgarPart2, coverUrl: '/later-cover.png' },
+            ],
+            entries: [],
+        }).cohortStudies;
+        renderWithIntl(<CohortBlock studies={studies} user={user({ isAdmin: true })} />);
+        expect(studies[0].nextPosition).toBe(511);
+        expect(screen.getByAltText('')).toHaveAttribute('src', '/task-cover.png');
+        expect(screen.getByRole('link', { name: 'Manage' })).toHaveAttribute(
+            'href',
+            '/study/course/STUDY/polgar-1/manage?task=polgar',
+        );
+        expect(screen.getByRole('link', { name: 'Contents' })).toHaveAttribute(
+            'href',
+            '/study/polgar?view=contents',
+        );
+        expect(screen.getByTestId('reader-continue')).toHaveAttribute('href', '/study/polgar');
+    });
+
+    it('does not offer the course-wide manager to a member who can edit only a later part', () => {
+        const owner = user({ dojoCohort: '1000-1100' });
+        const studies = buildOverview({
+            user: owner,
+            requirements: [
+                {
+                    ...polgarTask,
+                    material: [
+                        { kind: 'COURSE', courseType: 'STUDY', courseId: 'polgar-1' },
+                        { kind: 'COURSE', courseType: 'MEMBER', courseId: 'student.later' },
+                    ],
+                },
+            ],
+            courses: [
+                {
+                    ...polgarPart2,
+                    type: CourseType.Member,
+                    id: 'student.later',
+                    owner: owner.username,
+                },
+            ],
+            entries: [],
+        }).cohortStudies;
+        renderWithIntl(<CohortBlock studies={studies} user={owner} />);
+        expect(screen.queryByRole('link', { name: 'Manage' })).toBeNull();
+    });
+
+    it('allows a subscribed owner to manage personal material assigned to the task', () => {
+        const owner = user({ dojoCohort: '1000-1100' });
+        const course = {
+            ...cohortCourse,
+            type: CourseType.Member,
+            id: owner.username + '.endgames',
+            owner: owner.username,
+        };
+        const task = {
+            ...silmanPart1,
+            material: [{ kind: 'COURSE' as const, courseType: course.type, courseId: course.id }],
+        };
+        const studies = buildOverview({
+            user: owner,
+            requirements: [task],
+            courses: [course],
+            entries: [],
+        }).cohortStudies;
+        renderWithIntl(<CohortBlock studies={studies} user={owner} />);
+        expect(screen.getByRole('link', { name: 'Manage' })).toHaveAttribute(
+            'href',
+            '/study/course/MEMBER/student.endgames/manage',
         );
     });
 

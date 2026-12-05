@@ -119,6 +119,7 @@ export function continuationOf(source: Course, courses: CourseSummary[]) {
         name: partName(stem, highest + BigInt(part - 1)),
         status: family === 'dojo' ? CourseStatus.Draft : source.status,
         revision: undefined,
+        coverUrl: undefined,
         chapters: [],
     });
 }

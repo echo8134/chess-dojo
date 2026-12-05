@@ -9,6 +9,7 @@ import {
 import { TimelineEntry } from '@/database/timeline';
 import { ALL_COHORTS, compareCohorts, dojoCohorts, User } from '@/database/user';
 import { itemsOf, sliceBook, StudyBook, StudyItem } from './book';
+import type { CourseSummary } from './courseEditor';
 import { buildMilestones, MilestoneModel, taskMilestonePath } from './milestoneModel';
 import {
     bookMapping,
@@ -23,12 +24,17 @@ import {
 } from './selectors';
 
 /** A prefetched prefix can supply the next item before the full path is known. */
-export type OverviewBook = StudyBook & { partial?: boolean };
+export type OverviewBook = StudyBook & {
+    partial?: boolean;
+    /** A saved course can be newer than the summary index, even before it has any chapters. */
+    firstCourse?: Pick<Course, 'type' | 'id' | 'owner' | 'name' | 'kind' | 'coverUrl'>;
+};
 
 export interface OverviewInput {
     user: User;
     requirements: Requirement[];
     courses: Course[];
+    ownCourses?: CourseSummary[];
     /** Timeline entries in any order. The newest entries determine the last activity. */
     entries: TimelineEntry[];
     /**
@@ -46,6 +52,10 @@ export interface OverviewInput {
 /** A training plan task with material for the cohort the page shows. */
 export interface CohortStudy {
     task: Requirement;
+    courseParts: ({ type: string; id: string; owner: string } & Pick<
+        Course,
+        'coverUrl' | 'kind'
+    >)[];
     milestones?: MilestoneModel & { needsHistory?: boolean };
     cohort: string;
     /** For a workbook, done and total count from the task's start, in its unit. */
@@ -77,8 +87,7 @@ export interface StudyRow {
     done: number;
     total: number;
     source: TaskMaterial;
-    /** The course's name for course material; folders would need a fetch. */
-    sourceName?: string;
+    course?: Pick<Course, 'name' | 'coverUrl' | 'kind'>;
     lastEntry?: TimelineEntry;
 }
 
@@ -104,9 +113,18 @@ function total(task: Requirement | CustomTask, cohort: string): number {
     return task.counts[cohort] ?? task.counts[ALL_COHORTS] ?? 0;
 }
 
-function courseOf(courses: Course[], material: TaskMaterial | undefined): Course | undefined {
+function courseOf(input: OverviewInput, material: TaskMaterial | undefined, taskId: string) {
     if (material?.kind !== 'COURSE') return undefined;
-    return courses.find((c) => c.type === material.courseType && c.id === material.courseId);
+    const first = input.books?.get(taskId)?.firstCourse;
+    if (first?.type === material.courseType && first.id === material.courseId) return first;
+    const course = input.courses.find(
+        (c) => c.type === material.courseType && c.id === material.courseId,
+    );
+    if (course) return course;
+    const own = input.ownCourses?.find(
+        (c) => c.ref.type === material.courseType && c.ref.id === material.courseId,
+    );
+    return own && { ...own, owner: input.user.username };
 }
 
 function nextItem(book: StudyBook | undefined, lastEntry: StudyEntry | undefined) {
@@ -170,6 +188,26 @@ export function buildOverview(input: OverviewInput): OverviewModel {
             const totalUnits = Math.max(0, target - start);
             return {
                 task,
+                courseParts: (task.material ?? []).flatMap((material) => {
+                    if (material.kind !== 'COURSE') return [];
+                    const loaded =
+                        input.books
+                            ?.get(task.id)
+                            ?.chapters.find(
+                                (chapter) =>
+                                    chapter.course?.type === material.courseType &&
+                                    chapter.course.id === material.courseId,
+                            )?.course ?? courseOf(input, material, task.id);
+                    return [
+                        {
+                            type: material.courseType,
+                            id: material.courseId,
+                            owner: loaded?.owner ?? '',
+                            coverUrl: loaded?.coverUrl,
+                            kind: loaded?.kind,
+                        },
+                    ];
+                }),
                 cohort,
                 milestones: taskMilestones(input, task, cohort, pointer, browse),
                 name: taskTitle(task, cohort),
@@ -179,7 +217,7 @@ export function buildOverview(input: OverviewInput): OverviewModel {
                 // The task names a book in several parts; one part's name would mislead.
                 courseName:
                     task.material?.length === 1
-                        ? courseOf(courses, task.material[0])?.name
+                        ? courseOf(input, task.material[0], task.id)?.name
                         : undefined,
                 lastEntry,
                 // The study page holds the whole book and the mapping, so it picks a workbook's item.
@@ -216,7 +254,11 @@ export function buildOverview(input: OverviewInput): OverviewModel {
                     milestones: taskMilestones(input, task, cohort, done),
                     total: total(task, cohort),
                     source,
-                    sourceName: courseOf(courses, source)?.name,
+                    course: courseOf(
+                        input,
+                        task.material?.find((part) => part.kind === 'COURSE'),
+                        task.id,
+                    ),
                     lastEntry: entries.find((e) => e.requirementId === task.id),
                 },
             ];

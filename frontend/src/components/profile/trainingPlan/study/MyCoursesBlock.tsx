@@ -6,6 +6,7 @@ import { Add, LockOutlined, PublicOutlined, Tune, UploadFile } from '@mui/icons-
 import { Button, Card, Divider, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useEffect, useState } from 'react';
+import { CourseCover } from './CourseCover';
 import {
     canCreateCourse,
     canEditCourse,
@@ -123,31 +124,54 @@ function AccountCourses({ user, onCoursesLoaded }: MyCoursesProps) {
                         <Stack
                             key={course.ref.id}
                             direction='row'
-                            sx={{ gap: 2, alignItems: 'center', py: 1.5 }}
+                            sx={{
+                                display: 'grid',
+                                gridTemplateColumns: {
+                                    xs: 'auto minmax(0, 1fr)',
+                                    sm: 'minmax(0, 1fr) auto auto',
+                                },
+                                gap: 1.25,
+                                alignItems: 'center',
+                                py: 1.5,
+                            }}
                             data-testid='reader-own-course'
                         >
-                            <Stack sx={{ flexGrow: 1, minWidth: 0, gap: 0.5 }}>
-                                <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
-                                    {course.name}
-                                </Typography>
-                                <Stack direction='row' sx={{ alignItems: 'center', gap: 0.75 }}>
-                                    {course.audience === 'members' ? (
-                                        <PublicOutlined fontSize='small' color='action' />
-                                    ) : (
-                                        <LockOutlined fontSize='small' color='action' />
-                                    )}
-                                    <Typography variant='body2' sx={{ color: 'text.secondary' }}>
-                                        {course.audience === 'members'
-                                            ? t('visibleToMembers')
-                                            : t('private')}
+                            <Stack
+                                direction='row'
+                                sx={{
+                                    gridColumn: { xs: '1 / -1', sm: 'auto' },
+                                    alignItems: 'center',
+                                    minWidth: 0,
+                                    gap: 1.5,
+                                }}
+                            >
+                                <CourseCover src={course.coverUrl} kind={course.kind} size={44} />
+                                <Stack sx={{ minWidth: 0, gap: 0.5 }}>
+                                    <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
+                                        {course.name}
                                     </Typography>
+                                    <Stack direction='row' sx={{ alignItems: 'center', gap: 0.75 }}>
+                                        {course.audience === 'members' ? (
+                                            <PublicOutlined fontSize='small' color='action' />
+                                        ) : (
+                                            <LockOutlined fontSize='small' color='action' />
+                                        )}
+                                        <Typography
+                                            variant='body2'
+                                            sx={{ color: 'text.secondary' }}
+                                        >
+                                            {course.audience === 'members'
+                                                ? t('visibleToMembers')
+                                                : t('private')}
+                                        </Typography>
+                                    </Stack>
+                                    {!!course.milestoneCount && (
+                                        <CourseMilestones
+                                            {...course.ref}
+                                            count={course.milestoneCount}
+                                        />
+                                    )}
                                 </Stack>
-                                {!!course.milestoneCount && (
-                                    <CourseMilestones
-                                        {...course.ref}
-                                        count={course.milestoneCount}
-                                    />
-                                )}
                             </Stack>
                             {canEditCourse(user, {
                                 ...course.ref,
@@ -180,9 +204,10 @@ function AccountCourses({ user, onCoursesLoaded }: MyCoursesProps) {
                                 size='small'
                                 variant='outlined'
                                 component={Link}
+                                sx={{ justifySelf: 'start' }}
                                 href={readerHref(course.ref)}
                             >
-                                {t('read')}
+                                {t('contents')}
                             </Button>
                         </Stack>
                     ))}

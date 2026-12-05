@@ -9,6 +9,9 @@ import { CustomUnderboardTab } from '@/board/pgn/boardTools/underboard/underboar
 import { EngineControlContext } from '@/board/pgn/pgnText/engine/EngineControl';
 import { isStaticVideoPage } from '@/coep/staticVideoPages';
 import { Link } from '@/components/navigation/Link';
+import { CourseAbout } from '@/components/profile/trainingPlan/study/CourseAbout';
+import { CourseCover } from '@/components/profile/trainingPlan/study/CourseCover';
+import { CourseOverview } from '@/components/profile/trainingPlan/study/CourseOverview';
 import { LessonBoard } from '@/components/profile/trainingPlan/study/LessonBoard';
 import { PracticeLayout } from '@/components/profile/trainingPlan/study/PracticeLayout';
 import { SolveBoard, SolveStatus } from '@/components/profile/trainingPlan/study/SolveBoard';
@@ -22,8 +25,12 @@ import {
     StudyPanelProps,
 } from '@/components/profile/trainingPlan/study/StudyPanel';
 import { chapterOf, StudyItem } from '@/components/profile/trainingPlan/study/book';
-import { BookView } from '@/components/profile/trainingPlan/study/bookview/BookView';
+import { BookPane } from '@/components/profile/trainingPlan/study/bookview/BookPane';
 import { canEditCourse, ItemView } from '@/components/profile/trainingPlan/study/courseEditor';
+import {
+    courseManageHref,
+    courseOverviewPart,
+} from '@/components/profile/trainingPlan/study/courseParts';
 import {
     ChapterEditorHandle,
     ChapterEditorPane,
@@ -41,13 +48,12 @@ import { GameContext } from '@/context/useGame';
 import { isCourseAuthorOrAdmin } from '@/database/course';
 import PgnErrorBoundary from '@/games/view/PgnErrorBoundary';
 import { useNextSearchParams } from '@/hooks/useNextSearchParams';
+import { useRouter as useLocaleRouter } from '@/i18n/navigation';
 import LoadingPage from '@/loading/LoadingPage';
-import { useLightMode } from '@/style/useLightMode';
 import { Chess } from '@jackstenglein/chess';
 import { MenuBook } from '@mui/icons-material';
 import {
     Button,
-    Card,
     Container,
     Dialog,
     DialogActions,
@@ -81,15 +87,62 @@ export function StudyPage({ source: routeSource }: { source: StudySource }) {
         routeSource.kind === 'task' && cohort && cohort !== user.dojoCohort
             ? { ...routeSource, cohort }
             : routeSource;
-    return <StudyContent source={source} />;
+    const visitKey =
+        source.kind === 'course'
+            ? `course:${source.courseType}/${source.courseId}`
+            : `task:${source.taskId}/${source.cohort ?? ''}`;
+    const view = searchParams.get('view');
+    const contents =
+        view === 'manage' ||
+        view === 'contents' ||
+        (source.kind === 'course' &&
+            view !== 'read' &&
+            !searchParams.has('item') &&
+            !searchParams.has('edit'));
+    return (
+        <StudyContent
+            key={`${visitKey}/${contents ? 'contents' : 'reader'}`}
+            source={source}
+            contents={contents}
+        />
+    );
 }
 
-function StudyContent({ source }: { source: StudySource }) {
+function OpenManager({ href }: { href: string }) {
+    const router = useLocaleRouter();
+    useEffect(() => {
+        router.replace(href);
+    }, [href, router]);
+    return <LoadingPage />;
+}
+
+function StudyContent({ source, contents }: { source: StudySource; contents: boolean }) {
     const t = useTranslations('study');
     const { searchParams } = useNextSearchParams();
     const { user } = useAuth();
     const [editorDirty, setEditorDirty] = useState(false);
-    const study = useStudy(source, searchParams.get('item'), editorDirty);
+    const study = useStudy(
+        source,
+        searchParams.get(contents ? 'resume' : 'item'),
+        editorDirty,
+        contents ? 'contents' : 'reader',
+    );
+    const basePath =
+        source.kind === 'course'
+            ? `/study/course/${encodeURIComponent(source.courseType)}/${encodeURIComponent(source.courseId)}`
+            : `/study/${encodeURIComponent(source.taskId)}`;
+    const hrefFor = (target: 'reader' | 'contents', key: string) => {
+        const params = new URLSearchParams();
+        const cohort = searchParams.get('cohort');
+        if (cohort) params.set('cohort', cohort);
+        if (target === 'contents') {
+            params.set('view', 'contents');
+            params.set('resume', key);
+        } else {
+            params.set('item', key);
+        }
+        return `${basePath}?${params}`;
+    };
     const isFreeTier = useFreeTier();
 
     if (study.status === 'loading') {
@@ -106,19 +159,43 @@ function StudyContent({ source }: { source: StudySource }) {
         return <PurchaseCoursePage course={study.course} isFreeTier={isFreeTier} />;
     }
     if (study.status === 'no-material' || study.status === 'empty') {
+        const part = study.status === 'empty' ? courseOverviewPart(study.courses) : undefined;
+        const manage =
+            contents && part && canEditCourse(user, part)
+                ? courseManageHref(part, source.kind === 'task' ? source.taskId : undefined)
+                : undefined;
+        if (manage && searchParams.get('view') === 'manage') return <OpenManager href={manage} />;
+        let emptyMessage = t('noMaterial');
+        if (study.status === 'empty' && !study.book.chapters.length) {
+            emptyMessage =
+                study.courses.length && study.book.skipped === 0
+                    ? t('coursePage.empty')
+                    : t('catalog.empty', { count: study.book.skipped });
+        }
         return (
             <Container sx={{ py: 5 }}>
                 <Stack spacing={2}>
-                    <Typography variant='h5'>
-                        {study.status === 'no-material'
-                            ? taskTitle(study.task, user?.dojoCohort ?? '')
-                            : study.book.title}
-                    </Typography>
-                    <Typography>
-                        {study.status === 'no-material'
-                            ? t('noMaterial')
-                            : t('catalog.empty', { count: study.book.skipped })}
-                    </Typography>
+                    <Stack direction='row' spacing={2} sx={{ alignItems: 'center' }}>
+                        {contents && part && (
+                            <CourseCover
+                                src={part.coverUrl}
+                                kind={part.kind}
+                                size={{ xs: 56, md: 84 }}
+                            />
+                        )}
+                        <Typography variant='h5' component='h1'>
+                            {study.status === 'no-material'
+                                ? taskTitle(study.task, user?.dojoCohort ?? '')
+                                : study.book.title}
+                        </Typography>
+                    </Stack>
+                    {contents && <CourseAbout about={part?.about} />}
+                    <Typography>{emptyMessage}</Typography>
+                    {manage && (
+                        <Button component={Link} href={manage} sx={{ alignSelf: 'flex-start' }}>
+                            {t('overview.manage')}
+                        </Button>
+                    )}
                     <Button
                         component={Link}
                         href='/profile?view=progress'
@@ -130,9 +207,32 @@ function StudyContent({ source }: { source: StudySource }) {
             </Container>
         );
     }
+    if (contents) {
+        if (searchParams.get('view') === 'manage') {
+            const part = courseOverviewPart(study.courses);
+            if (part && canEditCourse(user, part)) {
+                return (
+                    <OpenManager
+                        href={courseManageHref(
+                            part,
+                            source.kind === 'task' ? source.taskId : undefined,
+                        )}
+                    />
+                );
+            }
+        }
+        return (
+            <CourseOverview
+                study={study}
+                source={source}
+                readerHref={(key) => hrefFor('reader', key)}
+            />
+        );
+    }
     return (
         <StudyReadyView
             study={study}
+            contentsHref={hrefFor('contents', study.current.key)}
             editorDirty={editorDirty}
             onDirtyChange={setEditorDirty}
             startEditing={
@@ -144,11 +244,13 @@ function StudyContent({ source }: { source: StudySource }) {
 
 function StudyReadyView({
     study,
+    contentsHref,
     startEditing,
     editorDirty,
     onDirtyChange,
 }: {
     study: StudyReady;
+    contentsHref: string;
     startEditing: boolean;
     editorDirty: boolean;
     onDirtyChange: (dirty: boolean) => void;
@@ -171,7 +273,7 @@ function StudyReadyView({
     const guard = useNavigationGuard({ enabled: study.pendingEdits || editorDirty });
     const router = useRouter();
     useEffect(() => {
-        if (!editorDirty) return;
+        if (!editorDirty && !study.pendingEdits) return;
         // Next's Link dispatches directly, bypassing the guarded router's push method.
         const guardLink = (event: MouseEvent) => {
             if (
@@ -201,7 +303,7 @@ function StudyReadyView({
         };
         document.addEventListener('click', guardLink, true);
         return () => document.removeEventListener('click', guardLink, true);
-    }, [editorDirty, router]);
+    }, [editorDirty, study.pendingEdits, router]);
     useEffect(() => {
         if (!study.pendingEdits) return;
         const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -328,6 +430,7 @@ function StudyReadyView({
                 catalog={(onCollapse, onNavigate) => (
                     <StudyCatalog
                         book={book}
+                        contentsHref={contentsHref}
                         current={current}
                         done={session?.done ?? NO_DONE_MARKS}
                         workedOn={study.workedOn}
@@ -373,6 +476,10 @@ function StudyReadyView({
                         onDirtyChange={onDirtyChange}
                         showDone={!wide || !catalogOpen}
                     />
+                ) : study.bookMode ? (
+                    <BookPane board={board} panel={panelProps}>
+                        <StudyBoardVisit onChange={study.setStudyBoardMounted} />
+                    </BookPane>
                 ) : !board ? (
                     <LoadingPage />
                 ) : (
@@ -400,8 +507,6 @@ function StudyReadyView({
                                 panel={renderPracticePanel}
                                 onComplete={onSolveComplete}
                             />
-                        ) : board.mode.kind === 'book' ? (
-                            <BookPane board={board} panel={panelProps} />
                         ) : (
                             <ReadPane
                                 board={board}
@@ -450,37 +555,6 @@ function StudyBoardVisit({ onChange }: { onChange: (mounted: boolean) => void })
         return () => onChange(false);
     }, [onChange]);
     return null;
-}
-
-function BookPane({ board, panel }: { board: StudyBoard; panel: StudyPanelProps }) {
-    const light = useLightMode();
-    const [pgn] = useState(board.latestPgn);
-    return (
-        <Card
-            variant={light ? 'outlined' : 'elevation'}
-            elevation={light ? undefined : 3}
-            sx={{
-                height: {
-                    xs: 'max(400px, calc(100svh - var(--navbar-height, 64px) - 80px))',
-                    md: 'max(400px, calc(100svh - var(--navbar-height, 64px) - 32px))',
-                },
-                display: 'flex',
-                flexDirection: 'column',
-                boxShadow: 'none',
-            }}
-        >
-            <StudyPanel
-                {...panel}
-                bookContent={
-                    <BookView
-                        pgn={pgn}
-                        orientation={board.orientation}
-                        itemKey={panel.current.key}
-                    />
-                }
-            />
-        </Card>
-    );
 }
 
 /** The row under the board, made once so a toggle does not change the board's context. */

@@ -6,6 +6,7 @@ import { Box, Button, Card, Chip, Divider, LinearProgress, Stack, Typography } f
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { relativeDate } from './CohortBlock';
+import { CourseCover } from './CourseCover';
 import { CourseMilestones } from './CourseMilestones';
 import { MilestoneStrip } from './milestones';
 import { CourseRow, StudyRow } from './overview';
@@ -30,6 +31,9 @@ function StudyLine({ row }: { row: StudyRow }) {
         >
             <Stack sx={{ flexGrow: 1, minWidth: 0, gap: 0.5 }}>
                 <Stack direction='row' sx={{ alignItems: 'center', gap: 1.25 }}>
+                    {(row.course || row.source.kind === 'COURSE') && (
+                        <CourseCover src={row.course?.coverUrl} kind={row.course?.kind} size={36} />
+                    )}
                     <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
                         {row.task.name}
                     </Typography>
@@ -52,8 +56,8 @@ function StudyLine({ row }: { row: StudyRow }) {
                     <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                         {row.source.kind === 'DIRECTORY'
                             ? t('folderSource', { count: row.total })
-                            : row.sourceName
-                              ? t('courseSourceNamed', { name: row.sourceName, count: row.total })
+                            : row.course?.name
+                              ? t('courseSourceNamed', { name: row.course?.name, count: row.total })
                               : t('courseSource', { count: row.total })}
                     </Typography>
                 </Stack>
@@ -102,26 +106,43 @@ function CourseLine({ row, onAddToPlan }: { row: CourseRow; onAddToPlan: (c: Cou
     return (
         <Stack
             direction='row'
-            sx={{ gap: 2, alignItems: 'center', py: 1.5 }}
+            sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: 'auto minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto auto' },
+                gap: 1.25,
+                alignItems: 'center',
+                py: 1.5,
+            }}
             data-testid='reader-course-row'
         >
-            <Stack sx={{ flexGrow: 1, minWidth: 0, gap: 0.5 }}>
-                <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
-                    {row.course.name}
-                </Typography>
-                <Stack direction='row' sx={{ alignItems: 'center', gap: 0.75 }}>
-                    <MenuBook fontSize='small' color='action' />
-                    <Typography variant='body2' sx={{ color: 'text.secondary' }}>
-                        {t('courseLine', { range: row.course.cohortRange })}
+            <Stack
+                direction='row'
+                sx={{
+                    gridColumn: { xs: '1 / -1', sm: 'auto' },
+                    alignItems: 'center',
+                    gap: 1.5,
+                    minWidth: 0,
+                }}
+            >
+                <CourseCover src={row.course.coverUrl} kind={row.course.kind} size={44} />
+                <Stack sx={{ minWidth: 0, gap: 0.5 }}>
+                    <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
+                        {row.course.name}
                     </Typography>
+                    <Stack direction='row' sx={{ alignItems: 'center', gap: 0.75 }}>
+                        <MenuBook fontSize='small' color='action' />
+                        <Typography variant='body2' sx={{ color: 'text.secondary' }}>
+                            {t('courseLine', { range: row.course.cohortRange })}
+                        </Typography>
+                    </Stack>
+                    {!!row.course.milestoneCount && (
+                        <CourseMilestones
+                            type={row.course.type}
+                            id={row.course.id}
+                            count={row.course.milestoneCount}
+                        />
+                    )}
                 </Stack>
-                {!!row.course.milestoneCount && (
-                    <CourseMilestones
-                        type={row.course.type}
-                        id={row.course.id}
-                        count={row.course.milestoneCount}
-                    />
-                )}
             </Stack>
             <Button size='small' startIcon={<Add />} onClick={() => onAddToPlan(row.course)}>
                 {t('addToPlan')}
@@ -131,9 +152,10 @@ function CourseLine({ row, onAddToPlan }: { row: CourseRow; onAddToPlan: (c: Cou
                 variant='outlined'
                 component={Link}
                 href={`/study/course/${row.course.type}/${row.course.id}`}
+                sx={{ justifySelf: 'start' }}
                 data-testid='reader-read'
             >
-                {t('read')}
+                {t('contents')}
             </Button>
         </Stack>
     );

@@ -137,6 +137,19 @@ describe('Study course administration', () => {
     });
     afterEach(cleanup);
 
+    it('keeps the cover in the name cell before and after the details load', async () => {
+        const coverUrl = 'https://pictures.example/edition-2.webp';
+        api.listCourses.mockResolvedValue([{ ...draft, coverUrl }]);
+        const details = Promise.withResolvers<Awaited<ReturnType<typeof api.getCourse>>>();
+        api.getCourse.mockReturnValue(details.promise);
+        renderWithIntl(<StudyCoursesPage />);
+        await screen.findByText('Alpha');
+        expect(row('Alpha').getByAltText('')).toHaveAttribute('src', coverUrl);
+        details.resolve({ data: { course: { ...draft, coverUrl }, isBlocked: false } });
+        await screen.findByText('Lesson');
+        expect(row('Alpha').getByAltText('')).toHaveAttribute('src', coverUrl);
+    });
+
     it('shows the active tasks and their cohorts, and distinguishes courses with no task', async () => {
         const lower = task(
             'lower',

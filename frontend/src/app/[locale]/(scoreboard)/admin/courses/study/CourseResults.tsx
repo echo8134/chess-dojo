@@ -23,6 +23,8 @@ async function withDetails(
             const { settings, sections } = readCourse(data.course);
             return {
                 ref: summary.ref,
+                coverUrl: data.course.coverUrl,
+                kind: settings.kind,
                 name: settings.name,
                 audience: settings.audience,
                 details: {
@@ -79,6 +81,8 @@ export function CourseResults({
         return courses.map((course) => ({
             ref: { type: course.type, id: course.id },
             name: course.name,
+            coverUrl: course.coverUrl,
+            kind: course.kind,
             audience: isCoursePublished(course) ? 'members' : 'editors',
         }));
     });
@@ -99,7 +103,7 @@ export function CourseResults({
                 }));
                 setRows([...rows]);
 
-                // SummaryIndex omits kind and chapters. Limit simultaneous full course downloads.
+                // Chapter counts need the full records. Limit simultaneous course downloads.
                 const batchSize = 4;
                 for (let start = 0; start < rows.length; start += batchSize) {
                     const batch = await Promise.all(

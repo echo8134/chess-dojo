@@ -4478,10 +4478,204 @@
         "randomColor": "Color aleatorio"
     },
     "study": {
+        "courseSettings": {
+            "cover": {
+                "title": "Course cover",
+                "upload": "Upload cover",
+                "replace": "Replace cover",
+                "current": "Current cover",
+                "remove": "Remove cover",
+                "retry": "Try again",
+                "discard": "Discard change",
+                "hint": "PNG, JPEG or WebP, up to 25 MiB and 64 megapixels. The photo is cropped and resized to a square.",
+                "saving": "Saving cover…",
+                "errors": {
+                    "size": "Choose an image of 25 MiB or less.",
+                    "invalid": "Choose a valid PNG, JPEG or WebP image.",
+                    "dimensions": "Choose an image no larger than 16,384 pixels per side and 64 megapixels total.",
+                    "conflict": "The course changed elsewhere. Review the latest version before retrying.",
+                    "forbidden": "Your account cannot change this cover.",
+                    "tooLarge": "The server rejected the size of this cover update. Choose a smaller image or free up space in the course.",
+                    "notFound": "This course no longer exists.",
+                    "unavailable": "The cover could not be saved. Check your connection and try again.",
+                    "unsaved": "Save your course changes before updating the cover."
+                }
+            },
+            "about": {
+                "title": "Acerca de este curso",
+                "titles": {
+                    "introduction": "Introducción",
+                    "steps": "Cómo estudiar",
+                    "whenToCheck": "Cuándo consultar",
+                    "outcomes": "Qué reconocer",
+                    "references": "Fuentes y material complementario"
+                },
+                "questions": {
+                    "introduction": "¿Qué estudiará el lector?",
+                    "steps": "¿Cómo debe trabajar cada ejercicio?",
+                    "whenToCheck": "¿Cuánto tiempo debe intentarlo y cuándo debe consultar o pasar al siguiente?",
+                    "outcomes": "¿Qué debería poder reconocer, explicar o hacer después?",
+                    "references": "Fuentes y material complementario"
+                },
+                "helpers": {
+                    "introduction": "Nombra el material y explica qué distingue esta selección. Menciona conocimientos previos solo si hacen falta.",
+                    "steps": "Enumera los pasos en orden. Menciona el tablero, el compañero o la herramienta cuando cambien el ejercicio.",
+                    "whenToCheck": "Indica un tiempo, una señal para parar o una regla para repetir.",
+                    "outcomes": "Describe algo que se pueda demostrar en el tablero. Un punto basta.",
+                    "references": "Cita el libro, la colección o el autor. Identifica por separado los estudios o demostraciones de apoyo."
+                },
+                "limits": {
+                    "introduction": "Hasta 320 caracteres.",
+                    "steps": "Hasta 4 pasos de 160 caracteres, uno por línea.",
+                    "whenToCheck": "Hasta 300 caracteres.",
+                    "outcomes": "Hasta 5 puntos de 160 caracteres, uno por línea.",
+                    "references": "Hasta 3 referencias. Etiquetas de hasta 300 caracteres y enlaces HTTP(S) opcionales de hasta 2048."
+                },
+                "kinds": {
+                    "games": {
+                        "steps": "¿Dónde conviene detener la reproducción?",
+                        "whenToCheck": "¿Cuánto conviene analizar una candidata antes de comprobarla?"
+                    },
+                    "opening": {
+                        "steps": "¿Con qué color y posición hay que empezar?",
+                        "whenToCheck": "¿Cuándo termina la apertura en la partida de práctica y qué se revisa después?"
+                    },
+                    "middlegame": {
+                        "steps": "¿Qué planes o jugadas candidatas se comparan?",
+                        "whenToCheck": "En la práctica, ¿deben jugar ambos con cada color?"
+                    },
+                    "endgame": {
+                        "steps": "¿Qué posición hay que montar y qué bando juega a ganar o hacer tablas?",
+                        "whenToCheck": "¿Qué resultado requiere otro intento?"
+                    },
+                    "tactics": {
+                        "steps": "¿Qué hay que calcular antes de introducir la jugada?",
+                        "whenToCheck": "¿Cuándo consultar la solución o repetir? Indica un número de intentos solo si lo especifica la fuente."
+                    },
+                    "lesson": {
+                        "steps": "¿Qué debe hacerse después de leer o ver esta parte?",
+                        "whenToCheck": "Déjalo vacío si la lección no fija un tiempo."
+                    },
+                    "none": {
+                        "steps": "¿Qué debe hacerse después de leer o ver un ejercicio?",
+                        "whenToCheck": "Déjalo vacío si el ejercicio no fija un tiempo."
+                    }
+                },
+                "examples": {
+                    "games": {
+                        "introduction": "Selección de 49 partidas de Borís Spaski.",
+                        "steps": "Reproduce la partida.\nDetente ante una oportunidad que se dejó pasar.\nAnalízala sin motor y compara ideas con un compañero.",
+                        "whenToCheck": "Dedica 30 minutos a cada partida. Analiza una alternativa de 3 a 10 minutos antes de comprobarla.",
+                        "outcomes": "Explica quién estaba mejor y cómo convirtió su ventaja.",
+                        "references": "Partidas de Spaski · estudio de Lichess del grupo"
+                    },
+                    "tactics": {
+                        "introduction": "Los mates en dos de Polgár, a partir del problema 307.",
+                        "steps": "Calcula toda la secuencia de mate.\nBusca una defensa.\nComprueba la solución publicada.",
+                        "whenToCheck": "Intenta los problemas fáciles entre 30 segundos y 3 minutos, y los difíciles entre 3 y 5 minutos.",
+                        "outcomes": "Explica si el mate se escapó por un patrón desconocido o por una respuesta mal calculada.",
+                        "references": "László Polgár, Chess: 5334 Problems, Combinations & Games"
+                    },
+                    "general": {
+                        "introduction": "Cinco posiciones comentadas sobre la columna abierta.",
+                        "steps": "Coloca la posición.\nElige un plan y compáralo con la nota.",
+                        "whenToCheck": "Consulta las notas cuando puedas explicar tu primera opción.",
+                        "outcomes": "Muestra cómo entra la torre por la columna abierta.",
+                        "references": "Libro, autor o título del estudio"
+                    },
+                    "opening": {
+                        "introduction": "Tres posiciones iniciales de la defensa francesa.",
+                        "steps": "Reproduce la variante modelo con negras.\nJuega una partida de entrenamiento desde la posición final.",
+                        "whenToCheck": "Compara los planes cuando ambos bandos abandonen la variante preparada.",
+                        "outcomes": "Explica qué ruptura de peones preparan las negras.",
+                        "references": "Estudio de entrenamiento de la defensa francesa"
+                    },
+                    "middlegame": {
+                        "introduction": "Cinco posiciones sobre la columna abierta.",
+                        "steps": "Compara dos planes candidatos.\nJuega la posición con ambos colores.",
+                        "whenToCheck": "Mira las notas cuando tengas un plan para cada bando.",
+                        "outcomes": "Muestra cómo puede entrar la torre por la columna abierta.",
+                        "references": "Posiciones de medio juego comentadas"
+                    },
+                    "endgame": {
+                        "introduction": "Finales de rey y peón con oposición.",
+                        "steps": "Coloca la posición.\nDefiende contra un compañero.",
+                        "whenToCheck": "Repite hasta mantener las tablas en cada defensa.",
+                        "outcomes": "Demuestra cómo el defensor gana la oposición.",
+                        "references": "Apuntes sobre finales de peones"
+                    },
+                    "lesson": {
+                        "introduction": "Lección guiada para liberar el alfil de rey.",
+                        "steps": "Lee la explicación.\nJuega la movida y explica qué diagonal abre.",
+                        "whenToCheck": "Repite el ejemplo si el alfil todavía no puede salir.",
+                        "outcomes": "Identifica el avance de peón que libera el alfil.",
+                        "references": "Demostración de la lección"
+                    }
+                },
+                "display": "Opciones de presentación",
+                "displayFor": "Opciones de presentación de {name}",
+                "visibleTitle": "Título para los lectores",
+                "titleHint": "Déjalo vacío para usar el título predeterminado. Hasta 100 caracteres.",
+                "hide": "Ocultar del contenido",
+                "hidden": "Oculto del contenido",
+                "up": "Subir {name}",
+                "down": "Bajar {name}",
+                "referenceLabel": "Referencia {n}",
+                "referenceUrl": "Enlace {n} (opcional)",
+                "removeReference": "Quitar referencia {n}"
+            }
+        },
+        "courseMap": {
+            "heading": "What is inside",
+            "collection": "All chapters",
+            "chapter": "Chapter {number}",
+            "round": "Round {round}",
+            "done": "Done",
+            "saved": "Saved copy",
+            "unseen": "No saved copy",
+            "unstarted": "No mark or copy",
+            "part": "Part {number}",
+            "range": "Chapters {first}–{last}",
+            "detailRange": "Chapter range",
+            "mapHelp": "Each square opens one chapter. {byPart, select, yes {Expand a part for larger links.} other {Expand a section for larger links.}}",
+            "keyboardHelp": "Use the arrow keys to move between chapters. Press Enter to open one.",
+            "cell": "Chapter {number}: {name} · {status}",
+            "expandPart": "{name}, chapters {first} to {last}",
+            "mapLabel": "{name} chapter map",
+            "legend": "Chapter status"
+        },
+        "coursePage": {
+            "taskPartProfile": "La tarea utiliza la portada y la descripción de la primera parte.",
+            "partContents": "Ver el contenido de esta parte",
+            "partPosition": "Part {current} of {total}",
+            "reader": "Reader",
+            "empty": "This course has no chapters yet.",
+            "less": "Show less",
+            "chapters": "{count, plural, one {# chapter} other {# chapters}}",
+            "parts": "{count, plural, one {# part} other {# parts}}",
+            "personal": "Personal course",
+            "course": "Course",
+            "cohort": "Cohort {cohort}"
+        },
         "bookView": {
+            "settings": "Book settings",
+            "reset": "Reset",
+            "size": "Text size",
+            "sizeValue": "{size} px",
+            "lineSpacing": "Line spacing",
+            "textWidth": "Text width",
+            "compact": "Compact",
+            "regular": "Regular",
+            "loose": "Loose",
+            "narrow": "Narrow",
+            "standard": "Standard",
+            "wide": "Wide",
+            "screen": "Full screen",
+            "exitScreen": "Exit full screen",
+            "screenFailed": "Could not change full screen. Please try again.",
             "modeSwitch": "Chapter view",
             "board": "Position",
-            "close": "Close board",
+            "close": "Hide board",
             "locate": "Show move in text",
             "locatePosition": "Show position in text",
             "showPosition": "Show position",
@@ -4622,6 +4816,9 @@
                 "auto": "Automatic"
             },
             "kinds": {
+                "none": "No kind",
+                "middlegame": "Middlegame & Strategy",
+                "endgame": "Endgame",
                 "games": "Games",
                 "opening": "Opening",
                 "tactics": "Tactics",
@@ -4694,6 +4891,7 @@
                     "side": "the side the student plays",
                     "placement": "the chapter placement",
                     "milestoneMode": "the milestone unit",
+                    "aboutOrder": "the order of the About fields",
                     "milestoneDescription": "the milestone description",
                     "milestoneTasks": "the student tasks"
                 },
@@ -4871,7 +5069,8 @@
                 "tasks": "Student tasks",
                 "tasksHelp": "One task per line.",
                 "empty": "Add a chapter to create the first milestone.",
-                "navigation": "Course management"
+                "navigation": "Course management",
+                "setting": "Milestones: {mode}"
             }
         },
         "noMaterial": "This task has no study material.",
@@ -4899,9 +5098,10 @@
             "timerSwitch": "Start timer here",
             "timerKeep": "Keep timing {name}",
             "timerMovedTitle": "Timing moved to another tab",
-            "timerMoved": "Another tab opened this task and has the timer now. This tab is not being timed.",
+            "timerMoved": "This tab is not being timed while the other tab has the timer.",
             "timerTakeOver": "Time here instead",
             "done": "Done",
+            "completed": "Completed",
             "previous": "Previous",
             "next": "Next",
             "undo": "Undo",
@@ -4960,6 +5160,30 @@
             "task": "Study task",
             "allComplete": "All milestones complete",
             "total": "{count, plural, one {# milestone} other {# milestones}}"
+        },
+        "courseContents": {
+            "upNext": "Up next",
+            "nextNumber": "{number} · Up next",
+            "done": "Done",
+            "saved": "Saved copy",
+            "stagesPage": "Stages {first}–{last} of {total}",
+            "earlier": "Earlier",
+            "later": "Later",
+            "showAll": "Show all {count, plural, one {# chapter} other {# chapters}}",
+            "more": "Read more",
+            "less": "Show less",
+            "action": "{action} · {chapter}",
+            "lastStudied": "Última sesión el {date}",
+            "progress": "{count, number} de {total, number}",
+            "browseGames": "Browse all {count, plural, one {# game} other {# games}}",
+            "browseChapters": "Browse all {count, plural, one {# chapter} other {# chapters}}",
+            "browsePuzzles": "Browse all {count, plural, one {# puzzle} other {# puzzles}}",
+            "taskProgress": "Task progress",
+            "steps": "{count, plural, one {# milestone} other {# milestones}}",
+            "sections": "{count, plural, one {# section} other {# sections}}",
+            "milestone": "Milestone {number}",
+            "current": "Current",
+            "stepCount": "{done} of {total} done"
         }
     }
 }

@@ -180,6 +180,8 @@ describe('the Go structs', () => {
 
     it.each([
         ['Course', course.Course],
+        ['CourseAboutField', course.CourseAboutField],
+        ['CourseReference', course.CourseReference],
         ['CoursePurchaseOption', course.CoursePurchaseOption],
         ['CourseSellingPoint', course.CourseSellingPoint],
         ['Chapter', course.Chapter],
@@ -553,6 +555,8 @@ describe('lists', () => {
         server.seed(
             body('memberDraftA', {
                 kind: 'opening',
+                coverUrl: '/reader/covers/one',
+                about: [{ key: 'introduction', text: 'Club players' }],
                 defaultMode: 'solve',
                 offeredModes: ['solve'],
                 allowExport: true,
@@ -568,9 +572,10 @@ describe('lists', () => {
         expect(listed.courses).toHaveLength(1);
         const row = listed.courses[0];
         expect(row).toMatchObject({ id: 'memberA.draft-0001', name: "A's draft", status: 'DRAFT' });
+        expect(row).toMatchObject({ kind: 'opening', coverUrl: '/reader/covers/one' });
         expect(row.chapters).toBeNull();
         for (const field of [
-            'kind',
+            'about',
             'defaultMode',
             'offeredModes',
             'allowExport',
@@ -796,5 +801,35 @@ describe('the transport', () => {
         expect(answered).toBe(true);
         expect(server.inFlight).toBe(0);
         expect(server.maxInFlight).toBe(1);
+    });
+});
+
+describe('course guide at the save boundary', () => {
+    it.each([
+        ['memberDraftA', 'memberA', 'MEMBER'],
+        ['dojoCourse', 'admin', 'STUDY'],
+    ])(
+        'preserves omitted answers and clears an explicit empty guide for %s',
+        (seed, actor, type) => {
+            const server = createFakeCourseServer();
+            const initial = body(seed, {
+                type,
+                about: [{ key: 'introduction' }, { key: 'steps', steps: ['Choose a move.'] }],
+            });
+            server.seed(initial);
+            const request = { ...initial, about: undefined, name: 'Renamed' };
+            const save = server.put(caller(actor), request);
+            expect(save.status).toBe(200);
+            const course = save.body as Course;
+            expect(course.about).toContainEqual({ key: 'steps', steps: ['Choose a move.'] });
+            expect(server.put(caller(actor), { ...course, about: [] }).status).toBe(200);
+            expect(server.stored(type, course.id)?.about).toBeUndefined();
+        },
+    );
+    it('rejects a foreign admin clearing a personal guide', () => {
+        const server = createFakeCourseServer();
+        const course = body('memberDraftA', { about: [{ key: 'introduction', hidden: true }] });
+        server.seed(course);
+        expect(server.put(caller('admin'), { ...course, about: [] }).status).toBe(403);
     });
 });

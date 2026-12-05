@@ -1,11 +1,10 @@
 import { RequestSnackbar, useRequest } from '@/api/Request';
 import { formatTime } from '@/board/pgn/boardTools/underboard/clock/ClockUsage';
 import { UnderboardPgnText } from '@/board/pgn/pgnText/PgnText';
-import { getTaskName } from '@/components/timer/TimerButton';
 import { TimerContext } from '@/components/timer/TimerContext';
-import { formatTime as formatMinutes } from '@/database/requirement';
 import {
     Check,
+    CheckCircle,
     ChevronLeft,
     ChevronRight,
     ContentCopy,
@@ -14,23 +13,26 @@ import {
     Undo,
 } from '@mui/icons-material';
 import {
-    Alert,
-    AlertTitle,
+    Box,
     Button,
     IconButton,
+    type IconButtonProps,
+    NativeSelect,
     Stack,
     ToggleButton,
     ToggleButtonGroup,
+    Tooltip,
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { ReactNode, use } from 'react';
+import { ReactNode, use, useRef } from 'react';
 import { availableStudyModes, chapterOf, neighbours, StudyBook, StudyItem } from './book';
 import { LessonCard, LessonControls } from './LessonCard';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
 import { SolveCard, SolveReview } from './SolveCard';
 import { StudyBrowseNotice } from './StudyBrowseNotice';
+import { StudyTimerNotice } from './StudyTimerNotice';
 import { StudySessionState } from './useStudy';
 
 /** The last silent mark as the footer shows it, the same in read and solve mode. */
@@ -56,6 +58,7 @@ export interface StudyPanelProps {
     isDone: boolean;
     status?: PracticeStatus;
     bookContent?: ReactNode;
+    bookControls?: ReactNode;
     isLesson?: boolean;
     solveReview?: SolveReview;
     practiceExport?: { getPgn: () => string; beforeFinish: boolean };
@@ -68,8 +71,7 @@ export interface StudyPanelProps {
 
 /**
  * The board's right panel: the item's name, the move list or the solve card, the timer, and
- * Prev / Done / Next. Once the item is marked, Undo takes Done's slot and Next becomes the
- * primary action. A banner above the footer asks for a decision while the clock is elsewhere.
+ * Prev / Done / Next. The most recent mark can be undone from the same control.
  */
 export function StudyPanel({
     book,
@@ -80,6 +82,7 @@ export function StudyPanel({
     isDone,
     status,
     bookContent,
+    bookControls,
     isLesson,
     solveReview,
     practiceExport,
@@ -104,6 +107,87 @@ export function StudyPanel({
     const complete =
         status?.kind === 'lesson' ? status.state.phase === 'complete' : status?.kind === 'complete';
     const doneDisabled = isDone || Boolean(mark?.saving) || (status !== undefined && !complete);
+
+    const footer = useRef<HTMLElement>(null);
+    const portal = () =>
+        footer.current?.closest<HTMLElement>(':fullscreen, dialog:modal') ?? document.body;
+    const markLabel = t(undo ? 'session.undo' : isDone ? 'session.completed' : 'session.done');
+    const modeLabel = modes.includes('book')
+        ? t('bookView.modeSwitch')
+        : isLesson
+          ? t('lesson.modeSwitch')
+          : t('solve.modeSwitch');
+    const options = modes.map((choice): { value: StudyMode['kind']; label: string } => ({
+        value: choice === 'solve' ? practiceMode : choice,
+        label: labels[choice],
+    }));
+    const showCopy =
+        !modes.includes('read') &&
+        practiceExport &&
+        (practiceExport.beforeFinish || complete || status?.kind === 'givenUp');
+    const toolsWidth = (bookControls ? 68 : 0) + (showCopy ? 34 : 0);
+    // Reserve space for the translated labels as well as the controls beside them.
+    const labelEms = options.reduce((sum, option) => sum + option.label.length, 0) / 2;
+    const modeSpace = (buttonPadding: number) =>
+        `@container footer-tools (max-width: calc(${labelEms}em + ${toolsWidth + options.length * buttonPadding}px))`;
+    const modeSwitch = modes.length > 1 && (
+        <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center' }}>
+            <ToggleButtonGroup
+                size='small'
+                exclusive
+                value={mode}
+                onChange={(_, kind: StudyMode['kind'] | null) => kind && onSetMode(kind)}
+                aria-label={modeLabel}
+                data-testid='study-mode-switch'
+                sx={{
+                    whiteSpace: 'nowrap',
+                    [modeSpace(24)]: {
+                        '& .MuiToggleButton-root': { px: 0.25, letterSpacing: 0 },
+                    },
+                    [modeSpace(12)]: {
+                        '& .MuiToggleButton-root': { px: '1px', textTransform: 'none' },
+                    },
+                    [modeSpace(2)]: {
+                        display: 'none',
+                    },
+                }}
+            >
+                {options.map(({ value, label }) => (
+                    <ToggleButton key={value} value={value} data-testid={`study-mode-${value}`}>
+                        {label}
+                    </ToggleButton>
+                ))}
+            </ToggleButtonGroup>
+            <NativeSelect
+                value={mode}
+                onChange={(event) => {
+                    const choice = options.find(({ value }) => value === event.target.value);
+                    if (choice) onSetMode(choice.value);
+                }}
+                inputProps={{ 'aria-label': modeLabel }}
+                sx={{
+                    display: 'none',
+                    maxWidth: '100%',
+                    fontSize: '0.8125rem',
+                    '& .MuiNativeSelect-select': {
+                        boxSizing: 'border-box',
+                        minWidth: 0,
+                        pr: '16px',
+                    },
+                    '& .MuiNativeSelect-icon': { width: 16 },
+                    [modeSpace(2)]: {
+                        display: 'inline-flex',
+                    },
+                }}
+            >
+                {options.map(({ value, label }) => (
+                    <option key={value} value={value}>
+                        {label}
+                    </option>
+                ))}
+            </NativeSelect>
+        </Box>
+    );
 
     return (
         <Stack data-testid='study-panel' sx={{ flexGrow: 1, minHeight: 0 }}>
@@ -151,118 +235,130 @@ export function StudyPanel({
                     (bookContent ?? <UnderboardPgnText />)
                 )}
             </Stack>
-            {session && <TimerBanner session={session} />}
-            <Stack sx={{ flexShrink: 0, borderTop: 1, borderColor: 'divider', p: 1.5, gap: 1 }}>
-                <Stack
-                    direction='row'
+            {!session && (
+                <Box sx={{ mx: 1.5, mb: 1 }}>
+                    <StudyBrowseNotice />
+                </Box>
+            )}
+            <Box
+                component='footer'
+                ref={footer}
+                data-testid='study-footer'
+                sx={{
+                    flexShrink: 0,
+                    borderTop: 1,
+                    borderColor: 'divider',
+                    containerType: 'inline-size',
+                    containerName: 'study-footer',
+                }}
+            >
+                <Box
                     sx={{
+                        display: 'grid',
+                        gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
                         alignItems: 'center',
                         gap: 1,
-                        flexWrap: modes.includes('book') ? 'wrap' : 'nowrap',
+                        px: 1.5,
+                        height: 56,
+                        '@container study-footer (max-width: 660px)': { gap: 0, px: 0.5 },
+                        '@container study-footer (max-width: 380px)': { px: 0.25 },
+                        '@container study-footer (max-width: 340px)': {
+                            px: 0,
+                            '& .MuiIconButton-root': { p: 0.5 },
+                            '& .MuiButton-startIcon': { mx: 0 },
+                            '& .MuiIconButton-sizeSmall': { width: 26, height: 30, p: 0.25 },
+                        },
                     }}
                 >
-                    {session ? (
-                        session.timer.kind === 'attached' && (
+                    <Box sx={{ justifySelf: 'start' }}>
+                        {session?.timer.kind === 'attached' && (
                             <TimerButton taskId={session.task.id} />
-                        )
-                    ) : (
-                        <StudyBrowseNotice />
-                    )}
-                    {!modes.includes('read') &&
-                        practiceExport &&
-                        (practiceExport.beforeFinish || complete || status?.kind === 'givenUp') && (
-                            <PracticeCopyButton getPgn={practiceExport.getPgn} />
                         )}
-                    {modes.length > 1 && (
-                        <ToggleButtonGroup
-                            size='small'
-                            exclusive
-                            value={mode}
-                            onChange={(_, kind: StudyMode['kind'] | null) =>
-                                kind && onSetMode(kind)
-                            }
-                            aria-label={
-                                modes.includes('book')
-                                    ? t('bookView.modeSwitch')
-                                    : isLesson
-                                      ? t('lesson.modeSwitch')
-                                      : t('solve.modeSwitch')
-                            }
-                            data-testid='study-mode-switch'
-                            sx={{ ml: 'auto', flexShrink: 0 }}
-                        >
-                            {modes.map((choice) => {
-                                const value = choice === 'solve' ? practiceMode : choice;
-                                return (
-                                    <ToggleButton
-                                        key={value}
-                                        value={value}
-                                        data-testid={`study-mode-${value}`}
-                                    >
-                                        {labels[choice]}
-                                    </ToggleButton>
-                                );
-                            })}
-                        </ToggleButtonGroup>
-                    )}
-                </Stack>
-                <Stack direction='row' sx={{ alignItems: 'center', gap: 1 }}>
-                    <IconButton
-                        onClick={() => prev && onSelect(prev)}
-                        disabled={!prev}
-                        aria-label={t('session.previous')}
-                        data-testid='study-prev'
+                        {session && session.timer.kind !== 'attached' && (
+                            <StudyTimerNotice session={session} container={portal} />
+                        )}
+                    </Box>
+                    <Stack
+                        direction='row'
+                        sx={{
+                            alignItems: 'center',
+                            gap: 0.5,
+                            '@container study-footer (max-width: 660px)': { gap: 0 },
+                        }}
                     >
-                        <ChevronLeft />
-                    </IconButton>
-                    {session &&
-                        (undo ? (
-                            <Button
-                                variant='outlined'
-                                startIcon={<Undo />}
-                                onClick={undo.onUndo}
-                                disabled={undo.saving}
-                                data-testid='study-undo-mark'
-                                sx={{ flexGrow: 1 }}
-                            >
-                                {t('session.undo')}
-                            </Button>
-                        ) : (
-                            <Button
-                                variant='contained'
-                                startIcon={<Check />}
-                                onClick={onMarkDone}
-                                disabled={doneDisabled}
-                                data-testid='study-mark-done'
-                                sx={{ flexGrow: 1 }}
-                            >
-                                {t('session.done')}
-                            </Button>
-                        ))}
-                    {undo && onNext ? (
-                        <Button
-                            variant='contained'
-                            endIcon={<ChevronRight />}
-                            onClick={onNext}
-                            data-testid='study-mark-next'
-                            sx={{ ml: 'auto' }}
+                        <FooterAction
+                            label={t('session.previous')}
+                            container={portal}
+                            onClick={() => prev && onSelect(prev)}
+                            disabled={!prev}
+                            data-testid='study-prev'
                         >
-                            {t('session.next')}
-                        </Button>
-                    ) : (
-                        <IconButton
+                            <ChevronLeft />
+                        </FooterAction>
+                        {session && (
+                            <FooterAction
+                                label={markLabel}
+                                container={portal}
+                                onClick={undo ? undo.onUndo : onMarkDone}
+                                disabled={undo ? undo.saving : doneDisabled}
+                                data-testid={undo ? 'study-undo-mark' : 'study-mark-done'}
+                                sx={{
+                                    borderRadius: 1,
+                                    border: 1,
+                                    borderColor: undo ? 'success.main' : 'divider',
+                                    color: undo ? 'success.contrastText' : 'primary.main',
+                                    bgcolor: undo ? 'success.main' : undefined,
+                                    '&:hover': { bgcolor: undo ? 'success.dark' : 'action.hover' },
+                                    '&.Mui-disabled': isDone
+                                        ? { color: 'success.main', borderColor: 'success.main' }
+                                        : { borderColor: 'divider' },
+                                }}
+                            >
+                                {undo ? <Undo /> : isDone ? <CheckCircle /> : <Check />}
+                            </FooterAction>
+                        )}
+                        <FooterAction
+                            label={t('session.next')}
+                            container={portal}
                             onClick={onNext}
                             disabled={!onNext}
-                            aria-label={t('session.next')}
-                            data-testid='study-next'
-                            sx={{ ml: 'auto' }}
+                            data-testid={undo && onNext ? 'study-mark-next' : 'study-next'}
                         >
                             <ChevronRight />
-                        </IconButton>
-                    )}
-                </Stack>
-            </Stack>
+                        </FooterAction>
+                    </Stack>
+                    <Box sx={{ minWidth: 0, container: 'footer-tools / inline-size' }}>
+                        <Stack
+                            direction='row'
+                            sx={{
+                                justifyContent: 'flex-end',
+                                alignItems: 'center',
+                                gap: 0.75,
+                                '@container study-footer (max-width: 660px)': { gap: 0 },
+                            }}
+                        >
+                            {showCopy && <PracticeCopyButton getPgn={practiceExport.getPgn} />}
+                            {bookControls}
+                            {modeSwitch}
+                        </Stack>
+                    </Box>
+                </Box>
+            </Box>
         </Stack>
+    );
+}
+
+function FooterAction({
+    label,
+    container,
+    ...props
+}: IconButtonProps & { label: string; container: () => HTMLElement }) {
+    return (
+        <Tooltip title={label} slotProps={{ popper: { container } }}>
+            <span style={{ display: 'inline-flex' }}>
+                <IconButton aria-label={label} {...props} />
+            </span>
+        </Tooltip>
     );
 }
 
@@ -279,105 +375,18 @@ function PracticeCopyButton({ getPgn }: { getPgn: () => string }) {
     };
     return (
         <>
-            <Button size='small' startIcon={<ContentCopy />} onClick={copy} sx={{ ml: 'auto' }}>
-                {t('analysisBoard.boardButtons.copyPgn')}
-            </Button>
+            <IconButton
+                size='small'
+                onClick={copy}
+                aria-label={t('analysisBoard.boardButtons.copyPgn')}
+                title={t('analysisBoard.boardButtons.copyPgn')}
+            >
+                <ContentCopy fontSize='small' />
+            </IconButton>
             <RequestSnackbar request={request} showSuccess onCloseError={request.reset} />
         </>
     );
 }
-
-/**
- * The decision the panel asks for while the clock is elsewhere. While the clock is on another
- * task, it offers to log that task's minutes and time this one, or to keep timing that one.
- * While another tab has the session, it offers to take it back. Nothing while the session is
- * attached, or once the member chose to keep.
- */
-function TimerBanner({ session }: { session: StudySessionState }) {
-    const t = useTranslations('study.session');
-    const tCommon = useTranslations('common');
-    const timer = use(TimerContext);
-    const request = useRequest();
-
-    if (session.timer.kind === 'handed-off') {
-        return (
-            <Alert
-                severity='warning'
-                variant='outlined'
-                data-testid='study-timer-moved'
-                sx={BANNER_SX}
-            >
-                <AlertTitle>{t('timerMovedTitle')}</AlertTitle>
-                {t('timerMoved')}
-                <Stack direction='row' sx={ACTIONS_SX}>
-                    <Button
-                        size='small'
-                        variant='outlined'
-                        color='inherit'
-                        onClick={() => void session.takeOverTimer()}
-                        data-testid='study-timer-take'
-                    >
-                        {t('timerTakeOver')}
-                    </Button>
-                </Stack>
-            </Alert>
-        );
-    }
-    if (session.timer.kind !== 'foreign' || session.timerKept) {
-        return null;
-    }
-    const minutes = Math.floor(timer.timerSeconds / 60);
-    const time = formatMinutes(minutes, tCommon);
-    // The provider's task follows the clock's task id, a render or a fetch behind it.
-    const held = timer.clock.kind === 'idle' ? '' : timer.clock.taskId;
-    const name = timer.task?.id === held ? getTaskName(timer.task) : t('timerOtherUnknown');
-    const onSwitch = () => {
-        if (request.isLoading()) return;
-        request.onStart();
-        session.switchTimer().then(() => request.onSuccess(), request.onFailure);
-    };
-    return (
-        <>
-            <Alert
-                severity='warning'
-                variant='outlined'
-                data-testid='study-timer-other'
-                sx={BANNER_SX}
-            >
-                <AlertTitle>{t('timerOtherTitle')}</AlertTitle>
-                {minutes > 0
-                    ? t('timerOther', { time, name })
-                    : t('timerOtherUnderMinute', { name })}
-                <Stack direction='row' sx={ACTIONS_SX}>
-                    <Button
-                        size='small'
-                        variant='outlined'
-                        color='inherit'
-                        onClick={onSwitch}
-                        disabled={request.isLoading()}
-                        data-testid='study-timer-switch'
-                    >
-                        {minutes > 0 ? t('timerSwitchLog') : t('timerSwitch')}
-                    </Button>
-                    <Button
-                        size='small'
-                        color='inherit'
-                        onClick={session.keepTimer}
-                        disabled={request.isLoading()}
-                        data-testid='study-timer-keep'
-                    >
-                        {t('timerKeep', { name })}
-                    </Button>
-                </Stack>
-            </Alert>
-            <RequestSnackbar request={request} />
-        </>
-    );
-}
-
-const BANNER_SX = { mx: 1.5, mb: 1.5, flexShrink: 0 };
-// The buttons sit on their own row, apart from the sentence, and wrap on a narrow panel.
-const ACTIONS_SX = { gap: 1, mt: 1.5, flexWrap: 'wrap' as const };
 
 /**
  * Start, pause or resume the task's timer. Shows the time once the timer has run, and the

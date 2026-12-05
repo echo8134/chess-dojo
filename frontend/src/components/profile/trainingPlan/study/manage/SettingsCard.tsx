@@ -1,4 +1,6 @@
+import { ChevronRight } from '@mui/icons-material';
 import {
+    ButtonBase,
     Checkbox,
     Divider,
     FormControl,
@@ -23,6 +25,7 @@ import {
     OFFERED_MODES,
     OfferedMode,
 } from '../courseEditor';
+import { CourseCoverField } from './CourseCoverField';
 import { DeleteCourseButton, DeleteResult } from './DeleteCourseButton';
 import { FieldSelect } from './ItemSelects';
 import { ManageCard } from './ManageCard';
@@ -32,12 +35,21 @@ const AUDIENCES: Audience[] = ['editors', 'members'];
 export interface SettingsCardProps {
     apply: CourseEditor['apply'];
     outline: CourseOutline;
+    onMilestones: () => void;
+    setCover?: CourseEditor['setCover'];
     /** Present only where the member may delete the course: their own stored course. */
     onDelete?: () => Promise<DeleteResult>;
     onDeleted: () => void;
 }
 
-export function SettingsCard({ apply, outline, onDelete, onDeleted }: SettingsCardProps) {
+export function SettingsCard({
+    apply,
+    outline,
+    setCover,
+    onMilestones,
+    onDelete,
+    onDeleted,
+}: SettingsCardProps) {
     const t = useTranslations('study.manage');
     const { settings, family } = outline;
     const offeredModes = settings.offeredModes ?? DEFAULT_OFFERED_MODES;
@@ -64,12 +76,49 @@ export function SettingsCard({ apply, outline, onDelete, onDeleted }: SettingsCa
     return (
         <ManageCard title={t('settings.title')}>
             <Stack sx={{ gap: 2.5 }}>
-                <FieldSelect<CourseKind>
+                {setCover && (
+                    <CourseCoverField
+                        coverUrl={outline.coverUrl}
+                        kind={settings.kind}
+                        setCover={setCover}
+                    />
+                )}
+                <ButtonBase
+                    aria-label={t('milestones.setting', {
+                        mode: t(`milestones.${settings.milestoneMode ?? 'off'}`),
+                    })}
+                    onClick={onMilestones}
+                    sx={{
+                        minHeight: 44,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        textAlign: 'left',
+                        gap: 1,
+                    }}
+                >
+                    <Typography variant='body2'>{t('milestones.tab')}</Typography>
+                    <Stack
+                        direction='row'
+                        sx={{ alignItems: 'center', color: 'primary.main', gap: 0.5 }}
+                    >
+                        <Typography variant='body2'>
+                            {t(`milestones.${settings.milestoneMode ?? 'off'}`)}
+                        </Typography>
+                        <ChevronRight fontSize='small' />
+                    </Stack>
+                </ButtonBase>
+                <FieldSelect<CourseKind | 'none'>
                     label={t('settings.kind')}
-                    value={settings.kind ?? ''}
-                    choices={[...COURSE_KINDS]}
+                    value={settings.kind ?? 'none'}
+                    choices={['none', ...COURSE_KINDS]}
                     labelOf={(kind) => t(`kinds.${kind}`)}
-                    onChange={(kind) => apply({ type: 'setCourseSettings', settings: { kind } })}
+                    onChange={(kind) =>
+                        apply({
+                            type: 'setCourseSettings',
+                            settings: { kind: kind === 'none' ? undefined : kind },
+                        })
+                    }
                 />
                 <Stack sx={{ gap: 0.5 }}>
                     <FieldSelect<ItemMode | 'auto'>

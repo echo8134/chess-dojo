@@ -32,9 +32,28 @@ describe('Book', () => {
         fireEvent.click(next);
         expect(screen.getByRole('img')).toBe(board);
         expect(liveBoard()?.getFen()).toBe('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR');
-        fireEvent.click(screen.getByRole('button', { name: 'Close board' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Hide board' }));
         expect(screen.queryByRole('img')).toBeNull();
         expect(next).toHaveFocus();
+    });
+
+    it('toggles the displayed move, including after stepping to it, and each diagram occurrence', () => {
+        read('1.e4 {Compare ![](fen) and ![](fen).} e5 *');
+        const first = screen.getByRole('button', { name: '1. e4' });
+        const second = screen.getByRole('button', { name: '1... e5' });
+        const [left, right] = screen.getAllByRole('button', { name: 'Show position' });
+        fireEvent.click(first);
+        fireEvent.click(screen.getByRole('button', { name: 'next move' }));
+        fireEvent.click(second);
+        expect(screen.queryByRole('img')).toBeNull();
+        fireEvent.click(left);
+        fireEvent.click(right);
+        expect(right).toHaveAttribute('aria-current', 'step');
+        fireEvent.click(right);
+        expect(screen.queryByRole('img')).toBeNull();
+        fireEvent.click(first);
+        fireEvent.click(first);
+        expect(screen.queryByRole('img')).toBeNull();
     });
 
     it('updates the last-move squares when two lines reach the same position', () => {
@@ -73,7 +92,7 @@ describe('Book', () => {
         expect(pane.scrollTop).toBe(100);
         fireEvent.click(screen.getByRole('button', { name: 'Show position in text' }));
         expect(pane.scrollTop).toBeGreaterThan(100);
-        fireEvent.click(screen.getByRole('button', { name: 'Close board' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Hide board' }));
         expect(diagrams[1]).toHaveFocus();
         fireEvent.click(diagrams[2]);
         expect(liveBoard()?.getFen()).toBe('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR');

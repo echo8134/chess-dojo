@@ -1,4 +1,5 @@
 import { Link } from '@/components/navigation/Link';
+import { CourseCover } from '@/components/profile/trainingPlan/study/CourseCover';
 import {
     COURSE_KINDS,
     CourseKind,
@@ -131,16 +132,26 @@ export function CourseTable({
                 minWidth: 200,
                 flex: 1.8,
                 valueGetter: (_, row) => row.name || t('manage.untitled'),
-                renderCell: compact
-                    ? ({ row, value }) => (
-                          <Box>
-                              <Box>{value}</Box>
-                              <Typography variant='caption' component='div' color='text.secondary'>
-                                  {taskNames(row)}
-                              </Typography>
-                          </Box>
-                      )
-                    : undefined,
+                renderCell: ({ row, value }) => (
+                    <Stack
+                        direction='row'
+                        sx={{ alignItems: 'center', gap: 1, minWidth: 0, height: '100%' }}
+                    >
+                        <CourseCover src={row.coverUrl} kind={row.kind} size={32} />
+                        <Box sx={{ minWidth: 0 }}>
+                            <Box>{value}</Box>
+                            {compact && (
+                                <Typography
+                                    variant='caption'
+                                    component='div'
+                                    color='text.secondary'
+                                >
+                                    {taskNames(row)}
+                                </Typography>
+                            )}
+                        </Box>
+                    </Stack>
+                ),
             },
             ...(!personal ? [...(compact ? [] : [taskColumn]), cohortColumn] : []),
             {

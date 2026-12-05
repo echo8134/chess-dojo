@@ -18,6 +18,13 @@ import {
     CourseStatus,
     isNonblankCourseText,
 } from '@/database/course';
+import {
+    defaultCourseAbout,
+    invalidCourseAboutField,
+    normalizeCourseAbout,
+    type CourseAbout,
+    type CourseAboutKey,
+} from '@jackstenglein/chess-dojo-common/src/database/course';
 import deepEqual from 'deep-equal';
 import { placementChanged, possiblyMovedChapters } from './chapterPlacement';
 import { familyOf } from './families';
@@ -218,6 +225,7 @@ function walk(course: Course): Located[] {
  */
 export function adopt(course: Course): AdoptedCourse {
     const next = structuredClone(course);
+    if (next.about) next.about = normalizeCourseAbout(next.about);
     next.itemsKeyed = true;
     if (!next.status && familyOf(next.type) === 'dojo') next.status = CourseStatus.Published;
     for (const item of walk(course)) {
@@ -337,7 +345,10 @@ export function readCourse(stored: Course): CourseOutline {
     return {
         ref,
         family: familyOf(stored.type),
+        owner: stored.owner,
+        coverUrl: stored.coverUrl,
         settings: {
+            about: normalizeCourseAbout(stored.about),
             name: stored.name,
             kind: COURSE_KINDS.find((kind) => kind === stored.kind),
             defaultMode: parseMode(stored.defaultMode),
@@ -647,6 +658,10 @@ export function applyOp(
     return result.ok ? { ...result, course: draft as AdoptedCourse } : result;
 }
 
+function aboutFields(course: Course) {
+    return normalizeCourseAbout(course.about) ?? defaultCourseAbout();
+}
+
 /** Applies `op` to `draft` in place. */
 function edit(draft: Course, op: LoggedOp): Edit {
     const tooLong = (text?: Partial<MilestoneText>) =>
@@ -703,6 +718,25 @@ function edit(draft: Course, op: LoggedOp): Edit {
                 if (settings.kind) draft.kind = settings.kind;
                 else delete draft.kind;
             }
+            return applied(op);
+        }
+        case 'setCourseAboutField':
+        case 'setCourseAboutOrder': {
+            const fields = aboutFields(draft);
+            const next =
+                op.type === 'setCourseAboutField'
+                    ? fields.map((field) => (field.key === op.field.key ? op.field : field))
+                    : op.keys.flatMap((key) => fields.find((field) => field.key === key) ?? []);
+            const invalid =
+                next.length !== fields.length ? 'fields' : invalidCourseAboutField(next);
+            if (invalid) {
+                return {
+                    ok: false,
+                    error: { kind: 'invalid', message: `Invalid course guide field: ${invalid}` },
+                };
+            }
+            // An empty array clears the guide on PUT. An omitted guide preserves it.
+            draft.about = normalizeCourseAbout(next) ?? [];
             return applied(op);
         }
         case 'addSection': {
@@ -1020,6 +1054,7 @@ export function rebase(
     const moved = new Set<ItemId>();
     const milestoneItems = new Set<ItemId>();
     const milestoneSections = new Set<SectionId>();
+    const aboutEdits = new Set<CourseAboutKey | 'order'>();
     let modeEdited = false;
     for (const op of pending) {
         if (op.type === 'deleteSection') {
@@ -1048,6 +1083,8 @@ export function rebase(
             }
         }
         if (applied.type === 'addItems') for (const itemId of applied.ids) added.add(itemId);
+        if (applied.type === 'setCourseAboutField') aboutEdits.add(applied.field.key);
+        if (applied.type === 'setCourseAboutOrder') aboutEdits.add('order');
         if (applied.type === 'setItemMilestone') milestoneItems.add(applied.item);
         if (applied.type === 'setSectionMilestone') milestoneSections.add(applied.section);
         if (applied.type === 'setCourseSettings' && 'milestoneMode' in applied.settings)
@@ -1146,6 +1183,21 @@ export function rebase(
             }
         }
         if (fields.length) report.overwrittenFields = fields;
+    }
+    if (aboutEdits.size) {
+        const original = aboutFields(base);
+        const saved = aboutFields(theirs);
+        const merged = aboutFields(course);
+        const value = (fields: CourseAbout, key: CourseAboutKey | 'order') =>
+            key === 'order' ? fields.map((f) => f.key) : fields.find((f) => f.key === key);
+        const overwritten = [...aboutEdits].filter((key) => {
+            const latest = value(saved, key);
+            return (
+                !deepEqual(value(original, key), latest, { strict: true }) &&
+                !deepEqual(value(merged, key), latest, { strict: true })
+            );
+        });
+        if (overwritten.length) report.overwrittenAbout = overwritten;
     }
     if (milestones.length) report.overwrittenMilestones = milestones;
     return { course, kept, report };
@@ -1281,6 +1333,24 @@ const COURSE_FIELDS: Fields = {
         },
     },
     imageUrl: omit(str),
+    coverUrl: omit(str),
+    about: omit({
+        shape: {
+            list: {
+                fields: {
+                    key: str,
+                    title: omit(str),
+                    hidden: omit(bool),
+                    text: omit(str),
+                    steps: omit(strings),
+                    outcomes: omit(strings),
+                    references: omit({
+                        shape: { list: { fields: { label: str, url: omit(str) } } },
+                    }),
+                },
+            },
+        },
+    }),
     videoUrl: omit(str),
     status: omit(str),
     hideChapterIndices: omit(bool),
@@ -1358,7 +1428,11 @@ function fieldsBytes(value: Record<string, unknown>, fields: Fields, perField: n
  */
 export function storedBytes(course: Course): number {
     return fieldsBytes(
-        { ...course, milestoneCount: countCourseMilestones(course) },
+        {
+            ...course,
+            about: normalizeCourseAbout(course.about),
+            milestoneCount: countCourseMilestones(course),
+        },
         COURSE_FIELDS,
         0,
     );

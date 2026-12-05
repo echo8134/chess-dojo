@@ -2,7 +2,7 @@ import { Clock } from '@/components/timer/clock';
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
 import { Requirement } from '@/database/requirement';
 import { renderWithIntl } from '@/i18n/intl.test';
-import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudyBook, StudyItem } from './book';
 import { ItemId } from './courseEditor';
@@ -39,21 +39,33 @@ const timer = {
     onPause: vi.fn(),
 } as unknown as Timer;
 
-const session = {
-    task: { id: 'polgar' },
+const session: StudySessionState = {
+    task: { id: 'polgar' } as Requirement,
+    cohort: '1500-1600',
+    currentCount: 0,
+    totalCount: 0,
+    minutesSpent: 0,
+    mapping: { mapped: false, startCount: 0, unit: '' },
+    done: new Set(),
+    historyStatus: 'complete',
+    canUndo: false,
+    markItemDone: vi.fn(),
+    undoMark: vi.fn(),
+    switchTimer: vi.fn(),
+    takeOverTimer: vi.fn(),
     timer: { kind: 'attached', pausedBy: 'nobody' },
-    timerKept: false,
-} as StudySessionState;
+    timerNoticeShown: false,
+    onTimerNoticeShown: vi.fn(),
+};
 /** A session whose clock is elsewhere, with the handlers the banner calls. */
-const elsewhere = (timer: StudySessionState['timer'], timerKept = false) =>
-    ({
-        ...session,
-        timer,
-        timerKept,
-        switchTimer: vi.fn().mockResolvedValue(undefined),
-        keepTimer: vi.fn(),
-        takeOverTimer: vi.fn().mockResolvedValue(undefined),
-    }) as StudySessionState;
+const elsewhere = (timer: StudySessionState['timer'], timerNoticeShown = false) => ({
+    ...session,
+    timer,
+    timerNoticeShown,
+    onTimerNoticeShown: vi.fn(),
+    switchTimer: vi.fn().mockResolvedValue(undefined),
+    takeOverTimer: vi.fn().mockResolvedValue(undefined),
+});
 
 function renderPanel(overrides: Partial<StudyPanelProps> = {}, timerValue = timer) {
     const props: StudyPanelProps = {
@@ -103,7 +115,7 @@ describe('StudyPanel and the Next arrow', () => {
         expect(plain.props.onSelect).toHaveBeenCalledWith(second);
     });
 
-    it('sends the primary Next after a mark past an item already done as well', () => {
+    it('sends Next after a mark past an item already done as well', () => {
         const { props } = renderPanel({
             book: longer,
             status: undefined,
@@ -152,7 +164,7 @@ describe('StudyPanel in solve mode', () => {
         expect(props.onMarkDone).toHaveBeenCalledTimes(1);
     });
 
-    it('swaps Done for Undo and makes Next primary once solved and marked, with only the status on the card', () => {
+    it('swaps Done for Undo once solved and marked, with only the status on the card', () => {
         const onUndo = vi.fn();
         const { props } = renderPanel({
             isDone: true,
@@ -161,10 +173,14 @@ describe('StudyPanel in solve mode', () => {
         });
         expect(screen.getByTestId('study-solve-card')).toHaveTextContent(/^Solved\.$/);
         expect(screen.queryByTestId('study-mark-done')).toBeNull();
+        const middle = screen.getByRole('button', { name: 'Undo' });
+        expect(middle).not.toHaveAttribute('aria-pressed');
+        expect(middle).toHaveTextContent(/^$/);
         fireEvent.click(screen.getByTestId('study-undo-mark'));
         expect(onUndo).toHaveBeenCalledTimes(1);
         const next = screen.getByTestId('study-mark-next');
-        expect(next).toHaveClass('MuiButton-contained');
+        expect(next).toHaveAccessibleName('Next');
+        expect(next).toHaveTextContent(/^$/);
         fireEvent.click(next);
         expect(props.onSelect).toHaveBeenCalledWith(second);
     });
@@ -174,7 +190,7 @@ describe('StudyPanel in solve mode', () => {
         renderPanel({ isDone: true, mark: { canUndo: true, saving: false, onUndo } });
         expect(screen.getByText('White to move')).toBeVisible();
         expect(screen.queryByTestId('study-mark-done')).toBeNull();
-        expect(screen.getByTestId('study-mark-next')).toHaveClass('MuiButton-contained');
+        expect(screen.getByTestId('study-mark-next')).toHaveAccessibleName('Next');
         fireEvent.click(screen.getByTestId('study-undo-mark'));
         expect(onUndo).toHaveBeenCalledTimes(1);
     });
@@ -200,6 +216,26 @@ describe('StudyPanel in read mode', () => {
         expect(props.onSetMode).toHaveBeenCalledWith('solve');
     });
 
+    it('identifies a completed chapter even after it can no longer be undone', () => {
+        renderPanel({ status: undefined, isDone: true });
+        expect(screen.getByRole('button', { name: 'Completed' })).toBeDisabled();
+        expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    });
+
+    it('names both navigation actions and shows matching tooltips', async () => {
+        const { rerender } = renderPanel({ status: undefined });
+        const next = screen.getByRole('button', { name: 'Next' });
+        expect(next).not.toHaveAttribute('title');
+        fireEvent.mouseOver(next);
+        expect(await screen.findByRole('tooltip', { name: 'Next' })).toBeVisible();
+        fireEvent.mouseLeave(next);
+        rerender({ current: second });
+        const previous = screen.getByRole('button', { name: 'Previous' });
+        expect(previous).not.toHaveAttribute('title');
+        fireEvent.mouseOver(previous);
+        expect(await screen.findByRole('tooltip', { name: 'Previous' })).toBeVisible();
+    });
+
     it('keeps Done off while the mark posts', () => {
         renderPanel({
             status: undefined,
@@ -209,7 +245,7 @@ describe('StudyPanel in read mode', () => {
         expect(screen.queryByTestId('study-undo-mark')).toBeNull();
     });
 
-    it('swaps Done for Undo and makes Next the primary action once marked', () => {
+    it('swaps Done for Undo and keeps Next beside it once marked', () => {
         const onUndo = vi.fn();
         const { props } = renderPanel({
             status: undefined,
@@ -222,8 +258,8 @@ describe('StudyPanel in read mode', () => {
         fireEvent.click(screen.getByTestId('study-undo-mark'));
         expect(onUndo).toHaveBeenCalledTimes(1);
         const next = screen.getByTestId('study-mark-next');
-        expect(next).toHaveClass('MuiButton-contained');
-        expect(next).toHaveTextContent('Next');
+        expect(next).toHaveAccessibleName('Next');
+        expect(next).toHaveTextContent(/^$/);
         fireEvent.click(next);
         expect(props.onSelect).toHaveBeenCalledWith(second);
     });
@@ -280,19 +316,70 @@ describe('StudyPanel timer', () => {
         expect(screen.queryByTestId('study-start-timer')).toBeNull();
     };
 
+    it.each([
+        [foreign, 'Timer on another task'],
+        [handedOff, 'Timing moved to another tab'],
+    ] as const)(
+        'opens the first notice, leaves its icon after Escape, and reopens on request',
+        async (state, title) => {
+            const s = elsewhere(state);
+            const { rerender } = renderPanel({ session: s }, { ...timer, timerSeconds: 90 });
+            const trigger = screen.getByTestId('study-timer-notice');
+            const footer = screen.getByTestId('study-footer');
+            expect(footer).toContainElement(trigger);
+            expect(footer).not.toHaveTextContent('01:30');
+            expect(screen.getByRole('dialog', { name: title })).toBeVisible();
+            expect(s.onTimerNoticeShown).toHaveBeenCalled();
+            fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+            await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+            rerender({ session: { ...s, timerNoticeShown: true } });
+            expect(trigger).toHaveAttribute('aria-expanded', 'false');
+            fireEvent.click(trigger);
+            const dialog = screen.getByRole('dialog', { name: title });
+            expect(dialog).toBeVisible();
+            expect(within(dialog).queryByRole('alert')).toBeNull();
+        },
+    );
+
+    it('keeps keyboard focus on the open action or closed icon when the notice changes', async () => {
+        const { rerender } = renderPanel({ session: elsewhere(foreign) });
+        const primary = screen.getByTestId('study-timer-switch');
+        primary.focus();
+        rerender({ session: elsewhere(handedOff, true) });
+        const dialog = screen.getByRole('dialog', { name: 'Timing moved to another tab' });
+        expect(within(dialog).getByRole('button', { name: 'Time here instead' })).toHaveFocus();
+
+        fireEvent.keyDown(dialog, { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(screen.getByRole('button', { name: 'Timing moved to another tab' })).toHaveFocus();
+        rerender({ session: elsewhere(foreign, true) });
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Timer on another task' })).toHaveFocus();
+    });
+
+    it('keeps focus inside the notice when the focused Keep action disappears', async () => {
+        const { rerender } = renderPanel({ session: elsewhere(foreign) });
+        screen.getByTestId('study-timer-keep').focus();
+        rerender({ session: elsewhere(handedOff, true) });
+        const dialog = screen.getByRole('dialog', { name: 'Timing moved to another tab' });
+        await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    });
+
     it('offers to save the displayed time to the named task and start the timer here', () => {
         const s = elsewhere(foreign);
         renderPanel(
             { session: s },
             { ...timer, isRunning: true, clock: onPolgarM3, task: polgarM3, timerSeconds: 1_395 },
         );
-        const notice = screen.getByRole('alert');
+        const notice = screen.getByRole('dialog', { name: 'Timer on another task' });
         expect(notice).toHaveTextContent(
             'Switching saves 23m to Polgar M3s and starts timing this task.',
         );
         noFooterClock();
         fireEvent.click(within(notice).getByRole('button', { name: 'Keep timing Polgar M3s' }));
-        expect(s.keepTimer).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('study-timer-notice')).toHaveAttribute('aria-expanded', 'false');
+        expect(s.switchTimer).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('study-timer-notice'));
         fireEvent.click(within(notice).getByRole('button', { name: 'Save and start timer' }));
         expect(s.switchTimer).toHaveBeenCalledTimes(1);
     });
@@ -315,7 +402,7 @@ describe('StudyPanel timer', () => {
         expect(screen.getByTestId('study-timer-other')).toHaveTextContent(
             'Switching saves 2m to another task',
         );
-        expect(screen.getByTestId('study-timer-keep')).toHaveTextContent(
+        expect(screen.getByTestId('study-timer-keep')).toHaveAccessibleName(
             /^Keep timing another task$/,
         );
     });
@@ -326,7 +413,7 @@ describe('StudyPanel timer', () => {
             { session: s },
             { ...timer, isRunning: true, clock: onPolgarM3, task: polgarM3, timerSeconds: 40 },
         );
-        const notice = screen.getByRole('alert');
+        const notice = screen.getByRole('dialog', { name: 'Timer on another task' });
         expect(notice).toHaveTextContent(
             'Polgar M3s has less than a minute, so switching will save no time to it.',
         );
@@ -358,13 +445,14 @@ describe('StudyPanel timer', () => {
         expect(screen.getByTestId('error-snackbar')).toHaveTextContent('offline');
     });
 
-    it('shows nothing for the clock once the member keeps timing the other task', () => {
+    it('retains only the notice icon after the reader has seen the popover', () => {
         renderPanel(
             { session: elsewhere(foreign, true) },
             { ...timer, isRunning: true, clock: onPolgarM3, task: polgarM3, timerSeconds: 1_395 },
         );
         expect(screen.queryByTestId('study-timer-other')).toBeNull();
         noFooterClock();
+        expect(screen.getByTestId('study-timer-notice')).toHaveAttribute('aria-expanded', 'false');
         expect(screen.getByTestId('study-mark-done')).toBeInTheDocument();
     });
 
@@ -375,8 +463,10 @@ describe('StudyPanel timer', () => {
             { session: s },
             { ...timer, isRunning: true, clock: onPolgar, timerSeconds: 90 },
         );
-        expect(screen.getByTestId('study-timer-moved')).toHaveTextContent(
-            'Timing moved to another tabAnother tab opened this task and has the timer now. This tab is not being timed.',
+        expect(
+            screen.getByRole('dialog', { name: 'Timing moved to another tab' }),
+        ).toHaveAccessibleDescription(
+            'This tab is not being timed while the other tab has the timer.',
         );
         noFooterClock();
         expect(screen.queryByTestId('study-timer-other')).toBeNull();
@@ -394,7 +484,10 @@ describe('StudyPanel timer', () => {
     it('offers to resume a clock paused on this task', () => {
         const onPolgar: Clock = { kind: 'paused', taskId: 'polgar', seconds: 90 };
         renderPanel({}, { ...timer, clock: onPolgar, timerSeconds: 90 });
-        expect(screen.getByTestId('study-start-timer')).toHaveTextContent('01:30');
+        const resume = screen.getByRole('button', { name: 'Resume timer (01:30)' });
+        expect(resume).toHaveTextContent('01:30');
+        fireEvent.click(resume);
+        expect(timer.onStart).toHaveBeenCalledWith('polgar');
         expect(screen.queryByText(/^The timer is running on/)).toBeNull();
     });
 });

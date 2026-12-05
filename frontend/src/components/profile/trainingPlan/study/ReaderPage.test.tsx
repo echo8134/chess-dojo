@@ -543,6 +543,30 @@ describe('ReaderPage', () => {
             );
         });
 
+        it('shows the saved course-wide cover from an empty first part while its index entry still has the old cover', async () => {
+            mocks.auth.user = memberAt1000;
+            mocks.requirements = [polgarTask];
+            mocks.api.listAllCourses.mockResolvedValue([
+                { ...polgarPart1, coverUrl: '/stale.png' },
+                { ...polgarPart2, coverUrl: '/later.png' },
+            ]);
+            mocks.api.getCourse.mockImplementation((_type, id) =>
+                Promise.resolve({
+                    data: {
+                        course:
+                            id === 'polgar-1'
+                                ? { ...polgarPart1, chapters: [], coverUrl: '/saved.png' }
+                                : polgarPart2,
+                    },
+                }),
+            );
+            await renderReader();
+            const tile = await screen.findByTestId('reader-cohort-study');
+            await waitFor(() =>
+                expect(within(tile).getByAltText('')).toHaveAttribute('src', '/saved.png'),
+            );
+        });
+
         it('honors out-of-order marks when milestones span both parts of a workbook', async () => {
             const task = { ...polgarTask, counts: { '1000-1100': 650 } };
             const book = courseBook(polgarPart2);

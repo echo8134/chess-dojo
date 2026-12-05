@@ -26,6 +26,7 @@ import {
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useNavigationGuard } from 'next-navigation-guard';
+import { useSearchParams } from 'next/navigation';
 import {
     ReactNode,
     useCallback,
@@ -49,7 +50,9 @@ import {
 import { AddChaptersDialog } from './AddChaptersDialog';
 import { CommitField, DraftCounter, FieldDraft } from './CommitField';
 import { ContentsCard } from './ContentsCard';
+import { CourseAboutCard, type AboutDraftKey } from './CourseAboutCard';
 import { Actions, CourseNotice, NoticeAlert, saveLabel } from './CourseNotice';
+import { CoursePartSwitcher } from './CoursePartSwitcher';
 import { DeleteCourseButton } from './DeleteCourseButton';
 import { LinkButton } from './LinkButton';
 import { MilestoneSettingsCard } from './MilestoneSettingsCard';
@@ -88,6 +91,7 @@ function ManageView({ editor }: { editor: CourseEditor }) {
     const t = useTranslations('study.manage');
     const api = useApi();
     const { user } = useAuth();
+    const taskId = useSearchParams()?.get('task');
     const router = useRouter();
     const state = useEditorState(editor);
     const { outline, save, stored } = state;
@@ -135,8 +139,9 @@ function ManageView({ editor }: { editor: CourseEditor }) {
     const unavailable = gone ? 'notFound' : readerFailure;
     const exists = stored && !unavailable;
     const readerHref = exists ? `/study/course/${outline.ref.type}/${outline.ref.id}` : undefined;
-    // The user's name stands in for the owner's: a member course's id starts with its owner's.
-    const editable = canEditCourse(user, { ...outline.ref, owner: user?.username ?? '' });
+    const previewHref = readerHref && `${readerHref}?view=read`;
+    const editable = canEditCourse(user, { ...outline.ref, owner: outline.owner });
+    const mayEditCourseProfile = outline.family === 'dojo' || outline.owner === user?.username;
 
     const items = outline.sections.flatMap((section) => section.items);
     const currentItem = items.find((view) => view.id === current) ?? items[0];
@@ -176,7 +181,10 @@ function ManageView({ editor }: { editor: CourseEditor }) {
             );
         }
     }
-    const draftFor = (target: FieldTarget, field: 'name' | 'description' | 'tasks'): FieldDraft => {
+    const draftFor = (
+        target: FieldTarget,
+        field: 'name' | 'description' | 'tasks' | AboutDraftKey,
+    ): FieldDraft => {
         const key = JSON.stringify([target, field]);
         return {
             text: fieldDrafts.get(key)?.text,
@@ -330,7 +338,7 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                     actions={
                         <Actions>
                             <LinkButton
-                                href={readerHref}
+                                href={previewHref}
                                 onFollow={(href) => router.push(href)}
                                 variant='outlined'
                                 startIcon={<Visibility />}
@@ -389,7 +397,7 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                             {exists || unsaved ? label.text : ''}
                         </Typography>
                         <LinkButton
-                            href={readerHref}
+                            href={previewHref}
                             onFollow={follow}
                             variant='outlined'
                             startIcon={<Visibility />}
@@ -408,11 +416,38 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                     </>,
                 )}
 
-                <Stack
-                    direction={{ xs: 'column', md: 'row' }}
-                    sx={{ gap: 2, alignItems: 'flex-start' }}
+                {taskId && user && (
+                    <CoursePartSwitcher
+                        courseRef={outline.ref}
+                        taskId={taskId}
+                        user={user}
+                        onFollow={follow}
+                    />
+                )}
+                <Box
+                    sx={{
+                        display: 'grid',
+                        gap: 2,
+                        alignItems: 'start',
+                        gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 380px' },
+                        gridTemplateAreas: {
+                            xs: '"about" "chapters" "settings" "selected"',
+                            md: '"about sidebar" "chapters sidebar" ". sidebar"',
+                        },
+                        gridTemplateRows: { md: 'max-content max-content 1fr' },
+                    }}
                 >
-                    <Stack sx={{ gap: 2, flexGrow: 1, minWidth: 0, width: { xs: 1, md: 'auto' } }}>
+                    {mayEditCourseProfile && (
+                        <Box sx={{ gridArea: 'about', minWidth: 0 }}>
+                            <CourseAboutCard
+                                about={outline.settings.about}
+                                kind={outline.settings.kind}
+                                draftFor={(field) => draftFor('course', field)}
+                                save={commitField}
+                            />
+                        </Box>
+                    )}
+                    <Stack sx={{ gap: 2, minWidth: 0, gridArea: 'chapters' }}>
                         {readerFailure && !gone && (
                             <Alert severity='warning' variant='outlined'>
                                 {t(`openFailed.${readerFailure}`)}
@@ -468,24 +503,43 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                             )}
                         </Box>
                     </Stack>
-                    <Stack sx={{ gap: 2, width: { xs: 1, md: 380 }, flexShrink: 0 }}>
-                        <SettingsCard
-                            apply={apply}
-                            outline={outline}
-                            onDelete={deleteUser && (() => removeCourse(deleteUser))}
-                            onDeleted={discard}
-                        />
-                        {currentItem && tab === 'chapters' && (
-                            <SelectedItemCard
-                                item={currentItem}
-                                fieldDraft={draftFor({ item: currentItem.id }, 'name')}
-                                apply={commitField}
-                                readerHref={readerHref}
-                                onFollow={follow}
+                    <Stack
+                        sx={{
+                            display: { xs: 'contents', md: 'flex' },
+                            gridArea: 'sidebar',
+                            gap: 2,
+                        }}
+                    >
+                        <Box sx={{ gridArea: 'settings' }}>
+                            <SettingsCard
+                                onMilestones={() => {
+                                    setTab('milestones');
+                                    document.getElementById('manage-milestones-tab')?.focus();
+                                }}
+                                apply={apply}
+                                outline={outline}
+                                setCover={
+                                    mayEditCourseProfile
+                                        ? (image) => editor.setCover(image)
+                                        : undefined
+                                }
+                                onDelete={deleteUser && (() => removeCourse(deleteUser))}
+                                onDeleted={discard}
                             />
+                        </Box>
+                        {currentItem && tab === 'chapters' && (
+                            <Box sx={{ gridArea: 'selected' }}>
+                                <SelectedItemCard
+                                    item={currentItem}
+                                    fieldDraft={draftFor({ item: currentItem.id }, 'name')}
+                                    apply={commitField}
+                                    readerHref={readerHref}
+                                    onFollow={follow}
+                                />
+                            </Box>
                         )}
                     </Stack>
-                </Stack>
+                </Box>
 
                 {adding && (
                     <AddChaptersDialog

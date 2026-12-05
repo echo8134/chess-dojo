@@ -1,16 +1,22 @@
 import { AxiosError, AxiosHeaders } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CourseType } from '../database/course';
-import { deleteCourse, listMemberCoursePage, readCourseRequestError } from './courseApi';
+import {
+    deleteCourse,
+    listMemberCoursePage,
+    readCourseRequestError,
+    setCourseCover,
+} from './courseApi';
 
 type Get = (url: string, config?: { params?: unknown }) => Promise<unknown>;
 
-const { get, del } = vi.hoisted(() => ({
+const { get, del, put } = vi.hoisted(() => ({
     get: vi.fn<Get>(),
+    put: vi.fn(),
     del: vi.fn<(url: string) => Promise<unknown>>(),
 }));
 
-vi.mock('./axiosService', () => ({ axiosService: { get, delete: del } }));
+vi.mock('./axiosService', () => ({ axiosService: { get, put, delete: del } }));
 
 function axiosError(status: number | undefined, data?: unknown): AxiosError {
     const config = { headers: new AxiosHeaders() };
@@ -26,6 +32,7 @@ function axiosError(status: number | undefined, data?: unknown): AxiosError {
 beforeEach(() => {
     get.mockReset();
     del.mockReset();
+    put.mockReset();
 });
 
 describe('listMemberCoursePage', () => {
@@ -92,4 +99,23 @@ describe('readCourseRequestError', () => {
         expect(readCourseRequestError(axiosError(undefined))).toBeUndefined();
         expect(readCourseRequestError(new Error('boom'))).toBeUndefined();
     });
+});
+
+describe('setCourseCover', () => {
+    it.each([
+        ['rev-2', 'aGVsbG8=', { revision: 'rev-2', imageData: 'aGVsbG8=' }],
+        [undefined, null, { revision: '', imageData: '' }],
+    ] as const)(
+        'sends an authenticated cover update with its expected revision',
+        async (revision, data, body) => {
+            const saved = { data: { revision: 'rev-3' } };
+            put.mockResolvedValueOnce(saved);
+            expect(await setCourseCover('token', 'STUDY', 'a/b', revision, data)).toBe(saved);
+            expect(put).toHaveBeenCalledWith('/courses/STUDY/a%2Fb/cover', body, {
+                headers: { Authorization: 'Bearer token' },
+                functionName: 'setCourseCover',
+                omitPayloadFromLogs: true,
+            });
+        },
+    );
 });
