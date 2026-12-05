@@ -1,7 +1,7 @@
 import { Link } from '@/components/navigation/Link';
 import { CustomTask, hasMaterial, Requirement } from '@/database/requirement';
 import { MenuBookOutlined } from '@mui/icons-material';
-import { Box, Button } from '@mui/material';
+import { Button, IconButton, Tooltip } from '@mui/material';
 import { useTranslations } from 'next-intl';
 
 export function TaskStudyButton({
@@ -17,30 +17,32 @@ export function TaskStudyButton({
     if (!hasMaterial(task)) return null;
 
     const label = t('study');
-    const compact = placement === 'row';
+    const link = disabled
+        ? { disabled }
+        : { component: Link, href: `/study/${task.id}`, underline: 'none' as const };
+
+    // In a task row "Study" is one of the icons at the edge, like the pin and the timer.
+    if (placement === 'row') {
+        return (
+            <Tooltip title={label}>
+                <IconButton {...link} aria-label={label} color='primary'>
+                    <MenuBookOutlined />
+                </IconButton>
+            </Tooltip>
+        );
+    }
+
     return (
         <Button
-            {...(disabled
-                ? { disabled }
-                : { component: Link, href: `/study/${task.id}`, underline: 'none' })}
+            {...link}
             aria-label={label}
             variant='outlined'
             size={placement === 'dialog' ? 'medium' : 'small'}
             data-testid={placement === 'dialog' ? 'task-study-button' : undefined}
-            sx={{
-                textTransform: 'none',
-                flexShrink: 0,
-                gap: 0.75,
-                ...(compact && { minWidth: { xs: 32, sm: 64 }, px: { xs: 0.5, sm: 1 } }),
-            }}
+            sx={{ textTransform: 'none', flexShrink: 0, gap: 0.75 }}
         >
             <MenuBookOutlined fontSize='small' />
-            <Box
-                component='span'
-                sx={{ display: compact ? { xs: 'none', sm: 'inline' } : 'inline' }}
-            >
-                {label}
-            </Box>
+            {label}
         </Button>
     );
 }
