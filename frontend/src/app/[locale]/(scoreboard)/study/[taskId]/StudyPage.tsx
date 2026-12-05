@@ -344,14 +344,12 @@ function StudyReadyView({
         }
     };
     const startEdit = () => {
-        if (study.setMode(current, 'read')) setEditing(true);
+        if (study.canLeaveBoard()) setEditing(true);
         else setBlockedSelect(true);
     };
     const finishEdit = (item?: ItemView) => {
-        if (item) {
-            study.showSavedChapter(item);
-            setSavedPreview(hasCopy ? item : undefined);
-        }
+        study.showSavedChapter(item);
+        setSavedPreview(hasCopy ? item : undefined);
         setEditing(false);
         onDirtyChange(false);
         const url = new URL(window.location.href);
@@ -477,7 +475,20 @@ function StudyReadyView({
                         showDone={!wide || !catalogOpen}
                     />
                 ) : study.bookMode ? (
-                    <BookPane board={board} panel={panelProps}>
+                    <BookPane
+                        board={
+                            preview && board
+                                ? {
+                                      ...board,
+                                      key: `${board.key}:course-preview`,
+                                      pgn: preview.pgn,
+                                      latestPgn: () => preview.pgn,
+                                      orientation: preview.plan.side,
+                                  }
+                                : board
+                        }
+                        panel={panelProps}
+                    >
                         <StudyBoardVisit onChange={study.setStudyBoardMounted} />
                     </BookPane>
                 ) : !board ? (

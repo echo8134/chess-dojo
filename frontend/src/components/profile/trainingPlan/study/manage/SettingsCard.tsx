@@ -7,7 +7,6 @@ import {
     FormControlLabel,
     FormGroup,
     FormHelperText,
-    FormLabel,
     Stack,
     Switch,
     Typography,
@@ -142,22 +141,42 @@ export function SettingsCard({
                         {t('settings.defaultModeHelper')}
                     </Typography>
                 </Stack>
-                <FormControl component='fieldset' aria-describedby='offered-modes-help'>
-                    <FormLabel component='legend'>{t('settings.offeredModes')}</FormLabel>
-                    <FormGroup row>
-                        {OFFERED_MODES.map((mode) => (
-                            <FormControlLabel
-                                key={mode}
-                                label={t(`modes.${mode}`)}
-                                control={
-                                    <Checkbox
-                                        checked={offeredModes.includes(mode)}
-                                        onChange={(_, checked) => setModeOffered(mode, checked)}
-                                    />
+                <FormControl
+                    component='fieldset'
+                    aria-label={t('settings.offeredModes')}
+                    aria-describedby='offered-modes-help'
+                >
+                    <FormControlLabel
+                        label={t('settings.studentsCanSwitchModes')}
+                        control={
+                            <Switch
+                                checked={offeredModes.length > 0}
+                                slotProps={{ input: { 'aria-describedby': 'offered-modes-help' } }}
+                                onChange={(_, checked) =>
+                                    apply({
+                                        type: 'setCourseSettings',
+                                        settings: { offeredModes: checked ? undefined : [] },
+                                    })
                                 }
                             />
-                        ))}
-                    </FormGroup>
+                        }
+                    />
+                    {offeredModes.length > 0 && (
+                        <FormGroup row>
+                            {OFFERED_MODES.map((mode) => (
+                                <FormControlLabel
+                                    key={mode}
+                                    label={t(`modes.${mode}`)}
+                                    control={
+                                        <Checkbox
+                                            checked={offeredModes.includes(mode)}
+                                            onChange={(_, checked) => setModeOffered(mode, checked)}
+                                        />
+                                    }
+                                />
+                            ))}
+                        </FormGroup>
+                    )}
                     <FormHelperText id='offered-modes-help'>
                         {t(`settings.offeredModesHelp.${modeChoice}`)}
                     </FormHelperText>

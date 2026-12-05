@@ -286,6 +286,7 @@ function readyOn(
                 setCurrent(item);
                 return true;
             },
+            canLeaveBoard: () => true,
             showSavedChapter: mocks.showSavedChapter,
             bookMode: mode.kind === 'book',
             setMode: (_item: StudyItem, next: StudyMode['kind']) => {
@@ -527,6 +528,20 @@ describe('StudyPage: editing a chapter', () => {
         expect(mocks.boardPgn).toHaveBeenLastCalledWith(copyPgn);
     });
 
+    it('shows the saved Book chapter before reopening the reader’s annotated copy', async () => {
+        const course = { ...memberCourse, defaultMode: 'book' };
+        mocks.getCourse.mockResolvedValue({ data: { course } });
+        readyOn(mapping, { course, copyPgn: '1. d4 { My note } *', mode: { kind: 'book' } });
+        expect(screen.getByRole('button', { name: '1. d4' })).toBeVisible();
+        fireEvent.click(pencil());
+        await titleField();
+        fireEvent.click(done());
+        const openCopy = await screen.findByRole('button', { name: 'Open your copy' });
+        expect(screen.queryByRole('button', { name: '1. e4' })).toBeInTheDocument();
+        fireEvent.click(openCopy);
+        expect(screen.getByRole('button', { name: '1. d4' })).toBeVisible();
+    });
+
     it('waits for the previous chapter to save before editing the chosen chapter', async () => {
         let acknowledge: () => void = () => {
             throw new Error('Save never started');
@@ -559,9 +574,9 @@ describe('StudyPage: editing a chapter', () => {
         expect(mocks.guard).toHaveBeenLastCalledWith(false);
     });
 
-    async function openMemberReader(id: string) {
+    async function openMemberReader(id: string, settings: Partial<Course> = {}) {
         mocks.searchParams.set('view', 'read');
-        const course = { ...memberCourse, id };
+        const course = { ...memberCourse, ...settings, id };
         mocks.getCourse.mockResolvedValue({ data: { course } });
         const { useStudy } = await vi.importActual<
             typeof import('@/components/profile/trainingPlan/study/useStudy')
@@ -587,6 +602,50 @@ describe('StudyPage: editing a chapter', () => {
         expect(await screen.findByTestId('study-panel')).toBeVisible();
         return course;
     }
+
+    it.each([
+        { edit: false, offersRead: true },
+        { edit: true, offersRead: true },
+        { edit: false, offersRead: false },
+        { edit: true, offersRead: false },
+    ])(
+        'returns to authored Book after the editor (saved $edit, Read offered $offersRead)',
+        async ({ edit, offersRead }) => {
+            await openMemberReader(`student.book-${edit}-${offersRead}`, {
+                defaultMode: 'book',
+                offeredModes: offersRead ? ['read'] : [],
+            });
+            expect(screen.getByRole('button', { name: 'Book settings' })).toBeVisible();
+            fireEvent.click(pencil());
+            const title = await titleField();
+            if (edit) {
+                fireEvent.change(title, { target: { value: 'Renamed' } });
+                fireEvent.blur(title);
+            }
+            fireEvent.click(done());
+            await screen.findByRole('button', { name: 'Edit chapter' });
+            expect(screen.queryByRole('button', { name: 'Book settings' })).toBeInTheDocument();
+            expect(mocks.setCourse).toHaveBeenCalledTimes(edit ? 1 : 0);
+            if (offersRead) {
+                expect(screen.getByTestId('study-mode-book')).toHaveAttribute(
+                    'aria-pressed',
+                    'true',
+                );
+            } else {
+                expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+            }
+        },
+    );
+
+    it('returns to Read after editing a practice chapter when Read is offered', async () => {
+        await openMemberReader('student.lesson-preview', { defaultMode: 'lesson' });
+        expect(screen.getByTestId('study-mode-lesson')).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(pencil());
+        await titleField();
+        fireEvent.click(done());
+        await screen.findByRole('button', { name: 'Edit chapter' });
+        expect(screen.getByTestId('study-mode-read')).toHaveAttribute('aria-pressed', 'true');
+    });
 
     it('leaves the reader when the store drops its course', async () => {
         const course = await openMemberReader('student.drop-clean');

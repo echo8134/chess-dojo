@@ -47,6 +47,7 @@ import {
     CourseRef,
     EditError,
     EditOp,
+    ImportOptions,
     ImportPlanError,
     ImportPreview,
     ImportSection,
@@ -285,7 +286,7 @@ function isBlank(pgn: unknown): boolean {
  * white when unset. After adoption `resolvePlan` no longer sees the module, and a read item
  * without StudySide follows the side to move at the start.
  *
- *   read      the module's orientation, when it differs from the side to move at the start.
+ *   read/book the module's orientation, when it differs from the side to move at the start.
  *   solve     nothing. The student plays the side to move, today and afterwards.
  *   lesson    nothing. The student plays the side to move, today and afterwards.
  *   memorize  nothing. `resolvePlan` answers white for the mode itself, as today's board does.
@@ -298,7 +299,9 @@ function freezeLegacySide(
     sideToMove: Side,
 ): Side | undefined {
     const orientation = moduleOrientation ?? 'white';
-    return legacyMode === 'read' && orientation !== sideToMove ? orientation : undefined;
+    return (legacyMode === 'read' || legacyMode === 'book') && orientation !== sideToMove
+        ? orientation
+        : undefined;
 }
 
 function sideToMove(pgn: string): Side {
@@ -1479,7 +1482,7 @@ function importBytes(course: Course) {
 export function planImport(
     source: AdoptedCourse,
     sections: ImportSection[],
-    defaults: ItemSettings,
+    { emptyPagesAsBook, ...defaults }: ImportOptions,
     untitled: string,
     mint: Parameters<typeof sealOp>[1],
     continuation?: (number: number) => AdoptedCourse,
@@ -1506,12 +1509,16 @@ export function planImport(
         const entries = group.games.flatMap((game, i) => {
             const title = game.title || `${untitled} ${offset + i + 1}`;
             const id = mint.itemId();
-            const bytes = utf8Bytes(importedPgn(game, id, title, defaults));
+            const chapter = { ...game, title };
+            if (emptyPagesAsBook && game.emptyPage) {
+                chapter.settings = { ...game.settings, mode: 'book' };
+            }
+            const bytes = utf8Bytes(importedPgn(chapter, id, title, defaults));
             if (bytes >= COURSE_BYTE_LIMIT) {
                 skipped.push({ title, bytes });
                 return [];
             }
-            return [{ game: { ...game, title }, id, bytes }];
+            return [{ game: chapter, id, bytes }];
         });
         if (group.games.length && !entries.length) continue;
         const moduleId = mint.moduleId();

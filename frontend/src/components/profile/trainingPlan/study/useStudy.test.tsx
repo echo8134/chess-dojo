@@ -2,7 +2,7 @@ import { UpdateUserProgressRequest, UpdateUserTimelineRequest } from '@/api/user
 import { BoardApi } from '@/board/Board';
 import { Clock, clockFrom, isExpired, toUserFields } from '@/components/timer/clock';
 import { TimerControls, TimerControlsContext } from '@/components/timer/TimerContext';
-import { Course, CourseModuleType, CourseType } from '@/database/course';
+import { Course, CourseModule, CourseModuleType, CourseType } from '@/database/course';
 import { Game } from '@/database/game';
 import {
     Requirement,
@@ -22,8 +22,8 @@ import { courseStore, readCourse } from './courseEditor';
 import { resetCourseStore } from './testCourseStore';
 import { StudyReady, StudySource, useStudy } from './useStudy';
 
-const PGN_A = '[Event "A"]\n[White "Keres"]\n[Black "Smyslov"]\n[Result "*"]\n\n*';
-const PGN_B = '[Event "B"]\n[White "Tal"]\n[Black "Botvinnik"]\n[Result "*"]\n\n*';
+const PGN_A = '[Event "A"]\n[White "Keres"]\n[Black "Smyslov"]\n[Result "*"]\n\n1. d4 d5 *';
+const PGN_B = '[Event "B"]\n[White "Tal"]\n[Black "Botvinnik"]\n[Result "*"]\n\n1. d4 d5 *';
 const KEY_A = 'course:STUDY/study-1/m1/0';
 const KEY_B = 'course:STUDY/study-1/m2/0';
 /** 18:00 UTC on the 24th. The hook reads the clock through luxon, so Settings pins it. */
@@ -51,7 +51,7 @@ const course = {
     ],
 } as unknown as Course;
 
-function pgnModule(id: string, pgn: string) {
+function pgnModule(id: string, pgn: string): CourseModule {
     return {
         id,
         name: '',
@@ -109,7 +109,7 @@ const polgar = {
 
 function problems(courseId: string, from: number, to: number): Course {
     const modules = Array.from({ length: to - from + 1 }, (_, i) => ({
-        ...pgnModule(`${courseId}-m${i}`, `[Event "Problem ${from + i}"]\n\n*`),
+        ...pgnModule(`${courseId}-m${i}`, `[Event "Problem ${from + i}"]\n\n1. e4 *`),
         name: `Problem ${from + i}`,
     }));
     return {
@@ -874,7 +874,7 @@ describe('useStudy: the board for the current item', () => {
     });
 
     it('opens the saved copy when one exists', async () => {
-        const copy = copyOf('copy-a', KEY_A, PGN_A + ' 1. e4');
+        const copy = copyOf('copy-a', KEY_A, PGN_A.replace('d5 *', 'd5 2. c4 *'));
         mocks.api.listGamesByOwner.mockResolvedValue({ data: { games: [copy] } });
         mocks.api.getGame.mockResolvedValue({ data: copy });
         const { study } = await ready(KEY_A);
@@ -911,7 +911,7 @@ describe('useStudy: the first-change copy', () => {
         expect(createReq.pgnText).toContain(`[StudyItem "${KEY_A}"]`);
         expect(createReq.pgnText).toContain('[StudyExport "false"]');
         expect(createReq.pgnText).toMatch(/\[StudyStamp "[0-9a-f]{12}"\]/);
-        expect(createReq.pgnText).toContain('1. e4');
+        expect(createReq.pgnText).toContain('2. e4');
         expect(createReq.pgnText).not.toContain('e5');
 
         act(() => {
@@ -1216,9 +1216,11 @@ describe("useStudy: the board's own saves", () => {
         const { study } = await ready(KEY_A);
         const other = study().book.chapters[1].items[0];
         act(() => study().onBoardUnsaved(true));
+        expect(study().canLeaveBoard()).toBe(false);
         expect(study().select(other)).toBe(false);
         expect(study().current.key).toBe(KEY_A);
         act(() => study().onBoardUnsaved(false));
+        expect(study().canLeaveBoard()).toBe(true);
         expect(study().select(other)).toBe(true);
     });
 
@@ -1315,6 +1317,81 @@ describe('useStudy: the plan of a course item', () => {
         mocks.api.getCourse.mockResolvedValue({ data: { course: single, isBlocked: false } });
     }
 
+    it('opens an authored Book, clears its local choice and leaves the next chapter in its own mode', async () => {
+        const first = { name: 'Book', modules: [pgnModule('m1', '[StudyMode "book"]\n' + PGN_A)] };
+        const second = { name: 'Game', modules: [pgnModule('m2', PGN_B)] };
+        const stored = { ...course, offeredModes: ['read', 'book'], chapters: [first, second] };
+        mocks.api.getCourse.mockResolvedValue({ data: { course: stored } });
+        const { study } = await ready(KEY_A, COURSE_SOURCE);
+        expect(study().bookMode).toBe(true);
+        expect(study().board?.mode.kind).toBe('book');
+
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        expect(study().bookMode).toBe(false);
+        act(() => {
+            study().setMode(study().current, 'book');
+        });
+        act(() => {
+            study().select(itemsOf(study().book)[1]);
+        });
+        expect(study().board?.mode.kind).toBe('read');
+
+        const edited = { ...first, modules: [pgnModule('m1', '[StudyMode "lesson"]\n' + PGN_A)] };
+        mocks.api.getCourse.mockResolvedValue({
+            data: { course: { ...stored, chapters: [edited, second] } },
+        });
+        await act(async () => {
+            await courseStore.refresh(mocks.api, course);
+        });
+        act(() => {
+            study().select(itemsOf(study().book)[0]);
+        });
+        expect(study().board?.mode.kind).toBe('lesson');
+    });
+
+    it('returns to an authored Book after editing and keeps Book chosen on a different chapter', async () => {
+        const stored: Course = {
+            ...course,
+            offeredModes: ['read', 'book'],
+            chapters: [
+                { name: 'Book', modules: [pgnModule('m1', '[StudyMode "book"]\n' + PGN_A)] },
+                { name: 'Read', modules: [pgnModule('m2', PGN_B)] },
+            ],
+        };
+        mocks.api.getCourse.mockResolvedValue({ data: { course: stored } });
+        const { study } = await ready(KEY_B, COURSE_SOURCE);
+        const [authoredBook, read] = itemsOf(study().book);
+        act(() => {
+            study().setMode(read, 'book');
+        });
+        act(() => {
+            study().select(authoredBook);
+        });
+        expect(study().bookMode).toBe(true);
+        const saved = readCourse(stored).sections[0].items[0];
+        act(() => {
+            study().showSavedChapter({ ...saved, title: 'Edited Book' });
+        });
+        expect(study().current.name).toBe('Edited Book');
+        expect(study().board?.mode.kind).toBe('book');
+        act(() => {
+            study().select(read);
+        });
+        expect(study().board?.mode.kind).toBe('book');
+    });
+
+    it('opens a move-less Book chapter and lets the reader switch to practice', async () => {
+        serve('[StudyMode "book"]\n\n{Introduction} *');
+        const { study } = await ready(KEY_A, COURSE_SOURCE);
+        expect(study().bookMode).toBe(true);
+        act(() => {
+            study().setMode(study().current, 'solve');
+        });
+        expect(study().board?.mode.kind).toBe('solve');
+    });
+
     it('opens a black lesson and lets the member switch to Read and back', async () => {
         serve('[Event "Lesson"]\n[StudyMode "lesson"]\n[StudySide "black"]\n\n1. e4 e5 *');
         const { study } = await ready(KEY_A, COURSE_SOURCE);
@@ -1406,8 +1483,8 @@ describe("useStudy: the plan of a member's own game", () => {
         });
     }
 
-    it('reads a game in the orientation it was saved with', async () => {
-        serveFolder({ pgn: PGN_A, orientation: 'black' });
+    it('opens an empty own game in Read in its saved orientation', async () => {
+        serveFolder({ pgn: '*', orientation: 'black' });
         const { study } = await ready(null, FOLDER_SOURCE);
         await waitFor(() => expect(study().board).toBeDefined());
         expect(study().board).toMatchObject({ mode: { kind: 'read' }, orientation: 'black' });
@@ -1637,7 +1714,7 @@ describe('useStudy: the PGN a remounted board loads', () => {
         const latest = study().board?.latestPgn();
         expect(latest).toContain(`[StudyItem "${KEY_A}"]`);
         expect(latest).toMatch(/\[StudyStamp "[0-9a-f]{12}"\]/);
-        expect(latest).toContain('1. e4');
+        expect(latest).toContain('2. e4');
 
         act(() => {
             study().select(study().book.chapters[1].items[0]);
@@ -1670,7 +1747,7 @@ describe('useStudy: the PGN a remounted board loads', () => {
         expect(study().board?.pgn).toBe(copyPgn);
         const latest = study().board?.latestPgn();
         expect(latest).toContain(`[StudyItem "${KEY_A}"]`);
-        expect(latest).toContain('1. e4');
+        expect(latest).toContain('2. e4');
         expect(study().board?.context.updatedAtRef?.current).toBe('copy-a-v2');
     });
 });

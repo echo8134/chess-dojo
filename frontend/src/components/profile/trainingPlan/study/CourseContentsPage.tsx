@@ -2,7 +2,7 @@
 
 import { Link } from '@/components/navigation/Link';
 import { formatTime } from '@/database/requirement';
-import { Chess } from '@jackstenglein/chess';
+import { Chess, parseGame } from '@jackstenglein/chess';
 import { COURSE_KINDS } from '@jackstenglein/chess-dojo-common/src/database/course';
 import { ArrowForward, CheckRounded, ExpandMore, MenuBookOutlined } from '@mui/icons-material';
 import { Box, Button, ButtonBase, LinearProgress, Stack, Typography } from '@mui/material';
@@ -16,6 +16,7 @@ import { courseActivity } from './courseActivity';
 import { ChapterLegend, CourseChapterIndex } from './CourseChapterIndex';
 import { chapterDetail, type ContentsStudy } from './courseContents';
 import { CourseCover } from './CourseCover';
+import { isEmptyPage } from './courseEditor';
 import { journeyStages, type JourneyStage } from './courseJourney';
 import { courseOverviewPart } from './courseParts';
 import type { StudySource } from './useStudy';
@@ -33,7 +34,7 @@ function statusOf(study: ContentsStudy, item: StudyItem): Status {
     return study.workedOn.has(item.key) ? 'saved' : 'open';
 }
 
-/** A read chapter shows its middlegame, which tells games apart; practice shows its start. */
+/** Game thumbnails show the middlegame for reading and the starting position for practice. */
 function ChapterBoard({ item }: { item: StudyItem }) {
     const game = useMemo(() => {
         if (item.kind === 'own') return;
@@ -43,7 +44,7 @@ function ChapterBoard({ item }: { item: StudyItem }) {
             return;
         }
     }, [item]);
-    if (!game || item.kind === 'own') {
+    if (!game || item.kind === 'own' || (item.plan.mode === 'book' && isEmptyPage(game))) {
         return (
             <Box
                 sx={{
@@ -60,7 +61,9 @@ function ChapterBoard({ item }: { item: StudyItem }) {
     }
     const history = game.history();
     const move =
-        item.plan.mode === 'read' ? (history[Math.min(29, history.length - 1)] ?? null) : null;
+        item.plan.mode === 'read' || item.plan.mode === 'book'
+            ? (history[Math.min(29, history.length - 1)] ?? null)
+            : null;
     return (
         <Box
             aria-hidden
@@ -709,6 +712,16 @@ function Stages({
     );
 }
 
+function isGame(item: StudyItem) {
+    if (item.kind === 'own' || item.plan.mode === 'read') return true;
+    if (item.plan.mode !== 'book') return false;
+    try {
+        return parseGame(item.pgn).moves.length > 0;
+    } catch {
+        return false;
+    }
+}
+
 function Inside({
     study,
     readerHref,
@@ -720,6 +733,12 @@ function Inside({
     const { book, courses, session, current } = study;
     const title = courses.length === 1 ? courses[0].name : book.title;
     const items = useMemo(() => itemsOf(book), [book]);
+    const allLabel = useMemo(() => {
+        if (items.every((item) => item.kind === 'canonical' && item.plan.mode === 'solve'))
+            return 'courseContents.browsePuzzles';
+        if (items.every(isGame)) return 'courseContents.browseGames';
+        return 'courseContents.browseChapters';
+    }, [items]);
     const numbers = useMemo(() => new Map(items.map((item, i) => [item.key, i + 1])), [items]);
     const stages = useMemo(() => journeyStages(book, session, title), [book, session, title]);
     const [all, setAll] = useState(false);
@@ -730,11 +749,6 @@ function Inside({
         items.findIndex((item) => item.key === current.key),
     );
     const start = Math.max(0, Math.min(currentAt, items.length - UP_NEXT));
-    const allLabel = items.every((i) => i.kind === 'canonical' && i.plan.mode === 'solve')
-        ? 'courseContents.browsePuzzles'
-        : items.every((i) => i.kind === 'own' || i.plan.mode === 'read')
-          ? 'courseContents.browseGames'
-          : 'courseContents.browseChapters';
     const heading = stages.length
         ? stages.every((stage) => stage.type === 'milestone' || stage.description || stage.tasks)
             ? t('courseContents.steps', { count: stages.length })

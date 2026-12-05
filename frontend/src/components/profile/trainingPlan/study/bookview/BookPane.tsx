@@ -4,6 +4,7 @@ import { useLightMode } from '@/style/useLightMode';
 import { Box, Card } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { ReactNode, useEffect, useRef, useState } from 'react';
+import type { StudyItem } from '../book';
 import { StudyPanel, type StudyPanelProps } from '../StudyPanel';
 import type { StudyBoard } from '../useStudy';
 import { BookSettings, useBookSettings } from './BookSettings';
@@ -164,7 +165,7 @@ export function BookPane({
                                 disableExport={board.disableExport}
                             >
                                 {children}
-                                <BookChapterView board={board} itemKey={panel.current.key} />
+                                <BookChapterView board={board} item={panel.current} />
                             </PgnErrorBoundary>
                         ) : (
                             <LoadingPage />
@@ -176,7 +177,7 @@ export function BookPane({
     );
 }
 
-function BookChapterView({ board, itemKey }: { board: StudyBoard; itemKey: string }) {
+function BookChapterView({ board, item }: { board: StudyBoard; item: StudyItem }) {
     const [pgn] = useState(board.latestPgn);
-    return <BookView pgn={pgn} orientation={board.orientation} itemKey={itemKey} />;
+    return <BookView pgn={pgn} orientation={board.orientation} itemKey={item.key} />;
 }

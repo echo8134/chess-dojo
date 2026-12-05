@@ -455,6 +455,48 @@ describe('Contents stages and chapter browsing', () => {
         },
     );
 
+    it.each([
+        { first: '1. d4 *', label: 'Browse all 7 games', bookIcon: false },
+        {
+            first: '[StudyMode "book"]\n[Event "Notes"]\n\n[Date "?"]\n\n{note} *',
+            label: 'Browse all 7 chapters',
+            bookIcon: true,
+        },
+        { first: '{Introduction} *', label: 'Browse all 7 chapters', bookIcon: true },
+        {
+            first: '[StudyMode "lesson"]\n\n{Introduction} *',
+            label: 'Browse all 7 chapters',
+            bookIcon: false,
+        },
+        {
+            first: '[FEN "8/8/8/8/8/3k4/8/3K4 b - - 0 37"]\n\n*',
+            label: 'Browse all 7 chapters',
+            bookIcon: false,
+        },
+    ])('gives "$first" the right thumbnail and browse label', ({ first, label, bookIcon }) => {
+        const chapter = section(cohortCourse.name, 1);
+        const course = {
+            ...cohortCourse,
+            defaultMode: 'book',
+            chapters: [
+                {
+                    ...chapter,
+                    modules: [
+                        {
+                            ...chapter.modules[0],
+                            pgns: [first, ...Array<string>(6).fill('1. e4 *')],
+                        },
+                    ],
+                },
+            ],
+        };
+        showContents({ book: courseBook(course), courses: [course] });
+        const firstCard = within(screen.getAllByTestId('contents-chapter')[0]);
+        if (bookIcon) expect(firstCard.getByTestId('MenuBookOutlinedIcon')).toBeVisible();
+        else expect(firstCard.getByRole('img', { hidden: true })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: label })).toBeVisible();
+    });
+
     it('offers the progress map above eighty chapters and shows its legend while open', () => {
         const { view } = showSections([section('Tactics', 1, 80)]);
         expect(screen.queryByRole('button', { name: /Browse all/ })).toBeNull();

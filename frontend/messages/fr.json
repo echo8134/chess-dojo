@@ -4950,12 +4950,13 @@
                 "automaticHelper": "Read for games and Solve for positions.",
                 "defaultModeHelper": "A chapter can set its own mode.",
                 "offeredModes": "Modes students can choose",
+                "studentsCanSwitchModes": "Students can switch modes",
                 "offeredModesHelp": {
-                    "withBook": "Book shows the full line in every chapter, including practice solutions. In a task, students can mark a chapter Done from Book without attempting it.",
-                    "both": "Students can switch between Read and practice in every chapter.",
-                    "read": "Students can switch to Read from a practice chapter. Read chapters stay in Read.",
-                    "solve": "Students can switch to Solve from a Read chapter. Practice chapters stay in their own mode.",
-                    "own": "Students see only the chapter’s own mode."
+                    "withBook": "Students can choose the checked modes alongside the chapter’s own mode. Book shows practice solutions and lets students mark a task chapter Done without attempting it.",
+                    "both": "Students can choose Read or practice alongside the chapter’s own mode.",
+                    "read": "Students can switch to Read from a practice or Book chapter.",
+                    "solve": "Students can switch to Solve from a Read or Book chapter.",
+                    "own": "Every chapter stays in its own mode."
                 },
                 "allowExport": "Students may export and copy the PGN",
                 "exportEnabled": "Students can export and copy chapter PGNs in the Reader.",
@@ -4993,6 +4994,8 @@
                 "eachGame": "Each game becomes a chapter.",
                 "noFile": "No file chosen",
                 "startSections": "Start a new section at each game without moves",
+                "emptyPagesAsBook": "Chapters without moves are text pages",
+                "emptyPagesHelp": "{count, plural, one {# chapter has no moves. With this option on, it opens in Book.} other {# chapters have no moves. With this option on, they open in Book.}} You can change each chapter’s mode in the chapter list.",
                 "addSections": "{count, plural, =1 {Add # section} other {Add # sections}}",
                 "splitPreview": "These chapters exceed the {limit} course limit. They will be imported into these courses, in order.",
                 "part": "{name} · {count, plural, =1 {# chapter} other {# chapters}}",

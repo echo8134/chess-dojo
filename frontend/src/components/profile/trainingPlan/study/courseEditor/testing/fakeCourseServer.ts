@@ -22,7 +22,7 @@ import {
 import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { CourseApi } from '../gateway';
 import { readItemFacts } from '../itemPgn';
-import { MEMBER_COURSE_LIMIT, MILESTONE_TEXT_LIMIT, OFFERED_MODES } from '../model';
+import { ITEM_MODES, MEMBER_COURSE_LIMIT, MILESTONE_TEXT_LIMIT, OFFERED_MODES } from '../model';
 
 type GoType =
     'string' | 'int' | 'bool' | { slice: GoType } | { ptr: GoStruct } | { struct: GoStruct };
@@ -652,8 +652,8 @@ export function createFakeCourseServer(
         if (course.kind && !COURSE_KINDS.some((kind) => kind === course.kind)) {
             invalid('kind', 'must be empty or one of ' + COURSE_KINDS.join(', '));
         }
-        if (!['', 'read', 'solve', 'memorize', 'lesson'].includes(course.defaultMode)) {
-            invalid('defaultMode', 'must be empty or one of read, solve, memorize, lesson');
+        if (course.defaultMode && !ITEM_MODES.some((mode) => mode === course.defaultMode)) {
+            invalid('defaultMode', 'must be empty or one of ' + ITEM_MODES.join(', '));
         }
         (course.chapters ?? []).forEach((chapter, i) => {
             const field = `chapters[${i}]`;

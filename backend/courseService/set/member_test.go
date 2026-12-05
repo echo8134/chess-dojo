@@ -238,6 +238,7 @@ func TestMemberCourseLimits(t *testing.T) {
 		{"DefaultModeSolve", func(c *database.Course) { c.DefaultMode = "solve" }, 200, ""},
 		{"DefaultModeMemorize", func(c *database.Course) { c.DefaultMode = "memorize" }, 200, ""},
 		{"DefaultModeLesson", func(c *database.Course) { c.DefaultMode = "lesson" }, 200, ""},
+		{"DefaultModeBook", func(c *database.Course) { c.DefaultMode = "book" }, 200, ""},
 		{"NullChapter", func(c *database.Course) { c.Chapters = append(c.Chapters, nil) }, 400, "chapters[1]"},
 		{"ChapterName101", func(c *database.Course) { c.Chapters[0].Name = long }, 400, "chapters[0].name"},
 		{"ChapterName100", func(c *database.Course) { c.Chapters[0].Name = longest }, 200, ""},

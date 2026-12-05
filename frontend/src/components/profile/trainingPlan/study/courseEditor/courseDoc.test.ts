@@ -1402,6 +1402,84 @@ describe('readCourse', () => {
         ]);
     });
 
+    it.each([undefined, 'read', 'solve', 'memorize', 'lesson', 'book'])(
+        'uses the stored mode or course default %s for chapters without moves',
+        (defaultMode) => {
+            const modes = ['inherit', 'read', 'solve', 'memorize', 'lesson', 'book'];
+            const pgns = modes.map(
+                (mode) =>
+                    (mode === 'inherit' ? '' : `[StudyMode "${mode}"]\n\n`) +
+                    '{ Try 1. e4 here. } *',
+            );
+            const raw = stored(
+                [{ name: 'Intro', modules: [mod({ pgns, boardOrientation: 'black' })] }],
+                { defaultMode },
+            );
+            for (const course of [raw, adopt(raw)]) {
+                const views = items(readCourse(course));
+                expect(views.map((view) => view.settings.mode)).toEqual(modes);
+                for (const view of views) {
+                    const mode =
+                        view.settings.mode === 'inherit'
+                            ? (defaultMode ?? 'read')
+                            : view.settings.mode;
+                    expect(view.plan).toEqual({
+                        mode,
+                        side: mode === 'read' || mode === 'book' ? 'black' : 'white',
+                    });
+                }
+            }
+        },
+    );
+
+    it('keeps positions without moves and tagged or inherited Book games editable', () => {
+        const raw = stored([
+            {
+                name: 'Games',
+                modules: [
+                    mod({
+                        id: 'm',
+                        boardOrientation: 'black',
+                        pgns: [
+                            '[StudyMode "lesson"]\n[FEN "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"]\n\n*',
+                            '[SetUp "1"]\n\n*',
+                            '1. e4 *',
+                            '{ A comment about 1. d4 } 1. Nf3 *',
+                        ],
+                    }),
+                ],
+            },
+        ]);
+        const before = adopt(raw);
+        const withTag = ok(
+            before,
+            sealer(before)({
+                type: 'setItemSettings',
+                items: [id('m/3')],
+                settings: { mode: 'book' },
+            }),
+        );
+        const after = ok(
+            withTag,
+            sealer(withTag)({
+                type: 'setCourseSettings',
+                settings: { defaultMode: 'book' },
+            }),
+        );
+        const outline = readCourse(after);
+        expect(outline.settings.defaultMode).toBe('book');
+        const views = items(outline);
+        expect(views.map((view) => view.plan)).toEqual([
+            { mode: 'lesson', side: 'white' },
+            { mode: 'book', side: 'white' },
+            { mode: 'book', side: 'black' },
+            { mode: 'book', side: 'black' },
+        ]);
+        expect(views[2].settings.mode).toBe('inherit');
+        expect(views[3].pgn).toContain('[StudyMode "book"]');
+        expect(views[3].settings.mode).toBe('book');
+    });
+
     it('plans an item without a mode by the default mode', () => {
         const course = stored(
             [

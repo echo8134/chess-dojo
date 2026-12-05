@@ -8,6 +8,7 @@ import { shortHash } from './copies';
 import {
     DEFAULT_OFFERED_MODES,
     ItemId,
+    ItemMode,
     ItemPlan,
     MilestoneText,
     OFFERED_MODES,
@@ -62,11 +63,21 @@ async function gameItemKey(game: GameKey): Promise<string> {
     return `game:${await shortHash(`${game.cohort}/${game.id}`)}`;
 }
 
-/** Lesson and Memorize use their own practice board in the Solve slot. */
+/** Lesson and two-sided memorization share the practice slot with Solve. */
+export const studyModeSlot = {
+    read: 'read',
+    book: 'book',
+    solve: 'solve',
+    memorize: 'solve',
+    lesson: 'solve',
+} as const satisfies Record<ItemMode, OfferedMode>;
+
 export function availableStudyModes(item: StudyItem): readonly OfferedMode[] {
-    if (item.kind === 'own' || item.offeredModes === undefined) return DEFAULT_OFFERED_MODES;
-    const ownMode = item.plan.mode === 'read' ? 'read' : 'solve';
-    return OFFERED_MODES.filter((mode) => mode === ownMode || item.offeredModes?.includes(mode));
+    if (item.kind === 'own') return DEFAULT_OFFERED_MODES;
+    const offered = item.offeredModes ?? DEFAULT_OFFERED_MODES;
+    return OFFERED_MODES.filter(
+        (mode) => mode === studyModeSlot[item.plan.mode] || offered.includes(mode),
+    );
 }
 
 export function courseBook(course: Course): StudyBook {

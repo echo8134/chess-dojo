@@ -50,6 +50,7 @@ export type {
     CourseSummary,
     EditError,
     EditOp,
+    ImportOptions,
     ImportPreview,
     ImportProblem,
     ImportResult,
@@ -85,7 +86,7 @@ export { blankGame, readPgnImport } from './itemPgn';
 export { readCourse } from './courseDoc';
 export { courseStore } from './courseStore';
 export type { CourseStore } from './courseStore';
-export { resolvePlan } from './itemPgn';
+export { automaticMode, isEmptyPage, resolvePlan } from './itemPgn';
 export type { PlanDefaults } from './itemPgn';
 
 // The lesson player and the lesson text fields.

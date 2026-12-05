@@ -605,6 +605,13 @@ describe('planMode: the mode a course item opens in, from its plan', () => {
         });
     });
 
+    it('opens a Book preset and can leave it for either Read or Solve', () => {
+        const book = planMode({ mode: 'book', side: 'black' });
+        expect(book).toEqual({ kind: 'book' });
+        expect(resolveMode(book, 'read')).toEqual({ kind: 'read' });
+        expect(resolveMode(book, 'solve')).toEqual({ kind: 'solve', playBothSides: false });
+    });
+
     it('opens a lesson in the lesson player and allows Read', () => {
         const lesson = opens('[StudyMode "lesson"]\n' + GAME);
         expect(lesson).toEqual({ kind: 'lesson' });

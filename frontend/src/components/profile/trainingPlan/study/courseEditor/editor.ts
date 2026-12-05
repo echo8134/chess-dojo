@@ -54,12 +54,12 @@ import {
     CourseRef,
     CourseSummary,
     EditOp,
+    ImportOptions,
     ImportPlanError,
     ImportPreview,
     ImportResult,
     ImportSection,
     ItemId,
-    ItemSettings,
     MEMBER_COURSE_LIMIT,
     MoveTexts,
     RebaseReport,
@@ -140,7 +140,7 @@ export interface CourseEditor {
     /** Prepares ordered, size-checked parts without changing or saving any course. */
     previewImport(
         sections: ImportSection[],
-        defaults: ItemSettings,
+        options: ImportOptions,
         untitled: string,
         courses?: CourseSummary[],
     ): ImportPreview | { ok: false; error: ImportPlanError };
@@ -850,14 +850,14 @@ function createSession(
 
         listImportCourses: () => env.gateway.listImportCourses(doc.type, doc.owner),
 
-        previewImport(sections, defaults, untitled, courses) {
+        previewImport(sections, importOptions, untitled, courses) {
             const original = doc;
             const source = { ...doc, ...rules.completed(doc) };
             const continuation = courses && continuationOf(source, courses);
             const plan = planImport(
                 source,
                 sections,
-                defaults,
+                importOptions,
                 untitled,
                 env.mint,
                 continuation && ((number) => adopt(continuation(number, env.mint.courseSuffix()))),

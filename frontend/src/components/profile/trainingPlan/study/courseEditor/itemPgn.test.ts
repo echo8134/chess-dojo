@@ -634,6 +634,20 @@ describe('resolvePlan with the new tags', () => {
         });
     });
 
+    it('keeps an empty member game in Read with its board orientation', () => {
+        expect(plan('{ A note before editing. } *', { orientation: 'black' })).toEqual({
+            mode: 'read',
+            side: 'black',
+        });
+    });
+
+    it('gives Book games the orientation and explicit side of Read games', () => {
+        const pgn = `[StudyMode "book"]\n[FEN "${BLACK_TO_MOVE}"]\n\n*`;
+        expect(plan(pgn)).toEqual({ mode: 'book', side: 'black' });
+        expect(plan(pgn, { orientation: 'white' })).toEqual({ mode: 'book', side: 'white' });
+        expect(plan('[StudySide "black"]\n' + pgn, { orientation: 'white' }).side).toBe('black');
+    });
+
     it('plays a lesson from the side to move', () => {
         expect(plan(`[StudyMode "lesson"]\n[FEN "${BLACK_TO_MOVE}"]\n\n*`)).toEqual({
             mode: 'lesson',

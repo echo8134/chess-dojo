@@ -50,7 +50,12 @@ async function fixture(selected = 0) {
     const [section] = polgarPart1.chapters ?? [];
     const course: Course = {
         ...polgarPart1,
-        chapters: [{ ...section, modules: section.modules.slice(0, 2) }],
+        chapters: [
+            {
+                ...section,
+                modules: section.modules.slice(0, 2).map((module) => ({ ...module, pgns: ['*'] })),
+            },
+        ],
     };
     const setCourse = vi
         .fn<EditorDeps['api']['setCourse']>()
@@ -109,11 +114,16 @@ function finish() {
 it('flushes board moves and chapter settings before returning to the reader', async () => {
     const { editor, item, onClose, onDirtyChange, setCourse } = await fixture();
     const chess = mountBoard();
+    const mode = screen.getByRole('combobox', { name: 'Mode' });
+    expect(mode).toHaveTextContent('Course default');
+    expect(mode).not.toHaveAttribute('aria-disabled', 'true');
     expect(screen.queryByText('Board ready')).toBeNull();
     act(() => {
         chess.move('d4');
     });
-    expect(screen.getByTestId('course-save-state')).toHaveTextContent('Unsaved changes');
+    await waitFor(() =>
+        expect(screen.getByTestId('course-save-state')).toHaveTextContent('Unsaved changes'),
+    );
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
     const title = screen.getByRole('textbox', { name: 'Chapter name' });
     fireEvent.change(title, { target: { value: 'A new title' } });

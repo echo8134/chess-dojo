@@ -294,6 +294,20 @@ describe('what the server stores (S14)', () => {
         expect(server.writes).toBe(0);
     });
 
+    it('saves Book as a member course default and rejects unknown modes', () => {
+        const server = createFakeCourseServer();
+        const sent = body('memberDraftA', { defaultMode: 'book' });
+        const saved = server.put(memberA, sent);
+        expect(saved.status).toBe(200);
+        expect(saved.body).toMatchObject({ defaultMode: 'book' });
+        expect(server.get(memberA, 'MEMBER', 'memberA.draft-0001').body).toMatchObject({
+            course: { defaultMode: 'book' },
+        });
+        expect(server.put(memberA, body('memberDraftA', { defaultMode: 'watch' })).status).toBe(
+            400,
+        );
+    });
+
     it('leaves out empty omitempty fields and writes the others as Go does', () => {
         const server = createFakeCourseServer();
 

@@ -25,7 +25,7 @@ export type ItemId = Brand<string, 'ItemId'>;
  * `lesson` is a mode of its own: the student plays one side of the main line, and the author's
  * comment, hint and wrong-move text guide every move. `solve` is a puzzle without guidance.
  */
-export const ITEM_MODES = ['read', 'solve', 'memorize', 'lesson'] as const;
+export const ITEM_MODES = ['read', 'solve', 'memorize', 'lesson', 'book'] as const;
 export type ItemMode = (typeof ITEM_MODES)[number];
 
 export {
@@ -57,6 +57,8 @@ export interface ItemPlan {
 /** One game ready to become an item. `readPgnImport` and `blankGame` produce it. */
 export interface NewGame {
     milestone?: MilestoneText;
+    /** The import found no moves and no set-up position. */
+    emptyPage?: true;
     /**
      * The game's PGN without foreign tags, without the editor's own tags and without a working
      * copy's tags. What those tags said is in `title` and `settings`.
@@ -72,6 +74,10 @@ export interface ImportSection {
     /** Append to this section in the original course. A continuation starts a section of the same name. */
     section?: SectionId;
     games: NewGame[];
+}
+
+export interface ImportOptions extends ItemSettings {
+    emptyPagesAsBook?: boolean;
 }
 
 export const MEMBER_COURSE_LIMIT = 20;

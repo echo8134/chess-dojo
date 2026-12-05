@@ -8,7 +8,9 @@ import {
     DialogActions,
     DialogContent,
     DialogTitle,
+    FormControl,
     FormControlLabel,
+    FormHelperText,
     Stack,
     Tab,
     Tabs,
@@ -71,6 +73,7 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     const [text, setText] = useState('');
     const [file, setFile] = useState<{ chosen: File; reading: Reading }>();
     const [splitHeadings, setSplitHeadings] = useState(true);
+    const [emptyPagesAsBook, setEmptyPagesAsBook] = useState(true);
     const [fen, setFen] = useState('');
     const [mode, setMode] = useState<ItemSettings['mode']>('inherit');
     const [side, setSide] = useState<ItemSettings['side']>('auto');
@@ -129,6 +132,7 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
     const chooseFile = async (chosen: File | undefined) => {
         if (!chosen) return;
         setSplitHeadings(true);
+        setEmptyPagesAsBook(true);
         setSectionName(undefined);
         setFile({ chosen, reading: { kind: 'reading' } });
         let reading: Reading;
@@ -148,6 +152,13 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
 
     const sections = source === 'upload' && reading.kind === 'games' ? reading.sections : undefined;
     const groups = splitHeadings ? sections : undefined;
+    const emptyPages =
+        (source === 'upload' || source === 'paste') && reading.kind === 'games'
+            ? (groups?.flatMap((group) => group.games) ?? reading.games).filter(
+                  (game) => game.emptyPage,
+              ).length
+            : 0;
+    const applyBook = emptyPages > 0 && emptyPagesAsBook;
     const importName = sectionName?.trim() || defaultSectionName;
     const showName = groups ? !groups[0].heading : target === NEW_SECTION;
     const myGamesTarget = source === 'mygames' && myGames?.kind === 'games' ? myGames : undefined;
@@ -174,7 +185,12 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                 : importName,
             games,
         })) ?? [{ ...destination, games: reading.games }];
-        return editor.previewImport(sections, defaults, untitled, courses);
+        return editor.previewImport(
+            sections,
+            { ...defaults, emptyPagesAsBook: applyBook },
+            untitled,
+            courses,
+        );
     }, [
         submission,
         editor,
@@ -187,6 +203,7 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
         outline,
         myGamesTarget,
         groups,
+        applyBook,
         catalogue,
     ]);
 
@@ -359,6 +376,25 @@ export function AddChaptersDialog({ editor, outline, onClose, onAdded }: AddChap
                     )}
 
                     <ReadLine reading={reading} source={source} />
+                    {emptyPages > 0 && (
+                        <FormControl sx={{ mt: 1 }}>
+                            <FormControlLabel
+                                label={t('add.emptyPagesAsBook')}
+                                control={
+                                    <Checkbox
+                                        checked={emptyPagesAsBook}
+                                        onChange={(_, checked) => setEmptyPagesAsBook(checked)}
+                                        slotProps={{
+                                            input: { 'aria-describedby': 'empty-pages-help' },
+                                        }}
+                                    />
+                                }
+                            />
+                            <FormHelperText id='empty-pages-help'>
+                                {t('add.emptyPagesHelp', { count: emptyPages })}
+                            </FormHelperText>
+                        </FormControl>
+                    )}
 
                     {!foldersOnly && (!groups || showName) && (
                         <Stack direction='row' sx={{ gap: 2, mt: 2.5 }}>

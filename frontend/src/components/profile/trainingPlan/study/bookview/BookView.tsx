@@ -2,7 +2,8 @@ import { Chess, Move } from '@jackstenglein/chess';
 import { ChevronLeft, ChevronRight, Close, MyLocation } from '@mui/icons-material';
 import { Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isEmptyPage } from '../courseEditor';
 import { Flow } from './Flow';
 import { DiagramContext, moveLabel, Position, type Diagram } from './shared';
 
@@ -18,6 +19,62 @@ export function BookView({ itemKey, ...props }: BookViewProps) {
 
 type Selection = { kind: 'line'; moves: Move[]; index: number } | ({ kind: 'diagram' } & Diagram);
 
+interface ReadingPlace {
+    node: Node;
+    box: Range | Element;
+    top: number;
+}
+
+function characterAt(x: number, y: number) {
+    let range: Range | null | undefined;
+    if (document.caretPositionFromPoint) {
+        const caret = document.caretPositionFromPoint(x, y);
+        if (!caret) return;
+        range = document.createRange();
+        range.setStart(caret.offsetNode, caret.offset);
+    } else {
+        // eslint-disable-next-line @typescript-eslint/no-deprecated -- Older WebKit exposes only the Range API.
+        range = document.caretRangeFromPoint?.(x, y);
+    }
+    const text = range?.startContainer;
+    if (!range || !(text instanceof Text) || !text.length) return;
+    const offset = Math.min(range.startOffset, text.length - 1);
+    range.setStart(text, offset);
+    range.setEnd(text, offset + 1);
+    return range;
+}
+
+function readingPlace(pane: HTMLElement, button?: HTMLButtonElement | null): ReadingPlace | null {
+    const bounds = pane.getBoundingClientRect();
+    if (button && pane.contains(button)) {
+        const rect = button.getBoundingClientRect();
+        if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
+            return { node: button, box: button, top: rect.top - bounds.top };
+        }
+    }
+
+    const article = pane.querySelector('article');
+    if (!article) return null;
+    const x = article.getBoundingClientRect().left + 1;
+    const y = Math.max(bounds.top, 0) + 1;
+    // In the gap between lines the browser can return a caret on the line above the pane.
+    const lineHeight = parseFloat(getComputedStyle(article).lineHeight);
+    for (const point of [y, y + lineHeight / 2]) {
+        const range = characterAt(x, point);
+        if (!range || !article.contains(range.startContainer)) continue;
+        const rect = range.getBoundingClientRect();
+        if (rect.width && rect.bottom > Math.max(0, bounds.top) && rect.top < bounds.bottom) {
+            return { node: range.startContainer, box: range, top: rect.top - bounds.top };
+        }
+    }
+
+    // Gaps, images and browsers without caret hit testing can still anchor a visible element.
+    const element = document.elementFromPoint?.(x, y);
+    return element && article.contains(element)
+        ? { node: element, box: element, top: element.getBoundingClientRect().top - bounds.top }
+        : null;
+}
+
 function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
     const t = useTranslations('study.bookView');
     const controls = useTranslations('analysisBoard.boardButtons');
@@ -25,6 +82,8 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
     const [selection, setSelection] = useState<Selection | null>(null);
     const book = useRef<HTMLDivElement>(null);
     const pane = useRef<HTMLDivElement>(null);
+    const anchor = useRef<ReadingPlace | null>(null);
+    const focusReturn = useRef<HTMLButtonElement | null>(null);
     const line = selection?.kind === 'line' ? selection : null;
     const diagram = selection?.kind === 'diagram' ? selection : null;
     const current = line?.moves[line.index] ?? null;
@@ -53,8 +112,12 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
         return pane.current?.querySelector<HTMLButtonElement>('[aria-current="step"]');
     }
 
+    function capturePlace(button?: HTMLButtonElement | null) {
+        if (pane.current) anchor.current = readingPlace(pane.current, button);
+    }
+
     function close() {
-        (selectedButton() ?? pane.current)?.focus({ preventScroll: true });
+        (selectedButton() ?? focusReturn.current ?? pane.current)?.focus({ preventScroll: true });
         setSelection(null);
     }
 
@@ -98,6 +161,51 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
     });
 
     const boardOpen = selection !== null;
+    useLayoutEffect(() => {
+        const scroll = pane.current;
+        const article = scroll?.querySelector('article');
+        if (!scroll || !article || typeof ResizeObserver === 'undefined') return;
+
+        let width = article.getBoundingClientRect().width;
+        let height = scroll.clientHeight;
+        let knownScrollTop = scroll.scrollTop;
+        const onScroll = () => {
+            // A resize can emit a scroll event before its observer sees the new layout.
+            if (article.getBoundingClientRect().width !== width || scroll.clientHeight !== height)
+                return;
+            if (scroll.scrollTop !== knownScrollTop) {
+                knownScrollTop = scroll.scrollTop;
+                capturePlace();
+            }
+        };
+
+        const observer = new ResizeObserver(() => {
+            const nextWidth = article.getBoundingClientRect().width;
+            const nextHeight = scroll.clientHeight;
+            if (nextWidth === width && nextHeight === height) return;
+            width = nextWidth;
+            height = nextHeight;
+            const saved = anchor.current;
+            if (!saved?.node.isConnected || !scroll.contains(saved.node)) return;
+            const top = saved.box.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+            scroll.scrollTop += top - saved.top;
+            // Keep the original subpixel height across resizes, including our own scroll event.
+            knownScrollTop = scroll.scrollTop;
+        });
+        observer.observe(article);
+        observer.observe(scroll);
+        scroll.addEventListener('scroll', onScroll);
+        return () => {
+            observer.disconnect();
+            scroll.removeEventListener('scroll', onScroll);
+        };
+    }, []);
+
+    useLayoutEffect(() => {
+        const button = selectedButton();
+        if (selection && button !== anchor.current?.node) capturePlace(button);
+    }, [selection]);
+
     useEffect(() => {
         if (!boardOpen) return;
         document.addEventListener('keydown', onKeyDown);
@@ -111,9 +219,14 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                 display: 'grid',
                 flex: 1,
                 minHeight: 0,
-                gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) min(32%, 360px)' },
+                gridTemplateColumns: {
+                    xs: 'minmax(0, 1fr)',
+                    sm: boardOpen ? 'minmax(0, 1fr) min(32%, 360px)' : undefined,
+                },
                 gridTemplateRows: {
-                    xs: 'minmax(0, 1fr) min(187px, calc(22svh + 32px))',
+                    xs: boardOpen
+                        ? 'minmax(0, 1fr) min(187px, calc(22svh + 32px))'
+                        : 'minmax(0, 1fr)',
                     sm: 'minmax(0, 1fr)',
                 },
                 gap: 1,
@@ -125,6 +238,15 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                 ref={pane}
                 tabIndex={0}
                 data-book-scroll
+                onClickCapture={(event) => {
+                    if (event.target instanceof Element) {
+                        const button = event.target.closest('button');
+                        if (button) {
+                            focusReturn.current = button;
+                            capturePlace(button);
+                        }
+                    }
+                }}
                 sx={{
                     minWidth: 0,
                     minHeight: 0,
@@ -152,7 +274,7 @@ function BookChapter({ pgn, orientation }: Omit<BookViewProps, 'itemKey'>) {
                 >
                     <Flow game={game} current={current} select={select} />
                 </DiagramContext.Provider>
-                {!game.history().length && (
+                {!game.history().length && !isEmptyPage(game) && (
                     <Button
                         size='small'
                         aria-current={line ? 'step' : undefined}

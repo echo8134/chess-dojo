@@ -262,7 +262,10 @@ export function takeBoardPgn(stored: string, board: string): string {
  * `presetMode` always did.
  */
 export function readItemFacts(pgn: string): ItemFacts {
-    const tags = readTags(pgn);
+    return factsFromTags(readTags(pgn));
+}
+
+function factsFromTags(tags: ReadonlyMap<string, string>): ItemFacts {
     const facts: ItemFacts = { mode: 'inherit', side: 'auto' };
     const id = unescapeText(tags.get(ITEM_TAGS.key) ?? '');
     if (ITEM_ID.test(id)) {
@@ -282,41 +285,30 @@ export function readItemFacts(pgn: string): ItemFacts {
     return facts;
 }
 
-function startsFromPosition(tags: ReadonlyMap<string, string>): boolean {
-    const fen = tags.get('FEN');
-    return fen ? !fen.startsWith(START_POSITION) : tags.get('SetUp') === '1';
+function startsFromPosition(fen: string | undefined, setup: string | undefined): boolean {
+    return fen ? !fen.startsWith(START_POSITION) : setup === '1';
 }
 
-/**
- * What the reader does with an item. This replaces `presetMode` in selectors.ts and the
- * module orientation in `courseBook`, and it returns the same answers for a PGN without tags.
- * A member's working copy does not change the answer: the reader calls this on the course
- * item, and the copy supplies only the member's annotations.
- *
- * mode: StudyMode tag, else defaults.mode, else `solve` for a position start (a FEN that is
- *       not the initial position, or SetUp "1"), else `read`.
- * side: StudySide tag, else by mode:
- *       read      defaults.orientation, else the side to move at the start
- *       memorize  white
- *       solve     the side to move at the start
- *       lesson    the side to move at the start
- */
+function modeFromPosition(tags: ReadonlyMap<string, string>) {
+    return startsFromPosition(tags.get('FEN'), tags.get('SetUp')) ? 'solve' : 'read';
+}
+
+export function automaticMode(pgn: string) {
+    return modeFromPosition(readTags(pgn));
+}
+
 export function resolvePlan(pgn: string, defaults: PlanDefaults): ItemPlan {
-    const facts = readItemFacts(pgn);
     const tags = readTags(pgn);
-    const fen = tags.get('FEN') ?? '';
-    const positionStart = startsFromPosition(tags);
-    const mode =
-        facts.mode !== 'inherit'
-            ? facts.mode
-            : (defaults.mode ?? (positionStart ? 'solve' : 'read'));
-    const toMove = fen.split(' ')[1] === 'b' ? 'black' : 'white';
+    const facts = factsFromTags(tags);
+    const preset = facts.mode === 'inherit' ? defaults.mode : facts.mode;
+    const mode = preset ?? modeFromPosition(tags);
+    const toMove = tags.get('FEN')?.split(' ')[1] === 'b' ? 'black' : 'white';
     let side: Side;
     if (facts.side !== 'auto') {
         side = facts.side;
     } else if (mode === 'memorize') {
         side = 'white';
-    } else if (mode === 'read') {
+    } else if (mode === 'read' || mode === 'book') {
         side = defaults.orientation ?? toMove;
     } else {
         side = toMove;
@@ -494,6 +486,14 @@ function isKnownName(name: string | undefined): name is string {
     return !!name && !/^\?+$/.test(name);
 }
 
+export function isEmptyPage(game: Chess): boolean {
+    const header = game.header();
+    return (
+        !game.history().length &&
+        !startsFromPosition(header.getRawValue('FEN'), header.getRawValue('SetUp'))
+    );
+}
+
 /**
  * Reads pasted or uploaded PGN text into games ready for `addItems`.
  *
@@ -519,15 +519,16 @@ export function readPgnImport(pgn: string): PgnImport {
         const tags = readTags(source);
         studyNames.add(decodeTagValue(tags.get('StudyName') ?? '').trim());
         let parsed: ReturnType<typeof parseGame>;
-        let kept: number;
+        let chess: Chess;
         try {
             parsed = parseGame(source);
-            kept = countMoves(new Chess({ pgn: source }).history());
+            chess = new Chess({ pgn: source });
         } catch (error) {
             problems.push({ game, kind: 'unreadable', detail: messageOf(error) });
             continue;
         }
         const seen = countMoves(parsed.moves);
+        const kept = countMoves(chess.history());
         if (kept < seen) {
             problems.push({
                 game,
@@ -538,8 +539,8 @@ export function readPgnImport(pgn: string): PgnImport {
             continue;
         }
         const item = newGame(source, tags);
-        // A set-up position without moves is a chapter to solve or discuss, not a heading.
-        if (seen === 0 && !startsFromPosition(tags)) {
+        if (isEmptyPage(chess)) {
+            item.emptyPage = true;
             const event = tags.get('Event');
             const heading =
                 !item.title && isKnownName(event)

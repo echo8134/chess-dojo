@@ -30,7 +30,11 @@ describe('course contents', () => {
     });
 });
 
-const item = (key: string, tags: string, mode: 'read' | 'solve' | 'lesson' = 'read'): StudyItem => {
+const item = (
+    key: string,
+    tags: string,
+    mode: 'read' | 'solve' | 'lesson' | 'book' = 'read',
+): StudyItem => {
     const base = courseBook(cohortCourse).chapters[0].items[0];
     if (base.kind !== 'canonical') throw new Error('Missing test course item');
     return {
@@ -65,4 +69,14 @@ it('shows only exceptions to the stored or automatic course mode', () => {
     expect(modeException(item('b', '', 'lesson'), 'read')).toBe('lesson');
     expect(modeException(item('c', '[SetUp "1"]', 'solve'), undefined)).toBeUndefined();
     expect(modeException(item('d', '', 'solve'), undefined)).toBe('solve');
+});
+
+it('labels Book chapters with or without moves when they differ from the course default', () => {
+    const book = item('book', '[Event "Game"] [StudyMode "book"]', 'book');
+    expect(modeException(book)).toBe('book');
+    expect(modeException(book, 'book')).toBeUndefined();
+    const textPage = { ...book, pgn: '[StudyMode "book"]\n\n{Intro} *' };
+    expect(modeException(textPage, 'lesson')).toBe('book');
+    expect(modeException(textPage)).toBe('book');
+    expect(modeException(textPage, 'book')).toBeUndefined();
 });

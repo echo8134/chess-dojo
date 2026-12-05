@@ -20,6 +20,24 @@ function read(pgn = PGN) {
 }
 
 describe('Book', () => {
+    it('gives the text one column until the board opens and reclaims it on close', () => {
+        read();
+        const grid = screen.getByRole('article').closest('[data-book-scroll]')?.parentElement;
+        if (!grid) throw new Error('Missing book grid');
+        expect(getComputedStyle(grid).gridTemplateColumns).toBe('minmax(0, 1fr)');
+        fireEvent.click(screen.getByRole('button', { name: '1. e4' }));
+        expect(getComputedStyle(grid).gridTemplateColumns).toBe('minmax(0, 1fr) min(32%, 360px)');
+        fireEvent.click(screen.getByRole('button', { name: 'Hide board' }));
+        expect(getComputedStyle(grid).gridTemplateColumns).toBe('minmax(0, 1fr)');
+    });
+
+    it('opens an embedded diagram on a text page without offering the starting position', () => {
+        read('{A diagram ![](fen).} *');
+        expect(screen.queryByRole('button', { name: 'Starting position' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Show position' }));
+        expect(screen.getByRole('img')).toBeVisible();
+    });
+
     it('opens one board on request, changes its position and closes back to the move', () => {
         read();
         expect(screen.queryByRole('img')).toBeNull();
@@ -70,7 +88,7 @@ describe('Book', () => {
         const fen = '8/8/8/8/8/3k4/8/3K4 b - - 0 37';
         read(`1.e4 {Compare ![${fen}](fen) with ![${fen}](fen) and ![](fen).} e5 *`);
         const text = screen.getByRole('article');
-        const pane = text.parentElement;
+        const pane = text.closest<HTMLElement>('[data-book-scroll]');
         if (!pane) throw new Error('Missing text pane');
         const move = screen.getByRole('button', { name: '1. e4' });
         const priorMove = screen.getByRole('button', { name: '1... e5' });
@@ -147,7 +165,7 @@ describe('Book', () => {
 
     it('only scrolls to the highlighted move when the reader asks to locate it', () => {
         read();
-        const pane = screen.getByRole('article').parentElement;
+        const pane = screen.getByRole('article').closest<HTMLElement>('[data-book-scroll]');
         if (!pane) throw new Error('Missing text pane');
         const move = screen.getByRole('button', { name: '2. Nc3' });
         pane.scrollTop = 30;

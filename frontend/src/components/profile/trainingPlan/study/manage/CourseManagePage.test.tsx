@@ -732,6 +732,61 @@ describe('CourseManagePage', () => {
         expect(storedItem('Problem 1').settings.mode).toBe('inherit');
     });
 
+    it('edits the mode of a move-less chapter individually and in a mixed selection', async () => {
+        mocks.server.seed({
+            ...polgar(),
+            chapters: [
+                {
+                    name: 'Chapters',
+                    modules: [
+                        module('s1', [
+                            item('p1', 'Problem 1'),
+                            '[StudyMode "lesson"]\n' + item('p2', 'Introduction', '{Welcome.} *'),
+                        ]),
+                    ],
+                },
+            ],
+        });
+        await openPage();
+        const row = rowOf('Introduction');
+        fireEvent.click(row);
+        const rowMode = within(row).getByRole('combobox', { name: 'Mode' });
+        const selectedMode = within(screen.getByTestId('selected-item')).getByRole('combobox', {
+            name: 'Mode',
+        });
+        for (const select of [rowMode, selectedMode]) {
+            expect(select).toHaveTextContent('Lesson');
+            expect(select).not.toHaveAttribute('aria-disabled', 'true');
+        }
+        fireEvent.mouseDown(rowMode);
+        const choices = within(screen.getByRole('listbox')).getAllByRole('option');
+        expect(choices.map((choice) => choice.textContent)).toEqual(
+            expect.arrayContaining([
+                'Read',
+                'Solve',
+                'Book',
+                'Lesson',
+                'Memorize',
+                'Course default',
+            ]),
+        );
+        fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Read' }));
+        expect(selectedMode).toHaveTextContent('Read');
+        await done();
+        expect(storedItem('Introduction').settings.mode).toBe('read');
+        cleanup();
+        mocks.push.mockClear();
+        await openPage();
+        fireEvent.click(within(rowOf('Introduction')).getByRole('checkbox'));
+        const setMode = screen.getByRole('combobox', { name: 'Set mode' });
+        expect(setMode).not.toHaveAttribute('aria-disabled', 'true');
+        fireEvent.click(within(rowOf('Problem 1')).getByRole('checkbox'));
+        choose(setMode, 'Book');
+        await done();
+        expect(storedItem('Introduction').settings.mode).toBe('book');
+        expect(storedItem('Problem 1').settings.mode).toBe('book');
+    });
+
     it('sets the side of three selected items', async () => {
         await openPage();
 
@@ -801,10 +856,60 @@ describe('CourseManagePage', () => {
         .join('\n\n');
     const splitLabel = 'Start a new section at each game without moves';
 
+    const textPageLabel = 'Chapters without moves are text pages';
+
+    it.each([true, false])('stores the text-page choice (%s) for pasted PGN', async (checked) => {
+        await openPage();
+        fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
+        const dialog = within(screen.getByRole('dialog'));
+        const pasted = [
+            '[ChapterName "Introduction"]\n[ChapterMode "gamebook"]\n\n{ Intro. } *',
+            '[StudyTitle "Notes"]\n[StudyMode "solve"]\n\n{ Notes. } *',
+            '[StudyTitle "Preface"]\n\n{ Preface. } *',
+            '[ChapterName "Example"]\n[ChapterMode "gamebook"]\n\n1. e4 *',
+            '[StudyTitle "Exercise"]\n[SetUp "1"]\n[FEN "7k/6pp/8/8/8/8/6PP/4R1K1 w - - 0 1"]\n\n*',
+        ].join('\n\n');
+        fireEvent.change(dialog.getByRole('textbox', { name: 'PGN' }), {
+            target: { value: pasted },
+        });
+        const checkbox = dialog.getByRole('checkbox', { name: textPageLabel });
+        expect(checkbox).toBeChecked();
+        expect(checkbox).toHaveAccessibleDescription(/3 chapters have no moves/);
+        choose(dialog.getByRole('combobox', { name: 'Mode' }), 'Read');
+        if (!checked) fireEvent.click(checkbox);
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 5 chapters' }));
+        await done();
+        expect(storedItem('Introduction').settings.mode).toBe(checked ? 'book' : 'lesson');
+        expect(storedItem('Notes').settings.mode).toBe(checked ? 'book' : 'solve');
+        expect(storedItem('Preface').settings.mode).toBe(checked ? 'book' : 'read');
+        expect(storedItem('Example').settings.mode).toBe('lesson');
+        expect(storedItem('Exercise').settings.mode).toBe('read');
+    });
+
+    it('uses the mode select alone for a new empty board or position', async () => {
+        await openPage();
+        const dialog = await upload('pages.pgn', study);
+        expect(dialog.getByRole('checkbox', { name: textPageLabel })).toBeChecked();
+        fireEvent.click(dialog.getByRole('tab', { name: 'Position (FEN)' }));
+        fireEvent.change(dialog.getByRole('textbox', { name: 'FEN' }), {
+            target: { value: '7k/6pp/8/8/8/8/6PP/4R1K1 w - - 0 1' },
+        });
+        expect(dialog.queryByRole('checkbox', { name: textPageLabel })).toBeNull();
+        fireEvent.click(dialog.getByRole('tab', { name: 'Empty board' }));
+        expect(dialog.queryByRole('checkbox', { name: textPageLabel })).toBeNull();
+        choose(dialog.getByRole('combobox', { name: 'Mode' }), 'Lesson');
+        fireEvent.click(dialog.getByRole('button', { name: 'Add 1 chapter' }));
+        await done();
+        expect(stored().sections.at(-1)?.items.at(-1)?.settings.mode).toBe('lesson');
+    });
+
     it('adds the preface, a commented heading and a trailing empty section from a file', async () => {
         await openPage();
         const dialog = await upload('example.pgn', study);
         expect(dialog.getByRole('checkbox', { name: splitLabel })).toBeChecked();
+        expect(dialog.getByRole('checkbox', { name: textPageLabel })).toHaveAccessibleDescription(
+            /1 chapter has no moves/,
+        );
         expect(dialog.getByRole('textbox', { name: 'Section name' })).toHaveValue('My study');
         fireEvent.click(dialog.getByRole('button', { name: 'Add 3 chapters' }));
         await done();
@@ -815,12 +920,16 @@ describe('CourseManagePage', () => {
             ['Exercises', []],
         ]);
         expect(added[1].items[0].pgn).toContain('{ Start here. }');
+        expect(added[1].items[0].settings.mode).toBe('book');
     });
 
     it('keeps all games together when grouping is unchecked', async () => {
         await openPage();
         const dialog = await upload('fallback.PGN', study.replace('[StudyName "My study"]', ''));
         fireEvent.click(dialog.getByRole('checkbox', { name: splitLabel }));
+        expect(dialog.getByRole('checkbox', { name: textPageLabel })).toHaveAccessibleDescription(
+            /2 chapters have no moves/,
+        );
         choose(dialog.getByRole('combobox', { name: 'Add to' }), 'A new section');
         expect(dialog.getByRole('textbox', { name: 'Section name' })).toHaveValue('fallback');
         fireEvent.click(dialog.getByRole('button', { name: 'Add 4 chapters' }));
@@ -836,10 +945,12 @@ describe('CourseManagePage', () => {
         await openPage();
         const dialog = await upload('games.pgn', '1. e4 *');
         expect(dialog.queryByRole('checkbox', { name: splitLabel })).toBeNull();
+        expect(dialog.queryByRole('checkbox', { name: textPageLabel })).toBeNull();
         fireEvent.change(dialog.getByTestId('add-file'), {
             target: { files: [new File(['[ChapterName "Only heading"]\n\n*'], 'other.pgn')] },
         });
         expect(await dialog.findByRole('checkbox', { name: splitLabel })).toBeChecked();
+        expect(dialog.queryByRole('checkbox', { name: textPageLabel })).toBeNull();
         fireEvent.click(dialog.getByRole('button', { name: 'Add 1 section' }));
         await done();
         expect(stored().sections.at(-1)).toMatchObject({ name: 'Only heading', items: [] });
@@ -850,7 +961,7 @@ describe('CourseManagePage', () => {
         const content = [1, 2, 3, 4]
             .map(
                 (i) =>
-                    `[ChapterName "Heading ${i}"]\n\n*\n\n[ChapterName "Game ${i}"]\n\n1. e4 { ${'x'.repeat(i * 90_000)} } *`,
+                    `[ChapterName "Heading ${i}"]\n[ChapterMode "gamebook"]\n\n{ Intro. } *\n\n[ChapterName "Game ${i}"]\n\n1. e4 { ${'x'.repeat(i * 90_000)} } *`,
             )
             .join('\n\n');
         const writes = mocks.server.writes;
@@ -869,18 +980,21 @@ describe('CourseManagePage', () => {
             name,
             headings: readCourse(serverCourse({ type: REF.type, id }))
                 .sections.filter((section) => section.name.startsWith('Heading'))
-                .map((section) => [section.name, section.items.map((item) => item.title)]),
+                .map(({ name, items }) => {
+                    expect(items.map((item) => item.settings.mode)).toEqual(['book', 'inherit']);
+                    return [name, ...items.map((item) => item.title)];
+                }),
         }));
         expect(sections.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
             {
                 name: 'Polgar mates',
                 headings: [
-                    ['Heading 1', ['Game 1']],
-                    ['Heading 2', ['Game 2']],
+                    ['Heading 1', 'Heading 1', 'Game 1'],
+                    ['Heading 2', 'Heading 2', 'Game 2'],
                 ],
             },
-            { name: 'Polgar mates (2)', headings: [['Heading 3', ['Game 3']]] },
-            { name: 'Polgar mates (3)', headings: [['Heading 4', ['Game 4']]] },
+            { name: 'Polgar mates (2)', headings: [['Heading 3', 'Heading 3', 'Game 3']] },
+            { name: 'Polgar mates (3)', headings: [['Heading 4', 'Heading 4', 'Game 4']] },
         ]);
     });
 
@@ -991,9 +1105,9 @@ describe('CourseManagePage', () => {
         await openPage();
         const field = screen.getByRole('combobox', { name: 'Chapters open in' });
         expect(field).toHaveTextContent('Automatic');
-        expect(screen.getByText(/Read for games and Solve for positions/)).toBeTruthy();
-        choose(field, 'Lesson');
-        expect(field).toHaveTextContent('Lesson');
+        expect(screen.getByText(/Read for games.*Solve for positions/)).toBeTruthy();
+        choose(field, 'Book');
+        expect(field).toHaveTextContent('Book');
         choose(field, 'Automatic');
         await done();
         expect(stored().settings.defaultMode).toBeUndefined();
@@ -1018,15 +1132,18 @@ describe('CourseManagePage', () => {
             }
             const modes = () => screen.getByRole('group', { name: 'Modes students can choose' });
             const checkbox = (name: string) => within(modes()).getByRole('checkbox', { name });
+            const modeSwitch = () =>
+                screen.getByRole('switch', { name: 'Students can switch modes' });
             const exportSwitch = () =>
                 screen.getByRole('switch', { name: 'Students may export and copy the PGN' });
             await openPage(ref);
+            expect(modeSwitch()).toBeChecked();
             expect(checkbox('Read')).toBeChecked();
             expect(checkbox('Solve')).toBeChecked();
             expect(checkbox('Book')).not.toBeChecked();
             expect(exportSwitch()).not.toBeChecked();
             expect(modes()).toHaveAccessibleDescription(
-                'Students can switch between Read and practice in every chapter.',
+                'Students can choose Read or practice alongside the chapter’s own mode.',
             );
             expect(exportSwitch()).toHaveAccessibleDescription(
                 'The Reader hides PGN export and copy tools from students.',
@@ -1040,7 +1157,7 @@ describe('CourseManagePage', () => {
             await openPage(ref);
             expect(checkbox('Book')).toBeChecked();
             expect(modes()).toHaveAccessibleDescription(
-                'Book shows the full line in every chapter, including practice solutions. In a task, students can mark a chapter Done from Book without attempting it.',
+                'Students can choose the checked modes alongside the chapter’s own mode. Book shows practice solutions and lets students mark a task chapter Done without attempting it.',
             );
             fireEvent.click(checkbox('Book'));
             fireEvent.click(checkbox('Read'));
@@ -1055,7 +1172,7 @@ describe('CourseManagePage', () => {
             expect(checkbox('Solve')).toBeChecked();
             expect(exportSwitch()).toBeChecked();
             expect(modes()).toHaveAccessibleDescription(
-                'Students can switch to Solve from a Read chapter. Practice chapters stay in their own mode.',
+                'Students can switch to Solve from a Read or Book chapter.',
             );
             expect(exportSwitch()).toHaveAccessibleDescription(
                 'Students can export and copy chapter PGNs in the Reader.',
@@ -1070,22 +1187,30 @@ describe('CourseManagePage', () => {
 
             cleanup();
             await openPage(ref);
+            expect(modes()).toHaveAccessibleDescription('Every chapter stays in its own mode.');
+            expect(modeSwitch()).not.toBeChecked();
+            expect(within(modes()).queryAllByRole('checkbox')).toHaveLength(0);
+            fireEvent.click(modeSwitch());
+            expect(checkbox('Read')).toBeChecked();
+            expect(checkbox('Solve')).toBeChecked();
+            fireEvent.click(checkbox('Solve'));
             expect(modes()).toHaveAccessibleDescription(
-                'Students see only the chapter’s own mode.',
-            );
-            expect(checkbox('Read')).not.toBeChecked();
-            expect(checkbox('Solve')).not.toBeChecked();
-            fireEvent.click(checkbox('Read'));
-            expect(modes()).toHaveAccessibleDescription(
-                'Students can switch to Read from a practice chapter. Read chapters stay in Read.',
+                'Students can switch to Read from a practice or Book chapter.',
             );
             fireEvent.click(checkbox('Solve'));
             expect(modes()).toHaveAccessibleDescription(
-                'Students can switch between Read and practice in every chapter.',
+                'Students can choose Read or practice alongside the chapter’s own mode.',
             );
             mocks.push.mockClear();
             await done();
             expect(serverCourse(ref)).not.toHaveProperty('offeredModes');
+
+            cleanup();
+            await openPage(ref);
+            fireEvent.click(modeSwitch());
+            mocks.push.mockClear();
+            await done();
+            expect(serverCourse(ref).offeredModes).toEqual([]);
         },
     );
 

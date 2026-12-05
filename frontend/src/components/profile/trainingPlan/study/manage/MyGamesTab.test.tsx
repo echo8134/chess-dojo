@@ -213,6 +213,24 @@ describe('Add chapters from My Games', () => {
         cleanup();
     });
 
+    it('takes the selected mode when copying an empty page from My Games', async () => {
+        mocks.tree.pgns.set('g1', '[StudyTitle "Notes"]\n\n{Intro.} *');
+        const dialog = await openTab();
+        fireEvent.click(dialog.getByRole('checkbox', { name: 'Anand vs Carlsen' }));
+        const add = await dialog.findByRole('button', { name: 'Add 1 chapter' });
+        expect(
+            dialog.queryByRole('checkbox', { name: 'Chapters without moves are text pages' }),
+        ).toBeNull();
+        fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Mode' }));
+        fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Read' }));
+        fireEvent.click(add);
+        await done();
+        const course = mocks.server.stored(REF.type, REF.id);
+        expect(course && readCourse(course).sections.at(-1)?.items.at(-1)?.settings.mode).toBe(
+            'read',
+        );
+    });
+
     it('includes the current paste in the leave and reload warnings until cancelled', async () => {
         const dialog = await openTab();
         fireEvent.click(dialog.getByRole('tab', { name: 'Paste PGN' }));

@@ -26,7 +26,14 @@ import {
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { ReactNode, use, useRef } from 'react';
-import { availableStudyModes, chapterOf, neighbours, StudyBook, StudyItem } from './book';
+import {
+    availableStudyModes,
+    chapterOf,
+    neighbours,
+    StudyBook,
+    StudyItem,
+    studyModeSlot,
+} from './book';
 import { LessonCard, LessonControls } from './LessonCard';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
@@ -117,10 +124,10 @@ export function StudyPanel({
         : isLesson
           ? t('lesson.modeSwitch')
           : t('solve.modeSwitch');
-    const options = modes.map((choice): { value: StudyMode['kind']; label: string } => ({
-        value: choice === 'solve' ? practiceMode : choice,
-        label: labels[choice],
-    }));
+    const choices = ['read', practiceMode, 'book'] as const;
+    const options = choices
+        .filter((kind) => modes.includes(studyModeSlot[kind]))
+        .map((value) => ({ value, label: labels[studyModeSlot[value]] }));
     const showCopy =
         !modes.includes('read') &&
         practiceExport &&

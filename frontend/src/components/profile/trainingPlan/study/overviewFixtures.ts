@@ -79,7 +79,7 @@ function polgarPart(id: string, from: number, to: number): Course {
                     description: '',
                     postscript: '',
                     videoUrls: [],
-                    pgns: [`[Event "Problem ${from + i}"]\n\n*`],
+                    pgns: [`[Event "Problem ${from + i}"]\n\n1. e4 e5 *`],
                     coach: '',
                     positions: [],
                     boardOrientation: 'white',
@@ -183,7 +183,7 @@ export function user(overrides: Partial<User>): User {
 }
 
 const PGN = (n: number) =>
-    `[Event "Game ${n}"]\n[White "W${n}"]\n[Black "B${n}"]\n[Result "*"]\n\n*`;
+    `[Event "Game ${n}"]\n[White "W${n}"]\n[Black "B${n}"]\n[Result "*"]\n\n1. d4 d5 *`;
 export const cohortCourse = {
     type: CourseType.Study,
     id: 'study-master-games-1500-1600',

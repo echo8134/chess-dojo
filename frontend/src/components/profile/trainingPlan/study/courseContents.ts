@@ -1,6 +1,6 @@
 import { Header } from '@jackstenglein/chess';
 import type { StudyBook, StudyChapter, StudyItem } from './book';
-import { ITEM_MODES, resolvePlan } from './courseEditor';
+import { automaticMode, ITEM_MODES } from './courseEditor';
 import type { StudyReady, StudySessionState } from './useStudy';
 
 export type ContentsStudy = Pick<
@@ -125,9 +125,7 @@ export function chapterDetail(
 
 export function modeException(item: StudyItem, defaultMode?: string) {
     if (item.kind === 'own') return;
-    // Older courses use the reader’s position-dependent default until an author sets a mode.
-    const normal =
-        ITEM_MODES.find((mode) => mode === defaultMode) ??
-        resolvePlan(item.pgn.replace(/^\[StudyMode\s+"[^"]*"\][ \t]*\r?\n?/im, ''), {}).mode;
+    // Older courses use the reader’s automatic plan until an author sets a mode.
+    const normal = ITEM_MODES.find((mode) => mode === defaultMode) ?? automaticMode(item.pgn);
     return item.plan.mode !== normal ? item.plan.mode : undefined;
 }

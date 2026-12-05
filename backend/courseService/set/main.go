@@ -34,7 +34,7 @@ const memberTextLimit = 100
 
 var (
 	readerCourseKinds  = []string{"", "games", "opening", "middlegame", "endgame", "tactics", "lesson"}
-	memberCourseModes  = []string{"", "read", "solve", "memorize", "lesson"}
+	memberCourseModes  = []string{"", "read", "solve", "memorize", "lesson", "book"}
 	offeredCourseModes = []string{"read", "solve", "book"}
 	boardOrientations  = []string{"", "white", "black"}
 
@@ -385,7 +385,7 @@ func checkMemberCourse(course *database.Course) error {
 		return err
 	}
 	if !slices.Contains(memberCourseModes, course.DefaultMode) {
-		return invalidField("defaultMode", "must be empty or one of read, solve, memorize, lesson")
+		return invalidField("defaultMode", "must be empty or one of read, solve, memorize, lesson, book")
 	}
 	for i, chapter := range course.Chapters {
 		field := fmt.Sprintf("chapters[%d]", i)

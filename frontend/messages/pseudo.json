@@ -4950,12 +4950,13 @@
                 "automaticHelper": "[T] Read for games and Solve for positions.",
                 "defaultModeHelper": "[T] A chapter can set its own mode.",
                 "offeredModes": "[T] Modes students can choose",
+                "studentsCanSwitchModes": "[T] Students can switch modes",
                 "offeredModesHelp": {
-                    "withBook": "[T] Book shows the full line in every chapter, including practice solutions. In a task, students can mark a chapter Done from Book without attempting it.",
-                    "both": "[T] Students can switch between Read and practice in every chapter.",
-                    "read": "[T] Students can switch to Read from a practice chapter. Read chapters stay in Read.",
-                    "solve": "[T] Students can switch to Solve from a Read chapter. Practice chapters stay in their own mode.",
-                    "own": "[T] Students see only the chapter’s own mode."
+                    "withBook": "[T] Students can choose the checked modes alongside the chapter’s own mode. Book shows practice solutions and lets students mark a task chapter Done without attempting it.",
+                    "both": "[T] Students can choose Read or practice alongside the chapter’s own mode.",
+                    "read": "[T] Students can switch to Read from a practice or Book chapter.",
+                    "solve": "[T] Students can switch to Solve from a Read or Book chapter.",
+                    "own": "[T] Every chapter stays in its own mode."
                 },
                 "allowExport": "[T] Students may export and copy the PGN",
                 "exportEnabled": "[T] Students can export and copy chapter PGNs in the Reader.",
@@ -4993,6 +4994,8 @@
                 "eachGame": "[T] Each game becomes a chapter.",
                 "noFile": "[T] No file chosen",
                 "startSections": "[T] Start a new section at each game without moves",
+                "emptyPagesAsBook": "[T] Chapters without moves are text pages",
+                "emptyPagesHelp": "[T] {count, plural, one {# chapter has no moves. With this option on, it opens in Book.} other {# chapters have no moves. With this option on, they open in Book.}} You can change each chapter’s mode in the chapter list.",
                 "addSections": "[T] {count, plural, =1 {Add # section} other {Add # sections}}",
                 "splitPreview": "[T] These chapters exceed the {limit} course limit. They will be imported into these courses, in order.",
                 "part": "[T] {name} · {count, plural, =1 {# chapter} other {# chapters}}",

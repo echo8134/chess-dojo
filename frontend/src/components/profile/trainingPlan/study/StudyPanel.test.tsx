@@ -4,7 +4,7 @@ import { Requirement } from '@/database/requirement';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StudyBook, StudyItem } from './book';
+import { CanonicalItem, StudyBook } from './book';
 import { ItemId } from './courseEditor';
 import { StudyPanel, StudyPanelProps } from './StudyPanel';
 import { StudySessionState } from './useStudy';
@@ -13,7 +13,7 @@ vi.mock('@/board/pgn/pgnText/PgnText', () => ({
     UnderboardPgnText: () => <div data-testid='pgn-text' />,
 }));
 
-const item = (key: string, name: string): StudyItem => ({
+const item = (key: string, name: string): CanonicalItem => ({
     kind: 'canonical',
     key,
     id: key as ItemId,
@@ -94,6 +94,30 @@ function renderPanel(overrides: Partial<StudyPanelProps> = {}, timerValue = time
 }
 
 afterEach(cleanup);
+
+describe('chapter mode choices', () => {
+    const chapter: CanonicalItem = {
+        ...first,
+        pgn: '[StudyMode "book"]\n\n{Introduction} *',
+        plan: { mode: 'book', side: 'white' },
+    };
+
+    it('offers the authored Book alongside the course defaults for a chapter without moves', () => {
+        renderPanel({ current: chapter, bookContent: <p>Chapter</p>, status: undefined });
+        expect(screen.getByTestId('study-mode-book')).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId('study-mode-read')).toBeVisible();
+        expect(screen.getByTestId('study-mode-solve')).toBeVisible();
+    });
+
+    it('hides the switch for a Book chapter without moves when the course switch is off', () => {
+        renderPanel({
+            current: { ...chapter, offeredModes: [] },
+            bookContent: <p>Chapter</p>,
+            status: undefined,
+        });
+        expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+    });
+});
 
 describe('StudyPanel and the Next arrow', () => {
     const third = item('k3', 'Problem 9');

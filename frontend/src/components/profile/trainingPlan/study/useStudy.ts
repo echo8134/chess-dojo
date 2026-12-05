@@ -34,9 +34,10 @@ import {
     sliceBook,
     StudyBook,
     StudyItem,
+    studyModeSlot,
 } from './book';
 import { copyHeaders, exportAllowed, findCopies, studyStamp } from './copies';
-import { courseStore, ItemPlan, ItemView, resolvePlan } from './courseEditor';
+import { courseStore, ItemView, resolvePlan } from './courseEditor';
 import {
     bookMapping,
     BookMapping,
@@ -137,12 +138,13 @@ export interface StudyReady {
     current: StudyItem;
     /** Returns false while the current item has unsaved edits. */
     select: (item: StudyItem) => boolean;
+    canLeaveBoard: () => boolean;
     /** Selected before a saved copy loads, so chapter navigation can keep Book in fullscreen. */
     bookMode: boolean;
     /** Book applies to this course. Read and practice apply to the selected item. */
     setMode: (item: StudyItem, kind: StudyMode['kind']) => boolean;
     /** Returns from the course editor to the saved chapter in the reader. */
-    showSavedChapter: (item: ItemView) => void;
+    showSavedChapter: (item?: ItemView) => void;
     workedOn: Set<string>;
     /** True from the first edit of a canonical game until its copy holds every edit. */
     pendingEdits: boolean;
@@ -296,6 +298,10 @@ export function useStudy(
         boardUnsavedRef.current = unsaved;
         setBoardUnsaved(unsaved);
     }, []);
+    const canLeaveBoard = useCallback(
+        () => !pendingEditsRef.current && !boardUnsavedRef.current,
+        [],
+    );
     const hasLocalWork = pendingEdits || boardUnsaved || editorDirty;
     // Timer and progress updates rebuild the API object. Read it through a ref so those
     // updates do not reload the book.
@@ -778,14 +784,14 @@ export function useStudy(
             if (item.key === currentRef.current?.key) {
                 return true;
             }
-            if (pendingEditsRef.current || boardUnsavedRef.current) {
+            if (!canLeaveBoard()) {
                 return false;
             }
             applySelection(item);
             updateSearchParams({ item: item.key });
             return true;
         },
-        [applySelection, updateSearchParams],
+        [applySelection, updateSearchParams, canLeaveBoard],
     );
 
     // Follow browser history changes unless edits are pending. Selection updates state before
@@ -1049,33 +1055,54 @@ export function useStudy(
         });
     }, [enqueue, foreign, switchHere, user, requirements, readProgress]);
 
+    const clearItemMode = useCallback((key: string) => {
+        setOverrides((previous) => {
+            if (!previous.has(key)) return previous;
+            const next = new Map(previous);
+            next.delete(key);
+            return next;
+        });
+    }, []);
+
     const setMode = useCallback(
         (item: StudyItem, kind: StudyMode['kind']) => {
-            if (pendingEditsRef.current || boardUnsavedRef.current) {
+            if (!canLeaveBoard()) {
                 return false;
             }
+            const slot = studyModeSlot[kind];
+            const ownMode = item.kind === 'canonical' && slot === studyModeSlot[item.plan.mode];
             const course = book && chapterOf(book, item)?.course;
-            if (course) {
+            if (course && item.kind === 'canonical') {
                 const key = `${course.type}/${course.id}`;
+                const choseBook =
+                    kind === 'book' && !ownMode && item.offeredModes?.includes('book');
                 setBookCourses((previous) => {
                     const selected = new Set(previous);
-                    if (kind === 'book') selected.add(key);
+                    if (choseBook) selected.add(key);
                     else selected.delete(key);
                     return selected;
                 });
             }
-            if (kind !== 'book') setOverrides((prev) => new Map(prev).set(item.key, kind));
+            if (ownMode || !availableStudyModes(item).includes(slot)) clearItemMode(item.key);
+            else if (kind !== 'book')
+                setOverrides((previous) => new Map(previous).set(item.key, kind));
             return true;
         },
-        [book],
+        [book, canLeaveBoard, clearItemMode],
     );
 
-    const showSavedChapter = (item: ItemView) => {
-        if (current?.kind !== 'canonical' || current.key !== item.key) return;
-        // A personal copy keeps its own annotations across an editor visit.
-        if (!copyGame && !savedKey) chessRef.current = null;
-        setCurrent({ ...current, name: item.title, pgn: item.pgn, plan: item.plan });
-        setMode(current, 'read');
+    const showSavedChapter = (item?: ItemView) => {
+        if (current?.kind !== 'canonical' || (item && current.key !== item.key)) return;
+        let chapter = current;
+        if (item) {
+            // A personal copy keeps its own annotations across an editor visit.
+            if (!copyGame && !savedKey) chessRef.current = null;
+            chapter = { ...current, name: item.title, pgn: item.pgn, plan: item.plan };
+            setCurrent(chapter);
+        }
+        // Preview an authored Book without changing how the member reads other chapters.
+        if (chapter.plan.mode === 'book') clearItemMode(chapter.key);
+        else setMode(chapter, 'read');
     };
 
     const workedOn = useMemo(() => new Set(copies?.keys() ?? []), [copies]);
@@ -1114,25 +1141,24 @@ export function useStudy(
             ? 'book'
             : current && overrides.get(current.key);
     const override =
-        current &&
-        choice &&
-        availableStudyModes(current).includes(choice === 'lesson' ? 'solve' : choice)
+        current && choice && availableStudyModes(current).includes(studyModeSlot[choice])
             ? choice
             : undefined;
+    const plan = useMemo(() => {
+        if (current?.kind === 'canonical') return current.plan;
+        if (current && loadedGame?.key === current.key) {
+            const { game } = loadedGame;
+            return resolvePlan(game.pgn, { orientation: game.orientation ?? 'white' });
+        }
+    }, [current, loadedGame]);
+    const mode = plan && resolveMode(planMode(plan), override);
     const board = useMemo<StudyBoard | undefined>(() => {
-        if (view === 'contents' || !current) return undefined;
-        const modeFor = (plan: ItemPlan) => resolveMode(planMode(plan), override);
+        if (view === 'contents' || !current || !plan || !mode) return undefined;
         // applySelection clears chessRef when the item changes, so chessRef holds this item's game.
         const latest = (pgn: string) => () => chessRef.current?.renderPgn() ?? pgn;
         if (savedKey) {
             if (loadedGame?.key !== current.key) return undefined;
             const game = loadedGame.game;
-            // A working copy supplies the member's moves and notes, never the plan.
-            const plan =
-                current.kind === 'canonical'
-                    ? current.plan
-                    : resolvePlan(game.pgn, { orientation: game.orientation ?? 'white' });
-            const mode = modeFor(plan);
             return {
                 key: `${current.key}:${mode.kind}`,
                 pgn: game.pgn,
@@ -1161,14 +1187,13 @@ export function useStudy(
                   setHasUnsavedGameChanges: onBoardUnsaved,
               }
             : { isOwner: true, unsaved: true, silentUnsaved: true };
-        const mode = modeFor(current.plan);
         return {
             key: `${current.key}:${mode.kind}`,
             pgn: current.pgn,
             latestPgn: latest(current.pgn),
             mode,
-            isLesson: current.plan.mode === 'lesson',
-            orientation: current.plan.side,
+            isLesson: plan.mode === 'lesson',
+            orientation: plan.side,
             context,
             disableExport: !mayExportCourse,
         };
@@ -1178,7 +1203,8 @@ export function useStudy(
         savedKey,
         loadedGame,
         copyGame,
-        override,
+        mode,
+        plan,
         mayExportCourse,
         onUpdateGame,
         onBoardUnsaved,
@@ -1243,7 +1269,8 @@ export function useStudy(
         book,
         current,
         select,
-        bookMode: override === 'book',
+        canLeaveBoard,
+        bookMode: mode?.kind === 'book',
         setMode,
         showSavedChapter,
         workedOn,
