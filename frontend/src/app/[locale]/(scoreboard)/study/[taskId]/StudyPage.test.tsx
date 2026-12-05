@@ -302,7 +302,10 @@ function readyOn(
                 pgn: lesson?.pgn ?? copyPgn ?? '',
                 latestPgn: () => lesson?.pgn ?? copyPgn ?? '',
                 mode,
-                isLesson: initialMode.kind === 'lesson',
+                chapterMode:
+                    initialMode.kind === 'solve' && initialMode.playBothSides
+                        ? 'memorize'
+                        : initialMode.kind,
                 orientation: lesson?.side ?? 'white',
                 context: copyPgn ? { game: { id: 'personal-copy' } } : {},
                 disableExport: !options.exportAllowed,

@@ -24,7 +24,7 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 import { ReactNode, use, useRef } from 'react';
 import {
     availableStudyModes,
@@ -34,6 +34,7 @@ import {
     StudyItem,
     studyModeSlot,
 } from './book';
+import type { ItemMode } from './courseEditor';
 import { LessonCard, LessonControls } from './LessonCard';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
@@ -66,7 +67,7 @@ export interface StudyPanelProps {
     status?: PracticeStatus;
     bookContent?: ReactNode;
     bookControls?: ReactNode;
-    isLesson?: boolean;
+    chapterMode?: ItemMode;
     solveReview?: SolveReview;
     practiceExport?: { getPgn: () => string; beforeFinish: boolean };
     /** The last silent mark. Absent in browse mode. */
@@ -90,7 +91,7 @@ export function StudyPanel({
     status,
     bookContent,
     bookControls,
-    isLesson,
+    chapterMode = current.kind === 'canonical' ? current.plan.mode : undefined,
     solveReview,
     practiceExport,
     mark,
@@ -99,14 +100,16 @@ export function StudyPanel({
     onSetMode,
 }: StudyPanelProps) {
     const t = useTranslations('study');
+    const format = useFormatter();
     const chapter = chapterOf(book, current);
     const { prev, next } = neighbours(book, current, session?.done);
     const modes = availableStudyModes(current);
-    const practiceMode = isLesson ? 'lesson' : 'solve';
+    const practice = chapterMode === 'lesson' || chapterMode === 'memorize' ? chapterMode : 'solve';
+    const practiceMode = practice === 'lesson' ? 'lesson' : 'solve';
     const mode = status ? practiceMode : bookContent ? 'book' : 'read';
     const labels = {
         read: t('solve.read'),
-        solve: isLesson ? t('manage.modes.lesson') : t('solve.solve'),
+        solve: practice === 'solve' ? t('solve.solve') : t(`manage.modes.${practice}`),
         book: t('manage.modes.book'),
     };
     const onNext = next ? () => onSelect(next) : undefined;
@@ -119,15 +122,16 @@ export function StudyPanel({
     const portal = () =>
         footer.current?.closest<HTMLElement>(':fullscreen, dialog:modal') ?? document.body;
     const markLabel = t(undo ? 'session.undo' : isDone ? 'session.completed' : 'session.done');
-    const modeLabel = modes.includes('book')
-        ? t('bookView.modeSwitch')
-        : isLesson
-          ? t('lesson.modeSwitch')
-          : t('solve.modeSwitch');
     const choices = ['read', practiceMode, 'book'] as const;
     const options = choices
         .filter((kind) => modes.includes(studyModeSlot[kind]))
         .map((value) => ({ value, label: labels[studyModeSlot[value]] }));
+    const modeLabel = modes.includes('book')
+        ? format.list(
+              options.map(({ label }) => label),
+              { type: 'disjunction' },
+          )
+        : t(`${practice}.modeSwitch`);
     const showCopy =
         !modes.includes('read') &&
         practiceExport &&
@@ -235,6 +239,7 @@ export function StudyPanel({
                     />
                 ) : status ? (
                     <SolveCard
+                        memorize={practice === 'memorize'}
                         status={status}
                         review={solveReview ?? { kind: 'read', open: () => onSetMode('read') }}
                     />

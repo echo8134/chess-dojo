@@ -393,7 +393,7 @@ function StudyReadyView({
         hasCopy: hasCopy && !preview,
         onOpenCopy: preview ? () => setSavedPreview(undefined) : undefined,
         isDone,
-        isLesson: board?.isLesson,
+        chapterMode: board?.chapterMode,
         mark: session && { canUndo: session.canUndo, saving: markRequest.isLoading(), onUndo },
         onMarkDone,
         onSelect: (item) => void onSelect(item),

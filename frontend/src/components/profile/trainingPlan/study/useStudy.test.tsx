@@ -1404,7 +1404,7 @@ describe('useStudy: the plan of a course item', () => {
         act(() => {
             study().setMode(study().current, 'read');
         });
-        expect(study().board).toMatchObject({ key: `${KEY_A}:read`, isLesson: true });
+        expect(study().board).toMatchObject({ key: `${KEY_A}:read`, chapterMode: 'lesson' });
         act(() => {
             study().setMode(study().current, 'lesson');
         });
@@ -1495,6 +1495,18 @@ describe("useStudy: the plan of a member's own game", () => {
         const { study } = await ready(null, FOLDER_SOURCE);
         await waitFor(() => expect(study().board).toBeDefined());
         expect(study().board).toMatchObject({ mode: { kind: 'read' }, orientation: 'white' });
+    });
+
+    it('keeps the Memorize choice when reading a game from the member’s folder', async () => {
+        serveFolder({ pgn: '[StudyMode "memorize"]\n\n1. e4 e5 *' });
+        const { study } = await ready(null, FOLDER_SOURCE);
+        await waitFor(() =>
+            expect(study().board?.mode).toEqual({ kind: 'solve', playBothSides: true }),
+        );
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        expect(study().board).toMatchObject({ mode: { kind: 'read' }, chapterMode: 'memorize' });
     });
 
     it('opens a position as solve from its own PGN', async () => {

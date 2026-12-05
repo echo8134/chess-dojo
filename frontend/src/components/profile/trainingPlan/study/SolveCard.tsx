@@ -8,13 +8,15 @@ export type SolveReview =
     { kind: 'read'; open: () => void } | { kind: 'inline'; pgn: string; giveUp: () => void };
 
 export interface SolveCardProps {
+    memorize: boolean;
     status: SolveStatus;
     review: SolveReview;
 }
 
 /** The feedback beside the solve board: what to do, how the last move went, and when the line is solved. */
-export function SolveCard({ status, review }: SolveCardProps) {
+export function SolveCard({ memorize, status, review }: SolveCardProps) {
     const t = useTranslations('study.solve');
+    const prompt = useTranslations(memorize ? 'study.memorize' : 'study.solve');
 
     const [line, setLine] = useState<string>();
     const toMoveLabel = (toMove: 'white' | 'black') => (
@@ -60,7 +62,7 @@ export function SolveCard({ status, review }: SolveCardProps) {
                 <>
                     {toMoveLabel(status.toMove)}
                     <Typography variant='body2' sx={{ color: 'text.secondary' }}>
-                        {review.kind === 'inline' ? t('restrictedPrompt') : t('prompt')}
+                        {prompt(review.kind === 'inline' ? 'restrictedPrompt' : 'prompt')}
                     </Typography>
                 </>
             )}

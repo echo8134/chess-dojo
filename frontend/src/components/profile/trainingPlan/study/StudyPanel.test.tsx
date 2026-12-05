@@ -102,6 +102,27 @@ describe('chapter mode choices', () => {
         plan: { mode: 'book', side: 'white' },
     };
 
+    it.each([
+        ['memorize', 'Memorize', 'Read or memorize', 'solve'],
+        ['lesson', 'Lesson', 'Read or play the lesson', 'lesson'],
+        ['solve', 'Solve', 'Read or solve', 'solve'],
+        ['read', 'Solve', 'Read or solve', 'solve'],
+        ['book', 'Solve', 'Read, Solve, or Book', 'solve'],
+    ] as const)(
+        'names the practice choice for a %s chapter while browsing',
+        (mode, label, name, choice) => {
+            const { props } = renderPanel({
+                current: { ...first, plan: { mode, side: 'white' } },
+                status: undefined,
+            });
+            const group = screen.getByRole('group', { name });
+            const button = within(group).getByRole('button', { name: label });
+            expect(button).toBeVisible();
+            fireEvent.click(button);
+            expect(props.onSetMode).toHaveBeenCalledWith(choice);
+        },
+    );
+
     it('offers the authored Book alongside the course defaults for a chapter without moves', () => {
         renderPanel({ current: chapter, bookContent: <p>Chapter</p>, status: undefined });
         expect(screen.getByTestId('study-mode-book')).toHaveAttribute('aria-pressed', 'true');
@@ -153,6 +174,33 @@ describe('StudyPanel and the Next arrow', () => {
 });
 
 describe('StudyPanel in solve mode', () => {
+    it.each([
+        [
+            'memorize',
+            'Play the whole game from memory. You enter the moves of both sides.',
+            'Play the game from memory or give up to see the moves.',
+        ],
+        [
+            'solve',
+            'Find the mate and play it on the board. The moves stay hidden until you solve it.',
+            'Solve the position or give up to see the solution.',
+        ],
+    ] as const)(
+        'shows the %s instructions for each way of reviewing the line',
+        (mode, prompt, restricted) => {
+            const current: CanonicalItem = { ...first, plan: { mode, side: 'white' } };
+            const { rerender } = renderPanel({ current });
+            const card = within(screen.getByTestId('study-solve-card'));
+            expect(card.getByText(prompt)).toBeVisible();
+            rerender({
+                current: { ...current, offeredModes: [] },
+                solveReview: { kind: 'inline', pgn: '1. e4 e5 *', giveUp: vi.fn() },
+            });
+            expect(card.getByText(restricted)).toBeVisible();
+            expect(card.getByRole('button', { name: 'Give up' })).toBeVisible();
+        },
+    );
+
     it('shows the side to move and Show solution instead of the move list, with Done off', () => {
         const { props } = renderPanel();
         expect(screen.getByText('White to move')).toBeVisible();

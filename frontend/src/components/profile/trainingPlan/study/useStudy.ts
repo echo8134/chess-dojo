@@ -37,7 +37,7 @@ import {
     studyModeSlot,
 } from './book';
 import { copyHeaders, exportAllowed, findCopies, studyStamp } from './copies';
-import { courseStore, ItemView, resolvePlan } from './courseEditor';
+import { courseStore, type ItemMode, ItemView, resolvePlan } from './courseEditor';
 import {
     bookMapping,
     BookMapping,
@@ -168,8 +168,8 @@ export interface StudyBoard {
      */
     latestPgn: () => string;
     mode: StudyMode;
-    /** A lesson keeps the Read / Lesson switch when the reader selects Read. */
-    isLesson: boolean;
+    /** The chapter's mode before the reader selects another view. */
+    chapterMode: ItemMode;
     orientation: 'white' | 'black';
     context: GameContextType;
     disableExport: boolean;
@@ -1164,7 +1164,7 @@ export function useStudy(
                 pgn: game.pgn,
                 latestPgn: latest(game.pgn),
                 mode,
-                isLesson: plan.mode === 'lesson',
+                chapterMode: plan.mode,
                 orientation: plan.side,
                 context: {
                     game,
@@ -1192,7 +1192,7 @@ export function useStudy(
             pgn: current.pgn,
             latestPgn: latest(current.pgn),
             mode,
-            isLesson: plan.mode === 'lesson',
+            chapterMode: plan.mode,
             orientation: plan.side,
             context,
             disableExport: !mayExportCourse,

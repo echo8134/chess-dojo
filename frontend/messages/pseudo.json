@@ -4673,7 +4673,6 @@
             "screen": "[T] Full screen",
             "exitScreen": "[T] Exit full screen",
             "screenFailed": "[T] Could not change full screen. Please try again.",
-            "modeSwitch": "[T] Chapter view",
             "board": "[T] Position",
             "close": "[T] Hide board",
             "locate": "[T] Show move in text",
@@ -5125,6 +5124,11 @@
             "savingBody": "[T] Your edits are still being saved. Try again in a moment.",
             "unsavedBody": "[T] Your edits could not be saved yet. Make another edit to retry, or reload the page to discard them.",
             "targetReached": "[T] Target reached: {total} {unit}"
+        },
+        "memorize": {
+            "modeSwitch": "[T] Read or memorize",
+            "prompt": "[T] Play the whole game from memory. You enter the moves of both sides.",
+            "restrictedPrompt": "[T] Play the game from memory or give up to see the moves."
         },
         "lesson": {
             "modeSwitch": "[T] Read or play the lesson",
