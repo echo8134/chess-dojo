@@ -4,11 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
+	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/request"
+	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbattribute"
 	"github.com/google/go-cmp/cmp"
@@ -435,5 +442,69 @@ func TestEmptyNestedCourseListsRoundTripAsNil(t *testing.T) {
 	}}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("course after storage (-want +got):\n%s", diff)
+	}
+}
+
+// Exercise the three list paths through the AWS client without a socket or a table.
+func TestListCoursesUsesSelectedSummaryIndex(t *testing.T) {
+	for _, tc := range []struct{ name, override, index string }{
+		{"normal", "", "CourseSummaryIndex"}, {"during backfill", "SummaryIndex", "SummaryIndex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("courseSummaryIndex", tc.override)
+			svc := dynamodb.New(session.Must(session.NewSession(&aws.Config{Region: aws.String("us-east-1"), Credentials: credentials.AnonymousCredentials})))
+			var operations []string
+			svc.Handlers.Send.Clear()
+			svc.Handlers.Send.PushBack(func(r *request.Request) {
+				var sent struct {
+					IndexName                string
+					ExpressionAttributeNames map[string]string
+					ProjectionExpression     string
+				}
+				if err := json.NewDecoder(r.HTTPRequest.Body).Decode(&sent); err != nil {
+					t.Fatal(err)
+				}
+				if sent.IndexName != tc.index {
+					t.Errorf("%s requested %q, want %q", r.Operation.Name, sent.IndexName, tc.index)
+				}
+				if sent.ProjectionExpression != "" {
+					t.Errorf("expected the index projection, got %q", sent.ProjectionExpression)
+				}
+				for _, name := range sent.ExpressionAttributeNames {
+					if !slices.Contains([]string{"type", "owner", "status"}, name) {
+						t.Errorf("filter uses an attribute unavailable on the legacy index: %s", name)
+					}
+				}
+				operations = append(operations, r.Operation.Name)
+				row := `{"type":{"S":"STUDY"},"id":{"S":"one"},"imageUrl":{"S":"old-image"}`
+				if tc.index == "CourseSummaryIndex" {
+					row += `,"coverUrl":{"S":"new-cover"},"kind":{"S":"tactics"},"milestoneCount":{"N":"3"}`
+				}
+				r.HTTPResponse = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"Items":[` + row + `}]}`))}
+			})
+			repo := &dynamoRepository{svc: svc}
+			check := func(rows []Course, cursor string, err error) {
+				t.Helper()
+				if err != nil || len(rows) != 1 || cursor != "" {
+					t.Fatalf("rows=%v cursor=%q err=%v", rows, cursor, err)
+				}
+				if rows[0].ImageUrl != "old-image" {
+					t.Fatal("lost existing catalogue image")
+				}
+				if tc.override == "" {
+					if rows[0].CoverURL != "new-cover" || rows[0].Kind != "tactics" || rows[0].MilestoneCount != 3 {
+						t.Fatalf("missing new summary fields: %+v", rows[0])
+					}
+				} else if rows[0].CoverURL != "" || rows[0].Kind != "" || rows[0].MilestoneCount != 0 {
+					t.Fatal("an unavailable legacy attribute acquired a value")
+				}
+			}
+			check(repo.ListCourses("STUDY", "", true))
+			check(repo.ScanCourses("", true))
+			check(repo.ListMemberCourses("me", ""))
+			if !slices.Equal(operations, []string{"Query", "Scan", "Query"}) {
+				t.Errorf("operations: %v", operations)
+			}
+		})
 	}
 }

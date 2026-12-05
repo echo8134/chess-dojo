@@ -208,22 +208,24 @@ func Summary(c database.Course) database.Course {
 		Owner:                    c.Owner,
 		OwnerDisplayName:         c.OwnerDisplayName,
 		ImageUrl:                 c.ImageUrl,
+		CoverURL:                 c.CoverURL,
+		Kind:                     c.Kind,
 		Status:                   c.Status,
 		MilestoneCount:           c.MilestoneCount,
 	}
 }
 
-func (r *Repository) DeleteCourse(courseType, id, owner string) error {
+func (r *Repository) DeleteCourse(courseType, id, owner string) (*database.Course, error) {
 	if r.BeforeDelete != nil {
 		r.BeforeDelete(r)
 	}
 	stored, ok := r.Courses[key(courseType, id)]
 	if !ok || (owner != "" && stored.Owner != owner) {
-		return errors.New(404, "Invalid request: course not found", "")
+		return nil, errors.New(404, "Invalid request: course not found", "")
 	}
 	delete(r.Courses, key(courseType, id))
 	r.Deletes++
-	return nil
+	return &stored, nil
 }
 
 func copyCourse(c database.Course) database.Course {

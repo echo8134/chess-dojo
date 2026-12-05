@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ const memberCourseLimit = 20
 const memberTextLimit = 100
 
 var (
-	memberCourseKinds  = []string{"", "games", "opening", "tactics", "lesson"}
+	readerCourseKinds  = []string{"", "games", "opening", "middlegame", "endgame", "tactics", "lesson"}
 	memberCourseModes  = []string{"", "read", "solve", "memorize", "lesson"}
 	offeredCourseModes = []string{"read", "solve", "book"}
 	boardOrientations  = []string{"", "white", "black"}
@@ -117,11 +118,19 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 		}
 	}
 
-	if err := checkCourse(course); err != nil {
+	aboutProvided := course.About != nil
+	if err := checkCourse(course, stored); err != nil {
 		return api.Failure(err), nil
 	}
 
+	if err := authorizeAbout(user, course, stored, owner.username, aboutProvided); err != nil {
+		return api.Failure(err), nil
+	}
 	setDefaults(course, owner)
+	course.CoverURL = ""
+	if stored != nil {
+		course.CoverURL = stored.CoverURL
+	}
 	course.MilestoneCount = countMilestones(course)
 	course.Revision = database.CourseRevision(baseRevision, course)
 
@@ -287,7 +296,17 @@ func conflict(user *database.User, course *database.Course, cause *errors.Error)
 	return resp
 }
 
-func checkCourse(course *database.Course) error {
+func checkCourse(course, stored *database.Course) error {
+	if (course.Type == database.Study || course.Type == database.Member) && !slices.Contains(readerCourseKinds, course.Kind) {
+		// STUDY courses predate kind validation. Allow other edits to an
+		// existing course carrying a historical label.
+		if course.Type != database.Study || stored == nil || course.Kind != stored.Kind {
+			return invalidField("kind", "must be empty or one of games, opening, middlegame, endgame, tactics, lesson")
+		}
+	}
+	if err := normalizeAbout(course); err != nil {
+		return err
+	}
 	for i, mode := range course.OfferedModes {
 		if !slices.Contains(offeredCourseModes, mode) || slices.Contains(course.OfferedModes[:i], mode) {
 			return invalidField("offeredModes", "must contain only read, solve or book, each at most once")
@@ -364,9 +383,6 @@ func checkMemberCourse(course *database.Course) error {
 	}
 	if err := checkStatus(course); err != nil {
 		return err
-	}
-	if !slices.Contains(memberCourseKinds, course.Kind) {
-		return invalidField("kind", "must be empty or one of games, opening, tactics, lesson")
 	}
 	if !slices.Contains(memberCourseModes, course.DefaultMode) {
 		return invalidField("defaultMode", "must be empty or one of read, solve, memorize, lesson")
@@ -475,7 +491,96 @@ func normalizeMemberCourse(course *database.Course) {
 		DefaultMode:      course.DefaultMode,
 		OfferedModes:     course.OfferedModes,
 		Kind:             course.Kind,
+		About:            course.About,
 		ItemsKeyed:       course.ItemsKeyed,
 		MilestoneMode:    course.MilestoneMode,
 	}
+}
+
+func authorizeAbout(user *database.User, course, stored *database.Course, owner string, provided bool) error {
+	var previous *database.CourseAbout
+	if stored != nil {
+		owner = stored.Owner
+		previous = stored.About.Canonical()
+	}
+	// Older clients omit Reader settings when saving unrelated catalogue fields.
+	if !provided {
+		course.About = previous
+		return nil
+	}
+	editable := course.Type == database.Study && user.IsAdmin || course.Type == database.Member && user.Username == owner && strings.HasPrefix(course.Id, user.Username+".") && (user.IsSubscribed() || user.IsAdmin)
+	if editable {
+		return nil
+	}
+	if !reflect.DeepEqual(course.About, previous) {
+		return errors.New(403, "You do not have permission to edit this course guide.", "")
+	}
+	return nil
+}
+
+func normalizeAbout(course *database.Course) error {
+	if course.About == nil {
+		return nil
+	}
+	fields := *course.About
+	if len(fields) > len(database.CourseAboutKeys) || (len(fields) > 0 && fields[0].Key != "introduction") {
+		return invalidField("about", "must start with introduction and contain at most five questions")
+	}
+	seen := map[string]bool{}
+	for _, f := range fields {
+		if !slices.Contains(database.CourseAboutKeys, f.Key) || seen[f.Key] {
+			return invalidField("about", "must contain each predefined question at most once")
+		}
+		seen[f.Key] = true
+		if f.Key != "steps" && len(f.Steps) > 0 || f.Key != "outcomes" && len(f.Outcomes) > 0 || f.Key != "references" && len(f.References) > 0 || f.Key != "introduction" && f.Key != "whenToCheck" && f.Text != "" {
+			return invalidField("about."+f.Key, "has an answer for the wrong question")
+		}
+	}
+	course.About = course.About.Canonical()
+	if course.About == nil {
+		return nil
+	}
+	for _, f := range *course.About {
+		if utf8.RuneCountInString(f.Title) > 100 {
+			return invalidField("about."+f.Key+".title", "must have at most 100 characters")
+		}
+		switch f.Key {
+		case "introduction", "whenToCheck":
+			limit := 320
+			if f.Key == "whenToCheck" {
+				limit = 300
+			}
+			if utf8.RuneCountInString(f.Text) > limit {
+				return invalidField("about."+f.Key, fmt.Sprintf("must have at most %d characters", limit))
+			}
+		case "steps", "outcomes":
+			items, limit := f.Steps, 4
+			if f.Key == "outcomes" {
+				items, limit = f.Outcomes, 5
+			}
+			if len(items) > limit {
+				return invalidField("about."+f.Key, fmt.Sprintf("must have at most %d entries", limit))
+			}
+			for _, s := range items {
+				if utf8.RuneCountInString(s) > 160 {
+					return invalidField("about."+f.Key, "must have at most 160 characters per entry")
+				}
+			}
+		case "references":
+			if len(f.References) > 3 {
+				return invalidField("about.references", "must have at most three references")
+			}
+			for _, r := range f.References {
+				if r.Label == "" || utf8.RuneCountInString(r.Label) > 300 {
+					return invalidField("about.references.label", "must have between 1 and 300 characters")
+				}
+				if r.URL != "" {
+					if utf8.RuneCountInString(r.URL) > 2048 || !database.ValidCourseSourceURL(r.URL) {
+						return invalidField("about.references.url", "must be an absolute HTTP or HTTPS URL without credentials, at most 2048 characters")
+					}
+				}
+			}
+		}
+	}
+	return nil
 }

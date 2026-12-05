@@ -1,9 +1,11 @@
 package database
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -11,6 +13,12 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbattribute"
 	"github.com/jackstenglein/chess-dojo-scheduler/backend/api/errors"
 )
+
+// During a GSI rollout the list and member-count queries can keep using the
+// existing projection until CourseSummaryIndex finishes its backfill.
+func courseSummaryIndex() string {
+	return cmp.Or(os.Getenv("courseSummaryIndex"), "CourseSummaryIndex")
+}
 
 type CourseType string
 
@@ -93,6 +101,10 @@ type Course struct {
 	// The thumbnail image of the course.
 	ImageUrl string `dynamodbav:"imageUrl,omitempty" json:"imageUrl,omitempty"`
 
+	// Only the cover endpoint assigns the Reader cover.
+	CoverURL string       `dynamodbav:"coverUrl,omitempty" json:"coverUrl,omitempty"`
+	About    *CourseAbout `dynamodbav:"about,omitempty" json:"about,omitempty"`
+
 	// A YouTube URL introducing the course. Shown on the purchase page
 	// when the viewer does not yet have access.
 	VideoUrl string `dynamodbav:"videoUrl,omitempty" json:"videoUrl,omitempty"`
@@ -131,6 +143,24 @@ type Course struct {
 	MilestoneMode string `dynamodbav:"milestoneMode,omitempty" json:"milestoneMode,omitempty"`
 	// Derived from the readable chapters on save so list rows need no full course read.
 	MilestoneCount int `dynamodbav:"milestoneCount,omitempty" json:"milestoneCount,omitempty"`
+}
+
+// CourseAbout is an ordered list of the five predefined Reader questions.
+type CourseAbout []CourseAboutField
+
+type CourseAboutField struct {
+	Key        string            `dynamodbav:"key" json:"key"`
+	Title      string            `dynamodbav:"title,omitempty" json:"title,omitempty"`
+	Hidden     bool              `dynamodbav:"hidden,omitempty" json:"hidden,omitempty"`
+	Text       string            `dynamodbav:"text,omitempty" json:"text,omitempty"`
+	Steps      []string          `dynamodbav:"steps,omitempty" json:"steps,omitempty"`
+	Outcomes   []string          `dynamodbav:"outcomes,omitempty" json:"outcomes,omitempty"`
+	References []CourseReference `dynamodbav:"references,omitempty" json:"references,omitempty"`
+}
+
+type CourseReference struct {
+	Label string `dynamodbav:"label" json:"label"`
+	URL   string `dynamodbav:"url,omitempty" json:"url,omitempty"`
 }
 
 // IsPublished returns true if the course should be visible to non-admin users.
@@ -286,6 +316,7 @@ func (repo *dynamoRepository) getCourse(courseType, id string, consistent bool) 
 	if err := repo.getItem(input, &course); err != nil {
 		return nil, err
 	}
+	course.About = course.About.Canonical()
 	return &course, nil
 }
 
@@ -319,7 +350,7 @@ func (repo *dynamoRepository) ListCourses(courseType, startKey string, published
 			"#type": new("type"),
 		},
 		ExpressionAttributeValues: values,
-		IndexName:                 new("CourseSummaryIndex"),
+		IndexName:                 new(courseSummaryIndex()),
 		TableName:                 new(courseTable),
 	}
 	if publishedOnly {
@@ -359,7 +390,7 @@ func scanCoursesInput(publishedOnly bool) *dynamodb.ScanInput {
 		FilterExpression:          new(filter),
 		ExpressionAttributeNames:  names,
 		ExpressionAttributeValues: values,
-		IndexName:                 new("CourseSummaryIndex"),
+		IndexName:                 new(courseSummaryIndex()),
 		TableName:                 new(courseTable),
 	}
 }
@@ -389,7 +420,7 @@ func listMemberCoursesInput(owner string) *dynamodb.QueryInput {
 			":type":  {S: new(string(Member))},
 			":owner": {S: new(owner)},
 		},
-		IndexName: new("CourseSummaryIndex"),
+		IndexName: new(courseSummaryIndex()),
 		TableName: new(courseTable),
 	}
 }
@@ -540,15 +571,23 @@ type CourseDeleter interface {
 	CourseGetter
 
 	// DeleteCourse deletes the provided course. If owner is not empty, the course
-	// is deleted only if it belongs to owner. The error has code 404 when the
+	// is deleted only if it belongs to owner. On success it returns the row that was actually deleted.
+	// The error has code 404 when the
 	// course does not exist or belongs to someone else.
-	DeleteCourse(courseType, id, owner string) error
+	DeleteCourse(courseType, id, owner string) (*Course, error)
 }
 
 // DeleteCourse deletes the provided course.
-func (repo *dynamoRepository) DeleteCourse(courseType, id, owner string) error {
-	_, err := repo.svc.DeleteItem(deleteCourseInput(courseType, id, owner))
-	return deleteCourseError(err)
+func (repo *dynamoRepository) DeleteCourse(courseType, id, owner string) (*Course, error) {
+	result, err := repo.svc.DeleteItem(deleteCourseInput(courseType, id, owner))
+	if err != nil {
+		return nil, deleteCourseError(err)
+	}
+	var deleted Course
+	if err := dynamodbattribute.UnmarshalMap(result.Attributes, &deleted); err != nil {
+		return nil, errors.Wrap(500, "Temporary server error", "Failed to unmarshal deleted course", err)
+	}
+	return &deleted, nil
 }
 
 func deleteCourseInput(courseType, id, owner string) *dynamodb.DeleteItemInput {
@@ -558,6 +597,7 @@ func deleteCourseInput(courseType, id, owner string) *dynamodb.DeleteItemInput {
 			"id":   {S: new(id)},
 		},
 		ConditionExpression: new("attribute_exists(id)"),
+		ReturnValues:        new(dynamodb.ReturnValueAllOld),
 		TableName:           new(courseTable),
 	}
 	if owner != "" {

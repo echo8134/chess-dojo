@@ -29,6 +29,7 @@ var clearedFields = []struct {
 	{"whatsIncluded", func(c *database.Course) { c.WhatsIncluded = []string{"x"} }, func(c database.Course) any { return c.WhatsIncluded }, nil},
 	{"cohorts", func(c *database.Course) { c.Cohorts = []database.DojoCohort{"1500-1600"} }, func(c database.Course) any { return c.Cohorts }, nil},
 	{"cohortRange", func(c *database.Course) { c.CohortRange = "1500-1600" }, func(c database.Course) any { return c.CohortRange }, nil},
+	{"coverUrl", func(c *database.Course) { c.CoverURL = "https://other.example/cover.png" }, func(c database.Course) any { return c.CoverURL }, nil},
 	{"imageUrl", func(c *database.Course) { c.ImageUrl = "https://tracker.example/pixel.gif" }, func(c database.Course) any { return c.ImageUrl }, nil},
 	{"videoUrl", func(c *database.Course) { c.VideoUrl = "https://evil.example/intro" }, func(c database.Course) any { return c.VideoUrl }, nil},
 	{"stripeId", func(c *database.Course) { c.StripeId = "acct_spoofed" }, func(c database.Course) any { return c.StripeId }, nil},
@@ -566,7 +567,7 @@ func TestConditionalWriteReturnsConcurrentResultUnderLag(t *testing.T) {
 			r.BeforePut = func(r *coursetest.Repository) {
 				r.BeforePut = nil
 				if race == "deleted" {
-					if err := r.DeleteCourse("MEMBER", c.Id, c.Owner); err != nil {
+					if _, err := r.DeleteCourse("MEMBER", c.Id, c.Owner); err != nil {
 						t.Fatal(err)
 					}
 				} else {

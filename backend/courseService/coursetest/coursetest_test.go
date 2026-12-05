@@ -13,16 +13,16 @@ import (
 
 // summaryIndexAttributes reads the NonKeyAttributes of CourseSummaryIndex from
 // serverless.yml, plus the two key attributes.
-func summaryIndexAttributes(t *testing.T) []string {
+func summaryIndexAttributes(t *testing.T, index string) []string {
 	t.Helper()
 	data, err := os.ReadFile("../serverless.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(string(data), "\n")
-	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "- IndexName: CourseSummaryIndex" })
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "- IndexName: "+index })
 	if start < 0 {
-		t.Fatal("no CourseSummaryIndex in serverless.yml")
+		t.Fatalf("no %s in serverless.yml", index)
 	}
 	attrs := []string{"type", "id"}
 	inList := false
@@ -35,7 +35,7 @@ func summaryIndexAttributes(t *testing.T) []string {
 		if !inList {
 			continue
 		}
-		name, ok := strings.CutPrefix(trimmed, "- ")
+		name, ok := strings.CutPrefix(l, "                - ")
 		if !ok {
 			break
 		}
@@ -64,6 +64,8 @@ func everyFieldSet(t *testing.T) database.Course {
 		PurchaseOptions:          []database.CoursePurchaseOption{{Name: "Course", FullPrice: 100}},
 		Chapters:                 []*database.Chapter{{Name: "One"}},
 		ImageUrl:                 "https://example.com/i.png",
+		CoverURL:                 "https://pictures.example/cover.png",
+		About:                    &database.CourseAbout{{Key: "introduction", Text: "Members"}},
 		VideoUrl:                 "https://example.com/v",
 		Status:                   database.CourseStatusPublished,
 		HideChapterIndices:       true,
@@ -103,7 +105,19 @@ func TestSummaryKeepsExactlyTheProjectedAttributes(t *testing.T) {
 	}
 	slices.Sort(kept)
 
-	if want := summaryIndexAttributes(t); !slices.Equal(kept, want) {
+	if want := summaryIndexAttributes(t, "CourseSummaryIndex"); !slices.Equal(kept, want) {
 		t.Errorf("Summary keeps %v, CourseSummaryIndex projects %v", kept, want)
+	}
+}
+
+func TestSummaryIndexDuringBackfill(t *testing.T) {
+	old := summaryIndexAttributes(t, "SummaryIndex")
+	if !slices.Contains(old, "owner") || !slices.Contains(old, "status") || !slices.Contains(old, "imageUrl") {
+		t.Fatalf("missing fields for existing list filters or images: %v", old)
+	}
+	want := append(old, "coverUrl", "kind", "milestoneCount")
+	slices.Sort(want)
+	if got := summaryIndexAttributes(t, "CourseSummaryIndex"); !slices.Equal(got, want) {
+		t.Errorf("new projection %v, want %v", got, want)
 	}
 }

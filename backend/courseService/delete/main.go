@@ -12,6 +12,8 @@ import (
 
 var repository database.CourseDeleter = database.DynamoDB
 
+var deleteImage = database.S3.DeleteImage
+
 func main() {
 	lambda.Start(handler)
 }
@@ -50,10 +52,16 @@ func handler(ctx context.Context, event api.Request) (api.Response, error) {
 		return api.Failure(err), nil
 	}
 
-	if err := repository.DeleteCourse(courseType, id, ownerCondition); err != nil {
+	deleted, err := repository.DeleteCourse(courseType, id, ownerCondition)
+	if err != nil {
 		return api.Failure(err), nil
 	}
-	return api.Success(stored), nil
+	if key := database.ManagedCourseCoverKey(deleted); key != "" {
+		if err := deleteImage(key); err != nil {
+			log.Errorf("Could not remove course cover %s: %v", key, err)
+		}
+	}
+	return api.Success(deleted), nil
 }
 
 // authorizeDelete applies the delete table of DELETE /courses/{type}/{id} to a

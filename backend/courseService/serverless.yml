@@ -15,6 +15,7 @@ provider:
   logRetentionInDays: 14
   environment:
     stage: ${sls:stage}
+    courseSummaryIndex: ${env:COURSE_SUMMARY_INDEX, 'CourseSummaryIndex'}
   httpApi:
     id: ${param:httpApiId}
 
@@ -165,7 +166,40 @@ functions:
           - dynamodb:GetItem
         Resource: ${param:UsersTableArn}
 
+  cover:
+    handler: cover/main.go
+    environment:
+      picturesBucket: ${param:PicturesBucket}
+    events:
+      - httpApi:
+          path: /courses/{type}/{id}/cover
+          method: put
+          authorizer:
+            type: jwt
+            id: ${param:apiAuthorizer}
+    iamRoleStatements:
+      - Effect: Allow
+        Action:
+          - dynamodb:GetItem
+          - dynamodb:UpdateItem
+        Resource: !GetAtt CoursesTable.Arn
+      - Effect: Allow
+        Action:
+          - dynamodb:GetItem
+        Resource: ${param:UsersTableArn}
+      - Effect: Allow
+        Action:
+          - s3:PutObject
+          - s3:DeleteObject
+        Resource: !Join
+          - ''
+          - - 'arn:aws:s3:::'
+            - ${param:PicturesBucket}
+            - /course-covers/*
+
   delete:
+    environment:
+      picturesBucket: ${param:PicturesBucket}
     handler: delete/main.go
     events:
       - httpApi:
@@ -184,6 +218,14 @@ functions:
         Action:
           - dynamodb:GetItem
         Resource: ${param:UsersTableArn}
+      - Effect: Allow
+        Action:
+          - s3:DeleteObject
+        Resource: !Join
+          - ''
+          - - 'arn:aws:s3:::'
+            - ${param:PicturesBucket}
+            - /course-covers/*
 
 resources:
   Conditions:
@@ -257,3 +299,5 @@ resources:
                 - imageUrl
                 - status
                 - milestoneCount
+                - coverUrl
+                - kind

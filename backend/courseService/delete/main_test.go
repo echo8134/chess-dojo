@@ -143,3 +143,19 @@ func TestDeleteAfterAcknowledgedCreate(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteRemovesTheCoverStoredAtDeletion(t *testing.T) {
+	cases := coursetest.LoadCases(t)
+	r := cases.Repository(t, "memberDraftA")
+	course := cases.Course(t, "memberDraftA")
+	key := database.NewCourseCoverKey(&course, "png")
+	r.BeforeDelete = func(r *coursetest.Repository) { course.CoverURL = database.CourseCoverURL(key); r.Store(course) }
+	var deleted string
+	previous := deleteImage
+	deleteImage = func(key string) error { deleted = key; return nil }
+	t.Cleanup(func() { deleteImage = previous })
+	resp := deleteAs(t, r, "memberA", "MEMBER", course.Id)
+	if resp.StatusCode != 200 || deleted != key {
+		t.Fatalf("delete status %d, deleted %q", resp.StatusCode, deleted)
+	}
+}
