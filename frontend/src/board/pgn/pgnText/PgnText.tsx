@@ -1,10 +1,11 @@
 import { SolitaireAfterPgnText } from '@/board/pgn/solitaire/SolitaireAfterPgnText';
 import { UnpublishedGameBanner } from '@/components/games/edit/UnpublishedGameBanner';
 import { UnsavedGameBanner } from '@/components/games/edit/UnsavedGameBanner';
+import { isWorkingCopy } from '@/components/profile/trainingPlan/study/copies';
 import useGame from '@/context/useGame';
 import { useLightMode } from '@/style/useLightMode';
 import { Box, Card, Stack } from '@mui/material';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Resizable, ResizeCallbackData } from 'react-resizable';
 import { useLocalStorage } from 'usehooks-ts';
 import { useChess } from '../PgnBoard';
@@ -32,7 +33,9 @@ const PgnTextBody = () => {
         PgnTextFontSize.Standard,
     );
 
-    const handleScroll = (child: HTMLElement | null) => {
+    // Keep the handler stable across panel renders. A new handler makes the move buttons scroll
+    // back to the selected move, even on a timer tick.
+    const handleScroll = useCallback((child: HTMLElement | null) => {
         const scrollParent = ref.current;
         if (child && scrollParent) {
             const parentRect = scrollParent.getBoundingClientRect();
@@ -44,7 +47,7 @@ const PgnTextBody = () => {
                 scrollParent.scrollTop -
                 scrollParent.clientHeight / 2;
         }
-    };
+    }, []);
 
     return (
         <>
@@ -82,12 +85,14 @@ const PgnTextBody = () => {
 };
 
 export function PgnTextBanners() {
-    const { unsaved, game, isOwner } = useGame();
+    const { unsaved, silentUnsaved, game, isOwner } = useGame();
 
     return (
         <>
-            {game?.unlisted && isOwner && <UnpublishedGameBanner dismissable />}
-            {unsaved && <UnsavedGameBanner dismissable />}
+            {game?.unlisted && isOwner && !isWorkingCopy(game.headers) && (
+                <UnpublishedGameBanner dismissable />
+            )}
+            {unsaved && !silentUnsaved && <UnsavedGameBanner dismissable />}
             <SaveAllVariationsButton />
         </>
     );
