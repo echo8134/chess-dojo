@@ -59,6 +59,7 @@ import {
     listCourses,
     purchaseCourse,
     setCourse,
+    setCourseCover,
 } from './courseApi';
 import {
     DirectoryApiContextType,
@@ -186,6 +187,7 @@ import {
     submitResultsForOpenClassical,
 } from './tournamentApi';
 import {
+    UpdateUserOptions,
     UpdateUserProgressRequest,
     UpdateUserTimelineRequest,
     UserApiContextType,
@@ -266,8 +268,11 @@ export function ApiProvider({ children }: { children: ReactNode }) {
             listUsersByCohort: (cohort: string, startKey?: string) =>
                 listUsersByCohort(idToken, cohort, startKey),
             searchUsers,
-            updateUser: (update: Partial<User>, autopickCohort?: boolean) =>
-                updateUser(idToken, update, auth.updateUser, autopickCohort),
+            updateUser: (
+                update: Partial<User>,
+                autopickCohort?: boolean,
+                options?: UpdateUserOptions,
+            ) => updateUser(idToken, update, auth.updateUser, autopickCohort, options),
             resetUserProgress: (confirm: string) =>
                 resetUserProgress(idToken, confirm, auth.updateUser),
             updateUserProgress: (request: UpdateUserProgressRequest) =>
@@ -358,6 +363,12 @@ export function ApiProvider({ children }: { children: ReactNode }) {
                 cancelUrl?: string,
             ) => purchaseCourse(idToken, type, id, purchaseOption, cancelUrl),
             setCourse: (course: Course) => setCourse(idToken, course),
+            setCourseCover: (
+                type: string,
+                id: string,
+                revision: string | undefined,
+                image: string | null,
+            ) => setCourseCover(idToken, type, id, revision, image),
 
             getLeaderboard: (
                 site: LeaderboardSite,

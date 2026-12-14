@@ -1,9 +1,15 @@
+import type { CourseAbout } from '@jackstenglein/chess-dojo-common/src/database/course';
+import { getSubscriptionStatus } from '@jackstenglein/chess-dojo-common/src/database/user';
 import { Position } from './requirement';
+import { SubscriptionStatus, User } from './user';
 
 export enum CourseType {
     Opening = 'OPENING',
     Endgame = 'ENDGAME',
     Workshop = 'WORKSHOP',
+    Study = 'STUDY',
+    /** A course a member writes for themselves and may share with other subscribers. */
+    Member = 'MEMBER',
 }
 
 /**
@@ -75,6 +81,10 @@ export interface Course {
     /** The thumbnail image of the course. */
     imageUrl?: string;
 
+    /** Reader cover stored by the dedicated image endpoint. */
+    coverUrl?: string;
+    about?: CourseAbout;
+
     /**
      * A YouTube URL introducing the course. Shown on the purchase page
      * when the viewer does not yet have access.
@@ -96,6 +106,35 @@ export interface Course {
      * Whether to hide the module indices in the table of contents.
      */
     hideModuleIndices?: boolean;
+
+    /**
+     * Whether the course's games may be cloned, downloaded or copied as PGN.
+     */
+    allowExport?: boolean;
+
+    /**
+     * The server sets this revision on each save. The client sends the revision it loaded. A
+     * conflicting save returns 409. Older courses may have no revision.
+     */
+    revision?: string;
+
+    /** The editor parses this string as the default mode for items without their own mode. */
+    defaultMode?: string;
+
+    /** Additional modes available to students. An absent list offers Read and Solve. */
+    offeredModes?: string[];
+
+    /** The editor parses this string as the course label, such as tactics. */
+    kind?: string;
+
+    /**
+     * The editor sets this flag once it writes an ID into every item's PGN. For new items without
+     * IDs, it derives the ID from the text and ignores the item's position.
+     */
+    itemsKeyed?: boolean;
+    milestoneMode?: string;
+    /** Server-derived count of readable milestones, included in list responses. */
+    milestoneCount?: number;
 }
 
 export enum CourseStatus {
@@ -106,6 +145,73 @@ export enum CourseStatus {
 /** Returns true if the course should be visible to non-admin users. */
 export function isCoursePublished(course: Course): boolean {
     return !course.status || course.status === CourseStatus.Published;
+}
+
+/**
+ * Admins can open any course. Other users need a published course they purchased or that their
+ * subscription includes. Users without a subscription can open a purchased course only if it
+ * allows free users.
+ * @param user The user opening the course.
+ * @param course The course to open.
+ */
+export function canOpenCourse(user: User | undefined, course: Course): boolean {
+    if (user?.isAdmin) {
+        return true;
+    }
+    if (!isCoursePublished(course)) {
+        return false;
+    }
+    const subscribed = getSubscriptionStatus(user) === SubscriptionStatus.Subscribed;
+    if (!course.availableForFreeUsers && !subscribed) {
+        return false;
+    }
+    if (subscribed && course.includedWithSubscription) {
+        return true;
+    }
+    return Boolean(user?.purchasedCourses?.[course.id]);
+}
+
+export function isCourseAuthorOrAdmin(
+    user: User | undefined,
+    course: Pick<Course, 'owner'>,
+): boolean {
+    return !!user && (user.isAdmin || user.username === course.owner);
+}
+
+export function canExportCourse(
+    user: User | undefined,
+    course: Pick<Course, 'owner' | 'allowExport'>,
+): boolean {
+    return !!course.allowExport || isCourseAuthorOrAdmin(user, course);
+}
+
+export function hasStudentSettings(course: Pick<Course, 'allowExport' | 'offeredModes'>): boolean {
+    return course.allowExport != null || course.offeredModes != null;
+}
+
+export function isNonblankCourseText(value: unknown): value is string {
+    return typeof value === 'string' && value.trim() !== '';
+}
+
+/** A section groups readable PGNs across all its modules, including legacy module types. */
+export function countCourseMilestones(course: {
+    milestoneMode?: string;
+    chapters?: ({ modules?: ({ pgns?: string[] | null } | null)[] | null } | null)[] | null;
+}): number {
+    if (course.milestoneMode !== 'chapter' && course.milestoneMode !== 'section') return 0;
+    let count = 0;
+    for (const chapter of course.chapters ?? []) {
+        for (const courseModule of chapter?.modules ?? []) {
+            const pgns = courseModule?.pgns ?? [];
+            if (course.milestoneMode === 'chapter') {
+                count += pgns.filter(isNonblankCourseText).length;
+            } else if (pgns.some(isNonblankCourseText)) {
+                count++;
+                break;
+            }
+        }
+    }
+    return count;
 }
 
 /** A way to purchase a course. */
@@ -139,6 +245,8 @@ export interface CourseSellingPoint {
  * Chapter contains the information for a single course chapter.
  */
 export interface Chapter {
+    milestoneDescription?: string;
+    milestoneTasks?: string;
     /**
      * The name of the chapter.
      */
