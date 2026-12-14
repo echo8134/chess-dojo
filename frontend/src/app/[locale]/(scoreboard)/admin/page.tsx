@@ -1,7 +1,10 @@
 import { Link } from '@/components/navigation/Link';
 import { Container, Divider, Stack, Typography } from '@mui/material';
+import { useTranslations } from 'next-intl';
 
 export default function Page() {
+    const t = useTranslations('study.admin');
+
     return (
         <Container sx={{ py: 5 }}>
             <Typography variant='h5'>Admin Tools</Typography>
@@ -13,6 +16,7 @@ export default function Page() {
                 <Link href='/admin/game-review'>Update Sensei Review Groups</Link>
                 <Link href='/admin/blog'>Blog posts</Link>
                 <Link href='/admin/courses'>Courses</Link>
+                <Link href='/admin/courses/study'>{t('title')}</Link>
             </Stack>
         </Container>
     );

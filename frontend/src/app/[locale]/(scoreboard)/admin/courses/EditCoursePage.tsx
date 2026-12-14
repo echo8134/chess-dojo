@@ -201,11 +201,20 @@ export function EditCoursePage({ type, id }: { type?: string; id?: string }) {
                                     value={course.type}
                                     onChange={(e) => setCourse({ ...course, type: e.target.value })}
                                 >
-                                    {Object.values(CourseType).map((courseType) => (
-                                        <MenuItem key={courseType} value={courseType}>
-                                            {displayCourseType(courseType)}
-                                        </MenuItem>
-                                    ))}
+                                    {Object.values(CourseType)
+                                        .filter(
+                                            (courseType) =>
+                                                // Owners create member courses in the Reader. Show
+                                                // this type only when editing an existing member
+                                                // course.
+                                                courseType !== CourseType.Member ||
+                                                course.type === CourseType.Member,
+                                        )
+                                        .map((courseType) => (
+                                            <MenuItem key={courseType} value={courseType}>
+                                                {displayCourseType(courseType)}
+                                            </MenuItem>
+                                        ))}
                                 </Select>
                             </FormControl>
                             <FormControl sx={{ minWidth: 160 }}>
@@ -309,6 +318,17 @@ export function EditCoursePage({ type, id }: { type?: string; id?: string }) {
                                 />
                             }
                             label='Available for free-tier users to purchase'
+                        />
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={course.allowExport ?? false}
+                                    onChange={(e) =>
+                                        setCourse({ ...course, allowExport: e.target.checked })
+                                    }
+                                />
+                            }
+                            label='Allow cloning games and exporting PGN'
                         />
                         <PurchaseOptionsEditor
                             options={course.purchaseOptions ?? []}
