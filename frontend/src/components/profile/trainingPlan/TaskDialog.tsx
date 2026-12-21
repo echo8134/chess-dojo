@@ -18,6 +18,7 @@ import {
     isComplete,
     isRequirement,
     Requirement,
+    RequirementCategory,
     RequirementProgress,
     ScoreboardDisplay,
 } from '@/database/requirement';
@@ -467,6 +468,16 @@ function DetailsDialog({
                         )
                     }
                 >
+                    {task.category === RequirementCategory.Opening && (
+                        <Button
+                            component={Link}
+                            href={`/openings/drill?requirementId=${encodeURIComponent(task.id)}`}
+                            sx={{ textTransform: 'none' }}
+                            data-testid='task-dialog-openings-drill'
+                        >
+                            Open in Openings
+                        </Button>
+                    )}
                     {starterMode ? (
                         <>
                             {starterMode.link && (

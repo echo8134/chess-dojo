@@ -16,6 +16,7 @@ import { TournamentBracketIcon } from '@/style/TournamentIcon';
 import { faPatreon } from '@fortawesome/free-brands-svg-icons';
 import {
     AccountCircle,
+    AccountTree,
     AutoStories,
     Biotech,
     BorderColor,
@@ -248,6 +249,12 @@ function allStartItems(
                     name: t('courses'),
                     icon: <ImportContacts />,
                     href: '/courses',
+                },
+                {
+                    id: 'openings',
+                    name: t('openings'),
+                    icon: <AccountTree />,
+                    href: '/openings',
                 },
                 {
                     id: 'reader',

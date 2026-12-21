@@ -1,4 +1,5 @@
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
+import { RequirementCategory } from '@/database/requirement';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -91,6 +92,23 @@ describe('TaskDialog', () => {
             'href',
             '/study/polgar',
         );
+    });
+
+    it('offers both Study and the opening drill on a linked opening task', () => {
+        renderDialog(TaskDialogView.Details, vi.fn(), {
+            ...task,
+            id: 'opening',
+            category: RequirementCategory.Opening,
+        });
+        expect(screen.getByRole('link', { name: 'Study' })).toHaveAttribute(
+            'href',
+            '/study/opening',
+        );
+        expect(screen.getByRole('link', { name: 'Open in Openings' })).toHaveAttribute(
+            'href',
+            '/openings/drill?requirementId=opening',
+        );
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
     });
 
     it.each(Object.values(TaskDialogView))('omits Study in %s without material', (view) => {

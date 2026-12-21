@@ -95,6 +95,8 @@ const BoardButtons = ({
                             <VisibilityIcon underboardRef={underboardRef} />
                             <StatusIcon game={game} />
                         </Stack>
+                    ) : slots?.boardStatus ? (
+                        slots.boardStatus
                     ) : unsaved && !silentUnsaved ? (
                         <UnsavedGameIcon />
                     ) : (
