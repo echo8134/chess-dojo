@@ -1,11 +1,25 @@
 import { Button, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { LessonEvent, LessonState } from './courseEditor';
 
 export interface LessonControls {
     state: LessonState;
     send: (event: LessonEvent) => void;
+}
+
+const DIALOGS = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+/** Whether an open dialog or MUI modal currently covers the given element. */
+function isBehindDialog(element: HTMLElement) {
+    // MUI modals, including menus, mark the rest of the page as aria-hidden.
+    if (element.closest('[aria-hidden="true"], [inert]')) return true;
+    return Array.from(document.querySelectorAll(DIALOGS)).some(
+        (dialog) =>
+            !dialog.contains(element) &&
+            // Closed keepMounted dialogs stay in the DOM but are not visible.
+            (dialog.checkVisibility?.({ checkVisibilityCSS: true }) ?? true),
+    );
 }
 
 export function LessonCard({
@@ -19,6 +33,7 @@ export function LessonCard({
 }) {
     const t = useTranslations('study');
     const scroll = useRef<HTMLDivElement>(null);
+    const continueButton = useRef<HTMLButtonElement>(null);
     const hint =
         (state.phase === 'turn' || state.phase === 'wrong' || state.phase === 'takingBack') &&
         state.hint === 'shown' &&
@@ -41,6 +56,42 @@ export function LessonCard({
         observer.observe(container);
         return () => observer.disconnect();
     }, [state.phase, state.transcript, hint, feedback]);
+
+    useEffect(() => {
+        // True while the held Space press is the one that triggered Continue.
+        let handledPress = false;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== ' ') return;
+            if (!event.repeat) handledPress = false;
+            if (
+                !scroll.current ||
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.shiftKey ||
+                // Any other focused element keeps its own Space behavior.
+                (event.target !== document.body && event.target !== scroll.current) ||
+                isBehindDialog(scroll.current)
+            ) {
+                return;
+            }
+            if (event.repeat) {
+                // Continue may be gone by now, but the same press must not scroll.
+                if (handledPress) event.preventDefault();
+                return;
+            }
+
+            const button = continueButton.current;
+            if (!button || button.disabled) return;
+            event.preventDefault();
+            handledPress = true;
+            button.click();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     return (
         <Stack
@@ -110,7 +161,11 @@ export function LessonCard({
                     </Button>
                 )}
                 {state.phase === 'waiting' && state.timer === null && (
-                    <Button size='small' onClick={() => send({ type: 'next' })}>
+                    <Button
+                        ref={continueButton}
+                        size='small'
+                        onClick={() => send({ type: 'next' })}
+                    >
                         {t('overview.continue')}
                     </Button>
                 )}

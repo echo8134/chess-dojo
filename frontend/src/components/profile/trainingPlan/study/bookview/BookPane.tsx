@@ -21,7 +21,7 @@ export function BookPane({
 }) {
     const light = useLightMode();
     const t = useTranslations('study.bookView');
-    const [settings, change] = useBookSettings();
+    const [settings, change, size] = useBookSettings();
     const [screen, setScreen] = useState<'browser' | 'focus' | null>(null);
     const [error, setError] = useState(false);
     const shell = useRef<HTMLDialogElement>(null);
@@ -138,7 +138,7 @@ export function BookPane({
                     display: 'flex',
                     flexDirection: 'column',
                     boxShadow: 'none',
-                    '--book-font-size': `${settings.size / 16}rem`,
+                    '--book-font-size': `${size / 16}rem`,
                     '--book-leading': { compact: 1.4, regular: 1.75, loose: 2.1 }[settings.spacing],
                     '--book-width': { narrow: '44ch', standard: '64ch', wide: 'none' }[
                         settings.width
@@ -150,6 +150,7 @@ export function BookPane({
                     bookControls={
                         <BookSettings
                             settings={settings}
+                            size={size}
                             change={change}
                             screen={screen !== null}
                             toggle={() => void toggle()}

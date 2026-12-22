@@ -9,6 +9,8 @@ import {
     ToggleButton,
     ToggleButtonGroup,
     Typography,
+    useMediaQuery,
+    type Theme,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useId, useState } from 'react';
@@ -18,7 +20,8 @@ import { z } from 'zod';
 const spacing = ['compact', 'regular', 'loose'] as const;
 const widths = ['narrow', 'standard', 'wide'] as const;
 const schema = z.object({
-    size: z.number().int().min(12).max(32).catch(16),
+    // Absent means automatic: the size follows the viewport width.
+    size: z.number().int().min(12).max(32).optional().catch(undefined),
     spacing: z.enum(spacing).catch('regular'),
     width: z.enum(widths).catch('wide'),
 });
@@ -26,11 +29,23 @@ type Settings = z.infer<typeof schema>;
 const defaults: Settings = schema.parse({});
 const deserialize = (stored: string) => schema.catch(defaults).parse(JSON.parse(stored));
 
+function useAutomaticSize() {
+    const tablet = useMediaQuery((theme: Theme) => theme.breakpoints.up('sm'));
+    const fhd = useMediaQuery('(min-width:1920px)');
+    const qhd = useMediaQuery('(min-width:2560px)');
+    if (qhd) return 24;
+    if (fhd) return 20;
+    return tablet ? 18 : 16;
+}
+
+/** Returns the stored settings, their setter, and the effective text size in px. */
 export function useBookSettings() {
-    return useLocalStorage('study.bookSettings', defaults, {
+    const automaticSize = useAutomaticSize();
+    const [settings, change] = useLocalStorage('study.bookSettings', defaults, {
         deserializer: deserialize,
         initializeWithValue: false,
     });
+    return [settings, change, settings.size ?? automaticSize] as const;
 }
 
 function Choices<T extends string>({
@@ -71,6 +86,7 @@ function Choices<T extends string>({
 
 export function BookSettings({
     settings,
+    size,
     change,
     screen,
     toggle,
@@ -78,6 +94,7 @@ export function BookSettings({
     error,
 }: {
     settings: Settings;
+    size: number;
     change: (settings: Settings) => void;
     screen: boolean;
     toggle: () => void;
@@ -164,14 +181,14 @@ export function BookSettings({
                                 variant='body2'
                                 sx={{ fontVariantNumeric: 'tabular-nums' }}
                             >
-                                {t('sizeValue', { size: settings.size })}
+                                {t('sizeValue', { size })}
                             </Typography>
                         </Stack>
                         <Slider
                             min={12}
                             max={32}
                             step={1}
-                            value={settings.size}
+                            value={size}
                             aria-labelledby={sizeLabelId}
                             getAriaValueText={(size) => t('sizeValue', { size })}
                             onChange={(_, size) => change({ ...settings, size })}

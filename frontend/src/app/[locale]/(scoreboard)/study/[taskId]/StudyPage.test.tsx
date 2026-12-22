@@ -20,10 +20,13 @@ import { Chess } from '@jackstenglein/chess';
 import { Chessground } from '@lichess-org/chessground';
 import { Key } from '@lichess-org/chessground/types';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { DetachedWindowAPI } from 'happy-dom';
 import { ReactNode, useEffect, useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { StudyPage } from './StudyPage';
+
+declare const happyDOM: DetachedWindowAPI;
 
 beforeEach(allowSubscriberCourses);
 
@@ -1151,28 +1154,72 @@ describe('StudyPage: offered modes', () => {
         },
     );
 
-    it('remembers Book text size when reopening settings and resets it to 16', () => {
+    function openBookSettings() {
+        fireEvent.click(screen.getByTestId('study-mode-book'));
+        fireEvent.click(screen.getByRole('button', { name: 'Book settings' }));
+        return within(screen.getByRole('dialog', { name: 'Book settings' }));
+    }
+
+    function resize(width: number) {
+        act(() => happyDOM.setViewport({ width }));
+    }
+
+    function startBook(width: number) {
+        const original = window.innerWidth;
+        onTestFinished(() => {
+            happyDOM.setViewport({ width: original });
+            localStorage.removeItem('study.bookSettings');
+        });
+        resize(width);
         readyOn(mapping, {
             course: { ...polgarPart1, defaultMode: 'read', offeredModes: ['book'] },
             copyPgn: '1. e4 e5 *',
         });
-        const openSettings = () => {
-            fireEvent.click(screen.getByTestId('study-mode-book'));
-            fireEvent.click(screen.getByRole('button', { name: 'Book settings' }));
-            return within(screen.getByRole('dialog', { name: 'Book settings' }));
-        };
-        const menu = openSettings();
+        return openBookSettings();
+    }
+
+    it('adapts Book text size to the viewport even after other settings change', () => {
+        const menu = startBook(390);
+        const slider = menu.getByRole('slider');
+        const article = screen.getByRole('article', { hidden: true });
+        expect(slider).toHaveValue('16');
+        fireEvent.click(menu.getByText('Compact'));
+        fireEvent.click(menu.getByText('Narrow'));
+        for (const [width, size] of [
+            [768, 18],
+            [1536, 18],
+            [1920, 20],
+            [2560, 24],
+            [390, 16],
+        ]) {
+            resize(width);
+            expect(slider).toHaveValue(String(size));
+            expect(menu.getByText(`${size} px`)).toBeVisible();
+            expect(getComputedStyle(article).fontSize).toBe(`${size}px`);
+        }
+    });
+
+    it('keeps saved Book sizes including 16 until Reset restores automatic sizing', () => {
+        localStorage.setItem(
+            'study.bookSettings',
+            JSON.stringify({ size: 16, spacing: 'compact', width: 'standard' }),
+        );
+        const menu = startBook(1920);
         const slider = menu.getByRole('slider', { name: 'Text size' });
+        expect(slider).toHaveValue('16');
         expect(slider).toHaveAttribute('min', '12');
         expect(slider).toHaveAttribute('max', '32');
         fireEvent.change(slider, { target: { value: '27' } });
         expect(menu.getByText('27 px')).toBeVisible();
         fireEvent.keyDown(slider, { key: 'Escape' });
         fireEvent.click(screen.getByTestId('study-mode-read'));
-        const reopened = openSettings();
+        const reopened = openBookSettings();
+        resize(2560);
         expect(reopened.getByRole('slider')).toHaveValue('27');
         fireEvent.click(reopened.getByText('Reset'));
-        expect(reopened.getByRole('slider')).toHaveValue('16');
+        expect(reopened.getByRole('slider')).toHaveValue('24');
+        resize(1536);
+        expect(reopened.getByRole('slider')).toHaveValue('18');
     });
 
     it('shows the lesson line and enables Done in Book before practice when Read is off', async () => {
@@ -1277,7 +1324,19 @@ describe('StudyPage: offered modes', () => {
 describe('StudyPage: playing a lesson', () => {
     afterEach(cleanup);
     const mapping = { mapped: false, startCount: 0, unit: '' };
+    const space = { key: ' ', code: 'Space' };
     const button = (name: string) => screen.getByRole('button', { name });
+    function spaceDown(target = document.body, options?: KeyboardEventInit) {
+        const event = new KeyboardEvent('keydown', {
+            ...space,
+            bubbles: true,
+            cancelable: true,
+            ...options,
+        });
+        fireEvent(target, event);
+        return event;
+    }
+
     function ground() {
         const result = vi.mocked(Chessground).mock.results.at(-1);
         if (result?.type !== 'return') throw new Error('Chessground did not mount');
@@ -1338,8 +1397,65 @@ describe('StudyPage: playing a lesson', () => {
         expect(session.markItemDone).toHaveBeenCalledTimes(1);
     });
 
+    it('continues once per Space press without scrolling or revealing the next move', async () => {
+        readyOn(mapping, {
+            lesson: {
+                side: 'white',
+                pgn: '1. e4 {Central space.} e5 {Now develop.} 2. Nf3 {[%dojoHint Knight]} *',
+            },
+        });
+        await screen.findByText('White to move');
+        move('e2', 'e4');
+        expect(button('Continue')).toBeEnabled();
+        expect(spaceDown().defaultPrevented).toBe(true);
+        expect(ground().pieces.has('e5')).toBe(true);
+        expect(screen.getByText('Now develop.')).toBeVisible();
+        expect(spaceDown(document.body, { repeat: true }).defaultPrevented).toBe(true);
+        expect(button('Continue')).toBeEnabled();
+        const input = render(<input />).getByRole('textbox');
+        expect(spaceDown(input, { repeat: true }).defaultPrevented).toBe(false);
+        fireEvent.keyUp(document.body, space);
+
+        expect(spaceDown().defaultPrevented).toBe(true);
+        expect(screen.getByText('White to move')).toBeVisible();
+        expect(spaceDown(document.body, { repeat: true }).defaultPrevented).toBe(true);
+        fireEvent.keyUp(document.body, space);
+
+        expect(spaceDown().defaultPrevented).toBe(false);
+        expect(ground().movable.color).toBe('white');
+        expect(ground().drawable.autoShapes).toEqual([]);
+        expect(button('Hint')).toBeEnabled();
+        expect(screen.queryByText('Knight')).toBeNull();
+    });
+
+    it('leaves Space to controls, dialogs, shortcuts and other reader modes', async () => {
+        readyOn(mapping, { lesson: { side: 'white', pgn: '1. e4 {Central space.} e5 *' } });
+        await screen.findByText('White to move');
+        move('e2', 'e4');
+        const read = screen.getByTestId('study-mode-read');
+        const input = render(<input />).getByRole('textbox');
+        expect(spaceDown(input).defaultPrevented).toBe(false);
+        expect(spaceDown(read).defaultPrevented).toBe(false);
+        expect(spaceDown(button('Continue')).defaultPrevented).toBe(false);
+        expect(spaceDown(document.body, { shiftKey: true }).defaultPrevented).toBe(false);
+        const handled = new KeyboardEvent('keydown', { ...space, bubbles: true, cancelable: true });
+        handled.preventDefault();
+        fireEvent(document.body, handled);
+        const dialog = render(<dialog open />);
+        expect(spaceDown().defaultPrevented).toBe(false);
+        dialog.unmount();
+        expect(button('Continue')).toBeEnabled();
+        expect(ground().pieces.has('e5')).toBe(false);
+
+        fireEvent.click(read);
+        expect(screen.getByTestId('pgn-text')).toBeVisible();
+        expect(spaceDown().defaultPrevented).toBe(false);
+    });
+
     it('faces Black, plays White automatically and restores an unannotated wrong move', async () => {
         readyOn(mapping, { lesson: { side: 'black', pgn: '1. e4 e5 *' } });
+        expect(spaceDown().defaultPrevented).toBe(false);
+        expect(ground().pieces.has('e4')).toBe(false);
         expect(await screen.findByText('Black to move')).toBeVisible();
         expect(ground().orientation).toBe('black');
         expect(ground().pieces.has('e4')).toBe(true);
