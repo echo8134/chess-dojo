@@ -2,6 +2,7 @@ import { Chess, renderVariation } from '@jackstenglein/chess';
 import { Button, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
+import { readerTextSx } from './ReaderTextSettings';
 import { SolveStatus } from './SolveBoard';
 
 export type SolveReview =
@@ -56,6 +57,7 @@ export function SolveCard({ memorize, status, review }: SolveCardProps) {
                 flexGrow: 1,
                 overflowY: 'auto',
                 overflowWrap: 'anywhere',
+                ...readerTextSx,
             }}
         >
             {status.kind === 'prompt' && (

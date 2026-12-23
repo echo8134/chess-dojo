@@ -77,6 +77,25 @@ describe('UnderboardPgnText', () => {
         expect(mocks.variation).toHaveBeenCalledTimes(renders);
     });
 
+    it('overrides the viewer font size only when given a text size', () => {
+        const panel = (textSize?: number) => (
+            <ChessContext.Provider value={{ chess: new Chess() }}>
+                <UnderboardPgnText textSize={textSize} />
+            </ChessContext.Provider>
+        );
+        const inlineVar = (name: string) =>
+            screen.getByTestId('variation').parentElement?.style.getPropertyValue(name);
+
+        renderWithIntl(panel(28));
+        expect(inlineVar('--pgn-text-font-scale')).toBe('2');
+        expect(inlineVar('--pgn-inline-comment-font-size')).toBe('1.75rem');
+        cleanup();
+
+        renderWithIntl(panel());
+        expect(inlineVar('--pgn-text-font-scale')).toBe('');
+        expect(inlineVar('--pgn-inline-comment-font-size')).toBe('');
+    });
+
     it.each([true, false])(
         'applies the export setting to the move menu (disabled: %s)',
         (disableExport) => {

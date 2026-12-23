@@ -21,7 +21,17 @@ import {
     storedBytes,
 } from './courseDoc';
 import { readPgnImport } from './itemPgn';
-import { CourseOutline, EditOp, ItemId, ItemView, NewGame, SectionId, Side } from './model';
+import {
+    CourseOutline,
+    EditOp,
+    ItemId,
+    ItemSettings,
+    ItemView,
+    NewGame,
+    SectionId,
+    SectionSettings,
+    Side,
+} from './model';
 import SIZE_FIXTURES from './testdata/course_size_fixtures.json';
 import GOLDEN_SIZES from './testdata/course_sizes.golden.json';
 
@@ -445,6 +455,17 @@ const GENERATORS: Record<LoggedOp['type'], (ctx: Ctx) => LoggedOp> = {
         section: anySection(ctx),
         milestone: { tasks: 'Collect examples.' },
     }),
+    setSectionSettings: (ctx) => ({
+        type: 'setSectionSettings',
+        section: anySection(ctx),
+        settings: ctx.pick([
+            { description: 'Say "hi" [now] {50%} \\ to é' },
+            { description: undefined },
+            { defaultMode: 'memorize' as const },
+            { defaultMode: undefined, offeredModes: [] },
+            { offeredModes: ['read' as const, 'lesson' as const] },
+        ]),
+    }),
     setItemMilestone: (ctx) => ({
         type: 'setItemMilestone',
         item: anyItem(ctx),
@@ -661,6 +682,9 @@ function checkStep(
             problems.push(`${itemId} milestone changed unexpectedly`);
         const planFree =
             plansMayChange ||
+            // An item follows the default of the section it moves to.
+            moved.has(itemId) ||
+            (op.type === 'setSectionSettings' && op.section === b.section) ||
             (edited && (op.type === 'setItemSettings' || op.type === 'boardEdit'));
         if (!planFree && JSON.stringify(a.plan) !== JSON.stringify(b.plan))
             problems.push(`${itemId} plan ${JSON.stringify(b.plan)} -> ${JSON.stringify(a.plan)}`);
@@ -706,6 +730,13 @@ function checkStep(
                 : s.milestone;
         if (JSON.stringify(after.milestone) !== JSON.stringify(notes))
             problems.push(`section ${s.id} milestone changed unexpectedly`);
+        // Without a game, the course has nowhere to store section settings.
+        const settings = (view: SectionSettings) =>
+            JSON.stringify([view.description, view.defaultMode, view.offeredModes]);
+        const wanted =
+            op.type === 'setSectionSettings' && op.section === s.id ? { ...s, ...op.settings } : s;
+        if (nowItems.size > 0 && settings(after) !== settings(wanted))
+            problems.push(`section ${s.id} settings ${settings(wanted)} -> ${settings(after)}`);
         if (after.name !== s.name && !(op.type === 'renameSection' && op.section === s.id))
             problems.push(`section ${s.id} renamed`);
     }
@@ -1738,6 +1769,11 @@ function oneOfEach(): Record<LoggedOp['type'], LoggedOp> {
             section: sid('A'),
             milestone: { tasks: 'Annotate.' },
         }),
+        setSectionSettings: seal({
+            type: 'setSectionSettings',
+            section: sid('A'),
+            settings: { description: 'Start here.', defaultMode: 'solve', offeredModes: [] },
+        }),
         addSection: seal({ type: 'addSection', name: 'Added', before: sid('V') }),
         renameSection: seal({ type: 'renameSection', section: sid('A'), name: 'Renamed' }),
         moveSection: seal({ type: 'moveSection', section: sid('E'), before: sid('A') }),
@@ -1901,6 +1937,63 @@ describe('rebase', () => {
             skipped: [],
             overwritten: [],
             overwrittenFields: [{ item: 'A/0', field: 'side', title: 'Published title' }],
+        });
+    });
+
+    it("changes and clears one chapter's offered modes without touching its siblings", () => {
+        const base = layout();
+        const seal = sealer(base);
+        const target = id('A/0');
+        const set = (course: AdoptedCourse, settings: Partial<ItemSettings>) =>
+            ok(course, seal({ type: 'setItemSettings', items: [target], settings }));
+        const offered = (course: Course) =>
+            items(readCourse(course)).map((i) => i.settings.offeredModes);
+
+        const own = set(set(base, { offeredModes: [] }), { mode: 'book' });
+        expect(offered(own)).toEqual([[], undefined, undefined]);
+        const pgns = (course: Course) => items(readCourse(course)).map((i) => i.pgn);
+        expect(pgns(own).slice(1)).toEqual(pgns(base).slice(1));
+
+        const board = ok(own, { type: 'boardEdit', item: target, pgn: '1. e4 e5 *' });
+        expect(offered(board)).toEqual([[], undefined, undefined]);
+        const cleared = set(own, { mode: 'inherit', offeredModes: undefined });
+        expect(cleared).toEqual(base);
+    });
+
+    it('imports offered modes from the game before the dialog defaults', () => {
+        const course = layout();
+        const op = sealer(course)({
+            type: 'addItems',
+            to: { section: section(course, 'Openings') },
+            games: [
+                { pgn: '1. b3 *', title: 'Own', settings: { offeredModes: [] } },
+                { pgn: '1. g3 *', title: 'Default', settings: {} },
+            ],
+            defaults: { offeredModes: ['book'] },
+            untitled: 'Game',
+        });
+        const next = ok(course, op);
+        expect(item(next, 'Own').settings.offeredModes).toEqual([]);
+        expect(item(next, 'Default').settings.offeredModes).toEqual(['book']);
+    });
+
+    it('reports an offered modes overwrite as a mode change and merges separate settings', () => {
+        const base = layout();
+        const seal = sealer(base);
+        const target = id('A/0');
+        const change = (settings: Partial<ItemSettings>) =>
+            seal({ type: 'setItemSettings', items: [target], settings });
+        const theirs = ok(base, change({ offeredModes: ['read'] }));
+
+        const merged = rebase(base, theirs, [change({ mode: 'solve' })]);
+        expect(merged.report).toEqual({ skipped: [], overwritten: [] });
+        expect(readCourse(merged.course).sections[0].items[0].settings).toEqual({
+            mode: 'solve',
+            side: 'auto',
+            offeredModes: ['read'],
+        });
+        expect(rebase(base, theirs, [change({ offeredModes: [] })]).report).toMatchObject({
+            overwrittenFields: [{ item: 'A/0', field: 'mode' }],
         });
     });
 

@@ -14,6 +14,7 @@ import { SaveAllVariationsButton } from '../boardTools/underboard/comments/SaveA
 import { HideEngine } from '../boardTools/underboard/settings/ViewerSettings';
 import {
     getPgnTextFontSx,
+    getPgnTextSizeStyle,
     PgnTextFontSize,
     PgnTextFontSizeKey,
 } from '../boardTools/underboard/settings/viewerSettingsConstants';
@@ -24,7 +25,12 @@ import StartingPositionComments from './StartingPositionComments';
 import Variation from './Variation';
 import EngineSection from './engine/EngineSection';
 
-const PgnTextBody = () => {
+interface PgnTextBodyProps {
+    /** The text size in px. By default, the text follows the viewer's font size setting. */
+    textSize?: number;
+}
+
+const PgnTextBody = ({ textSize }: PgnTextBodyProps) => {
     const ref = useRef<HTMLDivElement>(null);
     const { config, slots, slotProps, solitaire } = useChess();
     const [hideEngine] = useLocalStorage(HideEngine.Key, HideEngine.Default);
@@ -67,6 +73,8 @@ const PgnTextBody = () => {
                     width: 1,
                     ...getPgnTextFontSx(fontSize),
                 }}
+                // Inline vars override the ones set through sx.
+                style={textSize === undefined ? undefined : getPgnTextSizeStyle(textSize)}
             >
                 <GameComment />
                 <StartingPositionComments />
@@ -98,7 +106,7 @@ export function PgnTextBanners() {
     );
 }
 
-export const UnderboardPgnText = () => {
+export const UnderboardPgnText = ({ textSize }: PgnTextBodyProps) => {
     return (
         <Stack
             data-testid='pgn-text'
@@ -109,7 +117,7 @@ export const UnderboardPgnText = () => {
                 flexGrow: 1,
             }}
         >
-            <PgnTextBody />
+            <PgnTextBody textSize={textSize} />
         </Stack>
     );
 };

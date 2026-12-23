@@ -5,16 +5,20 @@ import {
 } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { describe, expect, it } from 'vitest';
 import {
+    availableStudyModes,
     chapterOf,
     concatBooks,
     courseBook,
     directoryBook,
+    inheritedMode,
     itemsOf,
     neighbours,
+    readerModes,
     sliceBook,
     StudyItem,
 } from './book';
-import { ItemId } from './courseEditor';
+import { ItemId, ItemMode, ItemView, readCourse } from './courseEditor';
+import { escapeText } from './courseEditor/itemPgn';
 import { buildMilestones } from './milestoneModel';
 
 function module(overrides: Partial<CourseModule>): CourseModule {
@@ -242,6 +246,133 @@ const legacyCourse = {
         },
     ],
 } as unknown as Course;
+
+describe('courseBook section settings', () => {
+    it('applies the section before the course, item by item, and hides its storage', () => {
+        const value = escapeText(
+            JSON.stringify({ v: 1, s: { one: { d: 'Start here.', m: 'book', o: 'solve' } } }),
+        );
+        const pgns = [
+            `[StudySectionSettings "${value}"]\n\n1. e4 *`,
+            '[StudyMode "solve"]\n[StudyOfferedModes "own"]\n\n1. d4 *',
+        ];
+        const book = courseBook({
+            ...course,
+            defaultMode: 'lesson',
+            offeredModes: ['read'],
+            chapters: [
+                { name: 'One', modules: [module({ id: 'one', pgns })] },
+                { name: 'Two', modules: [module({ id: 'two', pgns: ['1. c4 *'] })] },
+            ],
+        });
+        expect(book.chapters.map((c) => c.section)).toEqual([
+            { id: 'one', description: 'Start here.' },
+            { id: 'two' },
+        ]);
+        expect(itemsOf(book)).toMatchObject([
+            { plan: { mode: 'book' }, offeredModes: ['solve', 'book'], pgn: '1. e4 *' },
+            { plan: { mode: 'solve' }, offeredModes: ['solve'] },
+            { plan: { mode: 'lesson' }, offeredModes: ['read', 'lesson'] },
+        ]);
+    });
+});
+
+describe('courseBook offered modes', () => {
+    const offered = (tags: string[], offeredModes?: string[]) => {
+        const pgns = tags.map((tag) => `${tag}\n\n1. e4 *`);
+        const chapters = [{ name: 'One', modules: [module({ pgns })] }];
+        const items = itemsOf(courseBook({ ...course, offeredModes, chapters }));
+        return items.map((item) => availableStudyModes(item));
+    };
+
+    it("uses each chapter's own list and the course list for the rest", () => {
+        const tags = [
+            '[StudyMode "book"]\n[StudyOfferedModes "own"]',
+            '[StudyMode "lesson"]\n[StudyOfferedModes "book"]',
+            '[StudyMode "read"]\n[StudyOfferedModes "bogus"]',
+            '[StudyMode "read"]',
+        ];
+        expect(offered(tags, ['solve'])).toEqual([
+            ['book'],
+            ['lesson', 'book'],
+            ['read', 'solve'],
+            ['read', 'solve'],
+        ]);
+        expect(offered(['[StudyOfferedModes "read,book"]', ''], [])).toEqual([
+            ['read', 'book'],
+            ['read'],
+        ]);
+    });
+
+    it('offers exactly the modes a chapter names in its new list', () => {
+        const tags = [
+            '[StudyMode "lesson"]\n[StudyAllowedModes "solve,memorize"]',
+            '[StudyMode "memorize"]\n[StudyAllowedModes "none"]',
+            '[StudyMode "read"]\n[StudyAllowedModes "lesson"]\n[StudyOfferedModes "book"]',
+        ];
+        expect(offered(tags, ['book'])).toEqual([
+            ['solve', 'memorize', 'lesson'],
+            ['memorize'],
+            ['read', 'lesson'],
+        ]);
+    });
+
+    it('never adds Solve to an unedited chapter that opens in Lesson or Memorize', () => {
+        const tags = ['[StudyMode "lesson"]', '[StudyMode "memorize"]'];
+        for (const list of [undefined, ['read', 'solve']]) {
+            expect(offered(tags, list)).toEqual([
+                ['read', 'lesson'],
+                ['read', 'memorize'],
+            ]);
+        }
+    });
+
+    it('takes the practice mode of an own game from its PGN', () => {
+        const own: StudyItem = {
+            kind: 'own',
+            key: 'game:1',
+            name: 'Mine',
+            game: { cohort: '1500-1600', id: 'g1' },
+        };
+        expect(availableStudyModes(own)).toEqual(['read', 'solve']);
+        expect(availableStudyModes(own, 'memorize')).toEqual(['read', 'memorize']);
+    });
+});
+
+describe('readerModes', () => {
+    const LESSON = '1. e4 e5 *';
+    const chapter = (key: string, tags = ''): ItemView => {
+        const pgn = `${tags}\n\n${LESSON}`;
+        const [item] = readCourse({
+            ...course,
+            chapters: [{ name: 'One', modules: [module({ pgns: [pgn] })] }],
+        }).sections[0].items;
+        return { ...item, key };
+    };
+
+    it("uses the section's list and opening mode before the course's", () => {
+        const section = { offeredModes: ['memorize'] as ItemMode[] };
+        const course = { offeredModes: ['book'] as ItemMode[] };
+        expect(readerModes(chapter('k'), section, course).offeredModes).toEqual([
+            'read',
+            'memorize',
+        ]);
+        expect(readerModes(chapter('k'), { offeredModes: [] }, course).offeredModes).toEqual([
+            'read',
+        ]);
+        const own = chapter('k', '[StudyAllowedModes "solve"]');
+        expect(readerModes(own, section, course).offeredModes).toEqual(['read', 'solve']);
+        expect(
+            inheritedMode(LESSON, { defaultMode: 'book' }, { defaultMode: 'solve' }, true),
+        ).toEqual({ mode: 'book', from: 'section' });
+        expect(inheritedMode(LESSON, undefined, { defaultMode: 'solve' }, true)).toEqual({
+            mode: 'solve',
+            from: 'course',
+        });
+        expect(inheritedMode(LESSON, undefined, undefined, true).mode).toBe('lesson');
+        expect(inheritedMode(LESSON, undefined, undefined, false).mode).toBe('read');
+    });
+});
 
 describe('courseBook for a legacy course', () => {
     const book = courseBook(legacyCourse);

@@ -9,8 +9,14 @@ export type Opening =
     | { status: 'failed'; error: Extract<OpenResult, { ok: false }>['error'] }
     | { status: 'ready'; editor: CourseEditor };
 
-/** Once the user loads, reuse the session for a new course or open the saved course for editing. */
-export function useCourseSession(ref: CourseRef): Opening {
+/**
+ * Once the user loads, reuse the session for a new course or open the saved course for editing.
+ * Manual editors need their own session because shared sessions autosave.
+ */
+export function useCourseSession(
+    ref: CourseRef,
+    { manual = false }: { manual?: boolean } = {},
+): Opening {
     const api = useApi();
     const { user } = useAuth();
     // Keep the API and user in refs so a user update does not reopen the course.
@@ -24,13 +30,13 @@ export function useCourseSession(ref: CourseRef): Opening {
     useEffect(() => {
         const { api, user } = deps.current;
         if (!user) return;
-        const handed = handedOver({ type: ref.type, id: ref.id }, user);
+        const handed = manual ? undefined : handedOver({ type: ref.type, id: ref.id }, user);
         if (handed) {
             setOpening({ key, status: 'ready', editor: handed });
             return;
         }
         let cancelled = false;
-        void openCourse({ api, user }, { type: ref.type, id: ref.id }).then((result) => {
+        void openCourse({ api, user, manual }, { type: ref.type, id: ref.id }).then((result) => {
             if (cancelled) return;
             setOpening(
                 result.ok
@@ -41,9 +47,9 @@ export function useCourseSession(ref: CourseRef): Opening {
         return () => {
             cancelled = true;
         };
-    }, [key, ref.type, ref.id]);
+    }, [key, ref.type, ref.id, manual]);
 
-    // Save pending edits when the member leaves.
+    // Save pending edits when the member leaves. A manual session only releases its board.
     const editor = opening?.status === 'ready' && opening.key === key ? opening.editor : undefined;
     useEffect(() => {
         if (!editor) return;

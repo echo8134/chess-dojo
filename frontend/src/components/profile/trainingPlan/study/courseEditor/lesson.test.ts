@@ -4,6 +4,7 @@ import {
     ITEM_TAGS,
     escapeText,
     readItemFacts,
+    readPgnImport,
     writeIntro,
     writeMoveTexts,
     writeTags,
@@ -149,6 +150,25 @@ describe('answered', () => {
         ]);
     });
 
+    it('includes alternatives nested on the first move of a variation and marks accepted ones in Lesson mode', () => {
+        const pgn =
+            '1. e4 (1. d4 (1. c4 {[%dojoAccept 1] English} 1... e5) 1... d5) (1. Nf3) 1... e5 *';
+        const answers = (plan: ItemPlan) =>
+            readLesson(game(pgn), plan)
+                .after(null)
+                ?.answered.map(({ move, feedback, accepted }) => [move.san, feedback, accepted]);
+        expect(answers(WHITE)).toEqual([
+            ['d4', '', false],
+            ['c4', 'English', true],
+            ['Nf3', '', false],
+        ]);
+        expect(answers({ mode: 'memorize', side: 'white' })).toEqual([
+            ['d4', '', false],
+            ['c4', 'English', false],
+            ['Nf3', '', false],
+        ]);
+    });
+
     it('is empty without variations', () => {
         const chess = game('1. e4 e5 *');
         expect(readLesson(chess, WHITE).after(null)?.answered).toEqual([]);
@@ -165,6 +185,77 @@ describe('decoded texts', () => {
         writeMoveTexts(chess, e4, { comment: 'Plain comment', hint, wrong });
         const step = readLesson(game(render(game(render(chess)))), WHITE).after(null);
         expect(step?.texts).toEqual({ comment: 'Plain comment', hint, wrong });
+    });
+});
+
+describe('an imported Lichess interactive lesson', () => {
+    const NO_KNIGHT = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1';
+    // Lichess writes arrows as a second comment and exports no hint or wrong-move text. A chapter
+    // from a position can repeat its FEN tag.
+    const chapter = (name: string, side: string, moves: string, fen?: string) =>
+        [
+            `[Event "Model openings: ${name}"]`,
+            '[Result "*"]',
+            ...(fen ? [`[FEN "${fen}"]`] : []),
+            `[Variant "${fen ? 'From Position' : 'Standard'}"]`,
+            '[StudyName "Model openings"]',
+            `[ChapterName "${name}"]`,
+            '[ChapterURL "https://lichess.org/study/x/y"]',
+            ...(fen ? [`[FEN "${fen}"]`, '[SetUp "1"]'] : []),
+            `[Orientation "${side}"]`,
+            '[ChapterMode "gamebook"]',
+            '',
+            `${moves} *`,
+        ].join('\n');
+    const { games, problems } = readPgnImport(
+        [
+            chapter(
+                'Knights first',
+                'white',
+                '{ Open the game.\n\nThen bring out a piece. } { [%cal Ge2e4] } 1. e4 { Space. } (1. d4!? $14 { Playable, but stay with the king pawn. }) 1... e5 { Black copies you. } { [%cal Gg1f3,Rd8h4] } 2. Nf3! { It hits e5. } (2. Qh5?! { Too early. } 2... Nc6 $15)',
+            ),
+            chapter('Answer in kind', 'black', '1. e4 { [%cal Ge7e5] } 1... e5 { Equal space. }'),
+            chapter('Knight odds', 'white', '{ One piece short. } 1. e4 e5', NO_KNIGHT),
+        ].join('\n\n\n'),
+    );
+
+    it('plays each chapter as a lesson from its orientation', () => {
+        expect(problems).toEqual([]);
+        expect(games.map(({ title, settings }) => [title, settings])).toEqual([
+            ['Knights first', WHITE],
+            ['Answer in kind', BLACK],
+            ['Knight odds', WHITE],
+        ]);
+        const first = games.map(({ pgn }, i) => readLesson(game(pgn), [WHITE, BLACK, WHITE][i]));
+        expect(first.map((lesson) => lesson.after(null)?.by)).toEqual([
+            'student',
+            'opponent',
+            'student',
+        ]);
+        expect(game(games[2].pgn).setUpFen()).toBe(NO_KNIGHT);
+    });
+
+    it('keeps comments, arrows and variation feedback after a board edit, inventing no hints', () => {
+        for (const chess of [game(games[0].pgn), game(render(game(games[0].pgn)))]) {
+            const lesson = readLesson(chess, WHITE);
+            const [, e5] = chess.history();
+            expect(lesson.intro).toBe('Open the game.\n\nThen bring out a piece.');
+            expect(chess.pgn.gameComment.colorArrows).toEqual(['Ge2e4']);
+            expect(e5.commentDiag?.colorArrows).toEqual(['Gg1f3', 'Rd8h4']);
+            expect(walk(lesson).map(({ texts }) => texts)).toEqual([
+                { comment: 'Space.', hint: '', wrong: '' },
+                { comment: 'Black copies you.', hint: '', wrong: '' },
+                { comment: 'It hits e5.', hint: '', wrong: '' },
+            ]);
+            expect(walk(lesson).map((step) => step.answered.map((a) => a.feedback))).toEqual([
+                ['Playable, but stay with the king pawn.'],
+                [],
+                ['Too early.'],
+            ]);
+        }
+        const [e4] = game(games[1].pgn).history();
+        expect(e4.commentAfter ?? '').toBe('');
+        expect(e4.commentDiag?.colorArrows).toEqual(['Ge7e5']);
     });
 });
 

@@ -6,22 +6,26 @@ import { Chess, Move } from '@jackstenglein/chess';
 import { readIntro, readMoveTexts } from './itemPgn';
 import { ItemPlan, MoveTexts } from './model';
 
-/** One move of the lesson's main line with everything the player may show around it. */
+/**
+ * One move of the main line with everything the player may show around it. The lesson stays on the
+ * main line, even after the student plays an accepted alternative.
+ */
 export interface LessonStep {
-    /** The mainline move to find or to play out. */
+    /** The main line's own move to find or to play out. */
     expected: Move;
     /** The student finds a `student` move. The player makes an `opponent` move automatically. */
     by: 'student' | 'opponent';
     /**
-     * Show `hint` on request before the move and `comment` after the move. Use `wrong` when the
+     * Show `hint` before the move and `comment` after the move. Use `wrong` when the
      * student misses the expected move and no variation supplies feedback.
      */
     texts: MoveTexts;
     /**
      * Each variation offers an alternative to the expected move. Use its first move and the
-     * comment after that move for feedback.
+     * comment after that move for feedback. The same move can appear more than once. `accepted`
+     * means the author marked the move as correct. It is always false outside Lesson mode.
      */
-    answered: { move: Move; feedback: string }[];
+    answered: { move: Move; feedback: string; accepted: boolean }[];
 }
 
 export interface Lesson {
@@ -29,8 +33,8 @@ export interface Lesson {
     /** The text before the first move. */
     intro: string;
     /**
-     * Return the next mainline step. Pass null to start with the first step. At the end of the
-     * line, return undefined.
+     * Return the step after a main-line move. Pass null to start with the first step. At the end
+     * of the main line, return undefined.
      */
     after(move: Move | null): LessonStep | undefined;
 
@@ -39,6 +43,14 @@ export interface Lesson {
      * Return undefined for moves outside the main line.
      */
     step(move: Move): LessonStep | undefined;
+}
+
+/**
+ * List the first move of every variation that replaces the move. PGN can also nest an alternative
+ * on the first move of another variation, as in `1. e4 (1. d4 (1. c4))`.
+ */
+function alternativesTo(move: Move): Move[] {
+    return move.variations.flatMap(([first]) => [first, ...alternativesTo(first)]);
 }
 
 /**
@@ -60,10 +72,14 @@ export function readLesson(chess: Chess, plan: ItemPlan): Lesson {
                     ? 'student'
                     : 'opponent',
             texts: readMoveTexts(expected),
-            answered: expected.variations.map((line) => ({
-                move: line[0],
-                feedback: line[0].commentAfter ?? '',
-            })),
+            answered: alternativesTo(expected).map((move) => {
+                const { comment, accepted } = readMoveTexts(move);
+                return {
+                    move,
+                    feedback: comment,
+                    accepted: plan.mode === 'lesson' && accepted === true,
+                };
+            }),
         };
     }
 

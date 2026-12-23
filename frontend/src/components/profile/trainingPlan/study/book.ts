@@ -6,14 +6,18 @@ import {
 } from '@jackstenglein/chess-dojo-common/src/database/directory';
 import { shortHash } from './copies';
 import {
-    DEFAULT_OFFERED_MODES,
+    automaticMode,
+    chapterModes,
+    CourseSettings,
+    ITEM_MODES,
     ItemId,
     ItemMode,
     ItemPlan,
+    ItemView,
     MilestoneText,
-    OFFERED_MODES,
-    OfferedMode,
     readCourse,
+    SectionId,
+    SectionView,
 } from './courseEditor';
 
 /** The Reader shows the course PGN until the student has a working copy. */
@@ -26,7 +30,10 @@ export interface CanonicalItem {
     /** The course item's plan. A working copy never changes it. */
     plan: ItemPlan;
     allowExport: boolean;
-    offeredModes?: OfferedMode[];
+    /** Compare items against this mode in the course contents when the section sets one. */
+    sectionDefaultMode?: ItemMode;
+    /** The modes the member can choose. Omit for the Reader's default choices. */
+    offeredModes?: ItemMode[];
     milestone?: MilestoneText;
 }
 
@@ -42,7 +49,10 @@ export type StudyItem = CanonicalItem | OwnItem;
 
 export interface StudyChapter {
     /** Absent for chapters assembled from a directory. */
-    course?: Pick<Course, 'type' | 'id' | 'owner' | 'allowExport' | 'kind' | 'coverUrl'>;
+    course?: Pick<Course, 'type' | 'id' | 'owner' | 'allowExport' | 'kind' | 'coverUrl'> &
+        Pick<CourseSettings, 'defaultMode' | 'offeredModes'>;
+    /** The course section behind the chapter. Its ID is unique only within the course. */
+    section?: { id: SectionId; description?: string };
     milestones?: { mode: 'chapter' } | { mode: 'section'; id: string; text?: MilestoneText };
     name: string;
     items: StudyItem[];
@@ -60,21 +70,53 @@ async function gameItemKey(game: GameKey): Promise<string> {
     return `game:${await shortHash(`${game.cohort}/${game.id}`)}`;
 }
 
-/** Lesson and two-sided memorization share the practice slot with Solve. */
-export const studyModeSlot = {
-    read: 'read',
-    book: 'book',
-    solve: 'solve',
-    memorize: 'solve',
-    lesson: 'solve',
-} as const satisfies Record<ItemMode, OfferedMode>;
+/**
+ * The modes the member can choose for an item, in menu order.
+ *
+ * @param opening The mode the item opens in. An own game takes it from its loaded PGN.
+ */
+export function availableStudyModes(
+    item: OwnItem | Pick<CanonicalItem, 'kind' | 'plan' | 'offeredModes'>,
+    opening: ItemMode = item.kind === 'canonical' ? item.plan.mode : 'read',
+): readonly ItemMode[] {
+    const offered = item.kind === 'canonical' ? item.offeredModes : undefined;
+    return offered
+        ? ITEM_MODES.filter((mode) => mode === opening || offered.includes(mode))
+        : chapterModes(opening, {});
+}
 
-export function availableStudyModes(item: StudyItem): readonly OfferedMode[] {
-    if (item.kind === 'own') return DEFAULT_OFFERED_MODES;
-    const offered = item.offeredModes ?? DEFAULT_OFFERED_MODES;
-    return OFFERED_MODES.filter(
-        (mode) => mode === studyModeSlot[item.plan.mode] || offered.includes(mode),
-    );
+/** The mode of an item without its own, and the setting that decides it. */
+export interface InheritedMode {
+    mode: ItemMode;
+    from: 'section' | 'course';
+}
+
+export function inheritedMode(
+    pgn: string,
+    section: Pick<SectionView, 'defaultMode'> | undefined,
+    course: Pick<CourseSettings, 'defaultMode'> | undefined,
+    previewLesson: boolean,
+): InheritedMode {
+    if (section?.defaultMode) return { mode: section.defaultMode, from: 'section' };
+    const mode = course?.defaultMode ?? (previewLesson ? 'lesson' : automaticMode(pgn));
+    return { mode, from: 'course' };
+}
+
+/** How the Reader opens an item and the modes it offers, from the editor's view of the item. */
+export function readerModes(
+    item: Pick<ItemView, 'key' | 'pgn' | 'plan' | 'settings'>,
+    section: Pick<SectionView, 'defaultMode' | 'offeredModes'> | undefined,
+    course: Pick<CourseSettings, 'defaultMode' | 'offeredModes'> | undefined,
+): Required<Pick<CanonicalItem, 'plan' | 'offeredModes'>> {
+    const plan = item.plan;
+    return {
+        plan,
+        offeredModes: chapterModes(plan.mode, {
+            item,
+            section,
+            course,
+        }),
+    };
 }
 
 export function courseBook(course: Course): StudyBook {
@@ -86,6 +128,8 @@ export function courseBook(course: Course): StudyBook {
         allowExport: outline.settings.allowExport,
         coverUrl: course.coverUrl,
         kind: course.kind,
+        defaultMode: outline.settings.defaultMode,
+        offeredModes: outline.settings.offeredModes,
     };
     const mode = outline.settings.milestoneMode;
     const chapters = outline.sections.flatMap((section): StudyChapter[] =>
@@ -94,6 +138,7 @@ export function courseBook(course: Course): StudyBook {
                   {
                       name: section.name,
                       course: source,
+                      section: { id: section.id, description: section.description },
                       milestones:
                           mode === 'section'
                               ? {
@@ -111,9 +156,9 @@ export function courseBook(course: Course): StudyBook {
                           name: item.title,
                           pgn: item.pgn,
                           milestone: mode === 'chapter' ? item.milestone : undefined,
-                          plan: item.plan,
                           allowExport: source.allowExport,
-                          offeredModes: outline.settings.offeredModes,
+                          ...(section.defaultMode && { sectionDefaultMode: section.defaultMode }),
+                          ...readerModes(item, section, source),
                       })),
                   },
               ]

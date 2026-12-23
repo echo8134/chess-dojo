@@ -180,7 +180,7 @@ function recording(gateway: CourseGateway) {
 interface Fixture {
     server: FakeCourseServer;
     store: WritableCourseStore;
-    open(who: User, ref?: CourseRef, prefix?: string): Promise<Opened>;
+    open(who: User, ref?: CourseRef, prefix?: string, manual?: boolean): Promise<Opened>;
 }
 
 interface Opened {
@@ -202,10 +202,11 @@ function setup(initial: Course = memberCourse(), owner: User = memberA): Fixture
             who,
             ref = initial.type === CourseType.Study ? STUDY_REF : MEMBER_REF,
             prefix = 'x',
+            manual = false,
         ) {
             const recorder = recording(httpCourseGateway(server.api(() => who)));
             const env: SessionEnv = { gateway: recorder.gateway, store, mint: counterMint(prefix) };
-            const opened = await openCourseVia(env, { user: who }, ref);
+            const opened = await openCourseVia(env, { user: who, manual }, ref);
             if (!opened.ok) throw new Error(opened.error);
             const states: SaveState['status'][] = [];
             opened.editor.subscribe(() => states.push(opened.editor.getState().save.status));
@@ -903,6 +904,35 @@ describe('the board', () => {
             wrong: 'Not that',
         });
         expect(stored.getComment(CommentType.After, null)).toBe('The open game.');
+    });
+
+    it('saves, undoes and removes the mark on an accepted alternative', async () => {
+        const fixture = setup();
+        const { editor } = await fixture.open(memberA);
+        const chess = boardOf(editor, 'a');
+        const bound = editor.bindBoard(id('a'), chess);
+        const c5 = (game: Chess) => game.history()[1].variations[0][0];
+        const saved = async () => {
+            await editor.flush();
+            const { pgn } = itemOf(storedOutline(fixture.server), 'a');
+            return readMoveTexts(c5(new Chess({ pgn })));
+        };
+        const texts = { comment: 'Also good.', hint: 'Fight for d4', wrong: '' };
+        chess.seek(firstMove(chess));
+        chess.move('c5');
+        bound.setTexts(c5(chess), texts);
+        const unmarked = chess.renderPgn();
+
+        expect(bound.setTexts(c5(chess), { accepted: true })).toEqual({ ok: true });
+        expect(await saved()).toStrictEqual({ ...texts, accepted: true });
+
+        restorePgn(chess, unmarked);
+        expect(await saved()).toStrictEqual(texts);
+
+        bound.setTexts(c5(chess), { accepted: true });
+        expect(await saved()).toStrictEqual({ ...texts, accepted: true });
+        bound.setTexts(c5(chess), { accepted: false });
+        expect(await saved()).toStrictEqual(texts);
     });
 
     it('stops taking edits from a released board', async () => {
@@ -1680,6 +1710,203 @@ describe('two editors', () => {
                     },
                 ],
             },
+        });
+    });
+});
+
+describe('manual sessions', () => {
+    const open = (fixture: Fixture) => fixture.open(memberA, MEMBER_REF, 'm', true);
+    const rename = (editor: CourseEditor, itemId: string, title: string) =>
+        expect(editor.apply({ type: 'renameItem', item: id(itemId), title }).ok).toBe(true);
+    const titleOf = (editor: CourseEditor, itemId: string) =>
+        itemOf(editor.getState().outline, itemId).title;
+
+    it('writes only on flush and includes the board as the author sees it', async () => {
+        const fixture = setup();
+        const { editor, sent } = await open(fixture);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        rename(editor, 'a', 'Local');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sent).toEqual([]);
+
+        chess.seek(lastMove(chess));
+        chess.move('Nf3');
+        expect(editor.getState().save.status).toBe('unsaved');
+        expect((await editor.flush()).status).toBe('saved');
+        expect(sent).toHaveLength(1);
+        const stored = itemOf(storedOutline(fixture.server), 'a');
+        expect(stored.title).toBe('Local');
+        expect(movetext(stored.pgn)).toContain('2. Nf3');
+
+        expect((await editor.flush()).status).toBe('saved');
+        expect(sent).toHaveLength(1);
+    });
+
+    it('releases its board without saving when it closes', async () => {
+        const fixture = setup();
+        const { editor, sent } = await open(fixture);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        chess.seek(lastMove(chess));
+        chess.move('Nf3');
+        expect((await editor.close()).status).toBe('unsaved');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sent).toEqual([]);
+        expect(movetext(itemOf(editor.getState().outline, 'a').pgn)).toContain('2. Nf3');
+    });
+
+    it('repeats an unconfirmed save only on the next flush, then sends later edits', async () => {
+        const fixture = setup();
+        const { editor, sent, writes } = await open(fixture);
+        fixture.server.schedule({ kind: 'drop' }, 'PUT');
+        rename(editor, 'a', 'First');
+        expect(await editor.flush()).toMatchObject({ status: 'failed', retrying: false });
+        rename(editor, 'b', 'Second');
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(writes).toEqual(['unavailable']);
+        expect(titleOf(editor, 'a')).toBe('First');
+
+        expect((await editor.flush()).status).toBe('saved');
+        expect(writes).toEqual(['unavailable', 'saved', 'saved']);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(titles(storedOutline(fixture.server))[0]).toEqual(['First', 'Second', 'C']);
+    });
+
+    it('asks the server again when the author saves a refused draft', async () => {
+        const fixture = setup();
+        const { editor, writes } = await open(fixture);
+        fixture.server.schedule({ kind: 'fail', status: 403 }, 'PUT');
+        rename(editor, 'a', 'Local');
+        expect((await editor.flush()).status).toBe('blocked');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(writes).toEqual(['forbidden']);
+        expect((await editor.flush()).status).toBe('saved');
+    });
+
+    it('sends nothing while the board cannot be read', async () => {
+        const fixture = setup();
+        const { editor, sent } = await open(fixture);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        rename(editor, 'b', 'Local');
+        chess.setComment('broken }');
+        expect(await editor.flush()).toMatchObject({
+            status: 'blocked',
+            reason: { kind: 'unreadableItem' },
+        });
+        expect(sent).toEqual([]);
+    });
+
+    it('rebases an explicit save on a version saved elsewhere', async () => {
+        const fixture = setup();
+        const { editor, writes } = await open(fixture);
+        const remote = await fixture.open(admin);
+        rename(remote.editor, 'b', 'Theirs');
+        await remote.editor.flush();
+        rename(editor, 'a', 'Mine');
+        expect((await editor.flush()).status).toBe('saved');
+        expect(writes).toEqual(['conflict', 'saved']);
+        expect(titles(storedOutline(fixture.server))[0]).toEqual(['Mine', 'Theirs', 'C']);
+    });
+
+    it('discards every edit without a request, also after a conflict', async () => {
+        const fixture = setup();
+        const { editor, writes } = await open(fixture);
+        const chess = boardOf(editor, 'a');
+        editor.bindBoard(id('a'), chess);
+        chess.seek(lastMove(chess));
+        chess.move('Nf3');
+        rename(editor, 'a', 'Mine');
+        const { epoch } = editor.getState();
+        editor.discardDraft();
+        expect(editor.getState()).toMatchObject({ epoch: epoch + 1, save: { status: 'saved' } });
+        expect(titleOf(editor, 'a')).toBe('A');
+        expect(movetext(itemOf(editor.getState().outline, 'a').pgn)).toBe('1. e4 e5 *');
+        expect(writes).toEqual([]);
+
+        const remote = await fixture.open(admin);
+        rename(remote.editor, 'a', 'Theirs');
+        await remote.editor.flush();
+        rename(editor, 'a', 'Mine');
+        expect((await editor.flush()).status).toBe('conflict');
+        editor.discardDraft();
+        expect(editor.getState().save.status).toBe('saved');
+        expect(titleOf(editor, 'a')).toBe('Theirs');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(writes).toEqual(['conflict']);
+    });
+
+    describe('restoring a draft', () => {
+        it('continues with the same edits, including a cleared setting', async () => {
+            const course = memberCourse();
+            course.chapters?.[0].modules[0].pgns?.splice(
+                0,
+                1,
+                item('a', 'A', '1. e4 e5 *', '\n[StudyOfferedModes "book"]'),
+            );
+            const fixture = setup(course);
+            const first = await open(fixture);
+            expect(first.editor.takeDraft()).toBeUndefined();
+            rename(first.editor, 'b', 'Local');
+            first.editor.apply({
+                type: 'setItemSettings',
+                items: [id('a')],
+                settings: { offeredModes: undefined },
+            });
+            const draft = first.editor.takeDraft();
+            if (!draft) throw new Error('no draft');
+
+            const { editor, sent } = await open(fixture);
+            expect(editor.checkDraft(draft)).toBe('current');
+            expect(editor.restoreDraft(draft)).toBe(true);
+            expect(editor.getState()).toMatchObject({ epoch: 1, save: { status: 'unsaved' } });
+            expect(titleOf(editor, 'b')).toBe('Local');
+            expect(itemOf(editor.getState().outline, 'a').settings.offeredModes).toBeUndefined();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(sent).toEqual([]);
+
+            expect((await editor.flush()).status).toBe('saved');
+            const stored = storedOutline(fixture.server);
+            expect(itemOf(stored, 'b').title).toBe('Local');
+            expect(itemOf(stored, 'a').settings.offeredModes).toBeUndefined();
+        });
+
+        it('checks a changed course for conflicts, and a discard shows its current version', async () => {
+            const fixture = setup();
+            const first = await open(fixture);
+            rename(first.editor, 'a', 'Mine');
+            const draft = first.editor.takeDraft() ?? '';
+            const remote = await fixture.open(admin);
+            rename(remote.editor, 'a', 'Theirs');
+            await remote.editor.flush();
+
+            const discarded = await open(fixture);
+            expect(discarded.editor.checkDraft(draft)).toBe('changed');
+            expect(discarded.editor.restoreDraft(draft)).toBe(true);
+            discarded.editor.discardDraft();
+            expect(titleOf(discarded.editor, 'a')).toBe('Theirs');
+            expect(discarded.sent).toEqual([]);
+
+            const { editor } = await open(fixture);
+            editor.restoreDraft(draft);
+            expect((await editor.flush()).status).toBe('conflict');
+            expect(itemOf(storedOutline(fixture.server), 'a').title).toBe('Theirs');
+            expect((await editor.resolveConflict('keepMine')).status).toBe('saved');
+            expect(itemOf(storedOutline(fixture.server), 'a').title).toBe('Mine');
+        });
+
+        it('refuses text that is not a draft of this course', async () => {
+            const fixture = setup();
+            const { editor } = await open(fixture);
+            rename(editor, 'a', 'Mine');
+            const draft = editor.takeDraft() ?? '';
+            editor.discardDraft();
+            for (const text of ['', 'null', '{}', draft.replaceAll(MEMBER_REF.id, 'memberA.x')]) {
+                expect(editor.checkDraft(text)).toBe('unusable');
+                expect(editor.restoreDraft(text)).toBe(false);
+            }
+            expect(editor.getState().save.status).toBe('saved');
         });
     });
 });

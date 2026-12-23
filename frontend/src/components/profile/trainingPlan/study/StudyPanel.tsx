@@ -1,5 +1,6 @@
 import { RequestSnackbar, useRequest } from '@/api/Request';
 import { formatTime } from '@/board/pgn/boardTools/underboard/clock/ClockUsage';
+import { BlockBoardKeyboardShortcuts } from '@/board/pgn/PgnBoard';
 import { UnderboardPgnText } from '@/board/pgn/pgnText/PgnText';
 import { TimerContext } from '@/components/timer/TimerContext';
 import {
@@ -8,6 +9,7 @@ import {
     ChevronLeft,
     ChevronRight,
     ContentCopy,
+    EditOutlined,
     Pause,
     PlayArrow,
     Undo,
@@ -26,16 +28,16 @@ import {
 } from '@mui/material';
 import { useFormatter, useTranslations } from 'next-intl';
 import { ReactNode, use, useLayoutEffect, useRef } from 'react';
-import {
-    availableStudyModes,
-    chapterOf,
-    neighbours,
-    StudyBook,
-    StudyItem,
-    studyModeSlot,
-} from './book';
+import { availableStudyModes, chapterOf, neighbours, StudyBook, StudyItem } from './book';
 import type { ItemMode } from './courseEditor';
 import { LessonCard, LessonControls } from './LessonCard';
+import {
+    footerButtonSx,
+    ReaderTextSettings,
+    readerTextStyle,
+    useAlwaysShowHints,
+    useReaderTextSize,
+} from './ReaderTextSettings';
 import { StudyMode } from './selectors';
 import { SolveStatus } from './SolveBoard';
 import { SolveCard, SolveReview } from './SolveCard';
@@ -66,8 +68,12 @@ export interface StudyPanelProps {
     isDone: boolean;
     status?: PracticeStatus;
     bookContent?: ReactNode;
+    /** Replaces the text settings in Book, including the edit button beside them. */
     bookControls?: ReactNode;
+    /** The mode the chapter opens in. */
     chapterMode?: ItemMode;
+    /** The mode on screen. Omit it to infer the mode from the status and the content. */
+    mode?: ItemMode;
     solveReview?: SolveReview;
     practiceExport?: { getPgn: () => string; beforeFinish: boolean };
     /** The last mark recorded without a dialog. Browse mode records none. */
@@ -75,6 +81,18 @@ export interface StudyPanelProps {
     onMarkDone: () => void;
     onSelect: (item: StudyItem) => void;
     onSetMode: (kind: StudyMode['kind']) => void;
+    /** Only for members who may edit the chapter's course. */
+    onEditChapter?: () => void;
+}
+
+function inferMode(
+    status: PracticeStatus | undefined,
+    bookContent: ReactNode,
+    chapterMode: ItemMode | undefined,
+): ItemMode {
+    if (!status) return bookContent ? 'book' : 'read';
+    if (status.kind === 'lesson') return 'lesson';
+    return chapterMode === 'memorize' ? 'memorize' : 'solve';
 }
 
 /**
@@ -92,26 +110,33 @@ export function StudyPanel({
     bookContent,
     bookControls,
     chapterMode = current.kind === 'canonical' ? current.plan.mode : undefined,
+    mode = inferMode(status, bookContent, chapterMode),
     solveReview,
     practiceExport,
     mark,
     onMarkDone,
     onSelect,
     onSetMode,
+    onEditChapter,
 }: StudyPanelProps) {
     const t = useTranslations('study');
     const format = useFormatter();
+    const text = useReaderTextSize();
+    const [alwaysShowHints, setAlwaysShowHints] = useAlwaysShowHints();
     const chapter = chapterOf(book, current);
     const { prev, next } = neighbours(book, current, session?.done);
-    const modes = availableStudyModes(current);
-    const practice = chapterMode === 'lesson' || chapterMode === 'memorize' ? chapterMode : 'solve';
-    const practiceMode = practice === 'lesson' ? 'lesson' : 'solve';
-    const mode = status ? practiceMode : bookContent ? 'book' : 'read';
-    const labels = {
-        read: t('solve.read'),
-        solve: practice === 'solve' ? t('solve.solve') : t(`manage.modes.${practice}`),
-        book: t('manage.modes.book'),
+    const modes = availableStudyModes(current, chapterMode);
+    const lesson = status?.kind === 'lesson' ? status : undefined;
+    const inLesson = lesson !== undefined;
+    const hints = lesson && {
+        always: alwaysShowHints,
+        change: (always: boolean) => {
+            setAlwaysShowHints(always);
+            lesson.send({ type: 'hint', choice: always ? 'auto' : 'hidden' });
+        },
     };
+    // Read, Book and Lesson open directly on their text and name their region instead.
+    const titled = status !== undefined && !inLesson;
     const onNext = next ? () => onSelect(next) : undefined;
     const undo = mark?.canUndo ? mark : undefined;
     const complete =
@@ -122,16 +147,23 @@ export function StudyPanel({
     const portal = () =>
         footer.current?.closest<HTMLElement>(':fullscreen, dialog:modal') ?? document.body;
     const markLabel = t(undo ? 'session.undo' : isDone ? 'session.completed' : 'session.done');
-    const choices = ['read', practiceMode, 'book'] as const;
-    const options = choices
-        .filter((kind) => modes.includes(studyModeSlot[kind]))
-        .map((value) => ({ value, label: labels[studyModeSlot[value]] }));
-    const modeLabel = modes.includes('book')
-        ? format.list(
-              options.map(({ label }) => label),
-              { type: 'disjunction' },
-          )
-        : t(`${practice}.modeSwitch`);
+    const options = modes.map((value) => ({
+        value,
+        label:
+            value === 'read' || value === 'solve'
+                ? t(`solve.${value}`)
+                : t(`manage.modes.${value}`),
+    }));
+    const [firstMode, otherMode] = modes;
+    const modeLabel =
+        modes.length === 2 &&
+        firstMode === 'read' &&
+        (otherMode === 'solve' || otherMode === 'memorize' || otherMode === 'lesson')
+            ? t(`${otherMode}.modeSwitch`)
+            : format.list(
+                  options.map(({ label }) => label),
+                  { type: 'disjunction' },
+              );
     const showCopy =
         !modes.includes('read') &&
         practiceExport &&
@@ -170,7 +202,7 @@ export function StudyPanel({
     }, [showModes]);
 
     const modeSwitch = showModes && (
-        <Box sx={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+        <Box sx={{ position: 'relative', display: 'flex', minWidth: 0, maxWidth: '100%' }}>
             <ToggleButtonGroup
                 ref={buttonsRef}
                 size='small'
@@ -204,9 +236,12 @@ export function StudyPanel({
                 inputProps={{ 'aria-label': modeLabel }}
                 sx={{
                     display: 'none',
+                    alignItems: 'stretch',
+                    minWidth: 0,
                     fontSize: '0.8125rem',
                     '& .MuiNativeSelect-select': { height: 'auto', lineHeight: 1.5, py: 0.75 },
                     '[data-layout="select"] &': { display: 'inline-flex' },
+                    '@media (pointer: coarse)': { minHeight: 44 },
                 }}
             >
                 {options.map(({ value, label }) => (
@@ -220,49 +255,66 @@ export function StudyPanel({
 
     return (
         <Stack data-testid='study-panel' sx={{ flexGrow: 1, minHeight: 0 }}>
-            <Stack sx={{ px: 1.5, pt: 1.5, pb: 1, flexShrink: 0 }}>
-                <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
-                    {current.name}
-                </Typography>
-                <Typography variant='body2' sx={{ color: 'text.secondary' }} noWrap>
-                    {chapter && chapter.name !== current.name ? chapter.name : book.title}
-                </Typography>
-                {onOpenCopy && (
-                    <Stack direction='row' sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                        <Typography variant='caption' color='text.secondary'>
-                            {t('edit.savedPreview')}
+            {(titled || onOpenCopy || hasCopy) && (
+                <Stack sx={{ px: 1.5, pt: 1.5, pb: 1, flexShrink: 0 }}>
+                    {titled && (
+                        <>
+                            <Typography variant='subtitle1' sx={{ fontWeight: 500 }} noWrap>
+                                {current.name}
+                            </Typography>
+                            <Typography variant='body2' sx={{ color: 'text.secondary' }} noWrap>
+                                {chapter && chapter.name !== current.name
+                                    ? chapter.name
+                                    : book.title}
+                            </Typography>
+                        </>
+                    )}
+                    {onOpenCopy && (
+                        <Stack
+                            direction='row'
+                            sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
+                        >
+                            <Typography variant='caption' color='text.secondary'>
+                                {t('edit.savedPreview')}
+                            </Typography>
+                            <Button size='small' onClick={onOpenCopy}>
+                                {t('edit.openCopy')}
+                            </Button>
+                        </Stack>
+                    )}
+                    {hasCopy && (
+                        <Typography
+                            variant='caption'
+                            sx={{ color: 'dojoOrange.main' }}
+                            data-testid='study-your-copy'
+                        >
+                            {t('yourCopy')}
                         </Typography>
-                        <Button size='small' onClick={onOpenCopy}>
-                            {t('edit.openCopy')}
-                        </Button>
-                    </Stack>
-                )}
-                {hasCopy && (
-                    <Typography
-                        variant='caption'
-                        sx={{ color: 'dojoOrange.main' }}
-                        data-testid='study-your-copy'
-                    >
-                        {t('yourCopy')}
-                    </Typography>
-                )}
-            </Stack>
-            <Stack sx={{ flexGrow: 1, minHeight: 0 }}>
+                    )}
+                </Stack>
+            )}
+            <Stack
+                role={titled ? undefined : 'region'}
+                aria-label={titled ? undefined : current.name}
+                sx={{ flexGrow: 1, minHeight: 0 }}
+                style={mode === 'book' ? undefined : readerTextStyle(text.size)}
+            >
                 {status?.kind === 'lesson' ? (
                     <LessonCard
                         state={status.state}
                         send={status.send}
+                        alwaysShowHints={alwaysShowHints}
                         onNext={onNext}
                         onRead={modes.includes('read') ? () => onSetMode('read') : undefined}
                     />
                 ) : status ? (
                     <SolveCard
-                        memorize={practice === 'memorize'}
+                        memorize={mode === 'memorize'}
                         status={status}
                         review={solveReview ?? { kind: 'read', open: () => onSetMode('read') }}
                     />
                 ) : (
-                    (bookContent ?? <UnderboardPgnText />)
+                    (bookContent ?? <UnderboardPgnText textSize={text.size} />)
                 )}
             </Stack>
             {!session && (
@@ -303,7 +355,7 @@ export function StudyPanel({
                             mx: 0,
                             '& .MuiIconButton-root': { p: 0.5 },
                             '& .MuiButton-startIcon': { mx: 0 },
-                            '& .MuiIconButton-sizeSmall': { width: 26, height: 30, p: 0.25 },
+                            '& .MuiIconButton-sizeSmall': { width: 26, p: 0.25 },
                         },
                     }}
                 >
@@ -323,15 +375,17 @@ export function StudyPanel({
                             '@container study-footer (max-width: 660px)': { gap: 0 },
                         }}
                     >
-                        <FooterAction
-                            label={t('session.previous')}
-                            container={portal}
-                            onClick={() => prev && onSelect(prev)}
-                            disabled={!prev}
-                            data-testid='study-prev'
-                        >
-                            <ChevronLeft />
-                        </FooterAction>
+                        {!inLesson && (
+                            <FooterAction
+                                label={t('session.previous')}
+                                container={portal}
+                                onClick={() => prev && onSelect(prev)}
+                                disabled={!prev}
+                                data-testid='study-prev'
+                            >
+                                <ChevronLeft />
+                            </FooterAction>
+                        )}
                         {session && (
                             <FooterAction
                                 label={markLabel}
@@ -354,30 +408,42 @@ export function StudyPanel({
                                 {undo ? <Undo /> : isDone ? <CheckCircle /> : <Check />}
                             </FooterAction>
                         )}
-                        <FooterAction
-                            label={t('session.next')}
-                            container={portal}
-                            onClick={onNext}
-                            disabled={!onNext}
-                            data-testid={undo && onNext ? 'study-mark-next' : 'study-next'}
-                        >
-                            <ChevronRight />
-                        </FooterAction>
+                        {!inLesson && (
+                            <FooterAction
+                                label={t('session.next')}
+                                container={portal}
+                                onClick={onNext}
+                                disabled={!onNext}
+                                data-testid={undo && onNext ? 'study-mark-next' : 'study-next'}
+                            >
+                                <ChevronRight />
+                            </FooterAction>
+                        )}
                     </Stack>
                     <Stack
                         direction='row'
                         sx={{
                             width: 'max-content',
+                            // Wrap only when the tools need more than a full row to themselves.
+                            maxWidth: '100%',
+                            flexWrap: 'wrap',
+                            justifyContent: 'flex-end',
                             marginInlineStart: 'auto',
                             // The board's resize handle occupies the bottom-right corner in Read.
                             pr: mode === 'read' ? '1.5rem' : 0,
-                            alignItems: 'center',
+                            alignItems: 'stretch',
                             gap: 0.75,
-                            '@container study-footer (max-width: 660px)': { gap: 0 },
+                            '@container study-footer (max-width: 660px)': { gap: 0.5 },
                         }}
                     >
                         {showCopy && <PracticeCopyButton getPgn={practiceExport.getPgn} />}
                         {bookControls}
+                        {mode !== 'book' && (
+                            <>
+                                <EditChapterButton onClick={onEditChapter} container={portal} />
+                                <ReaderTextSettings {...text} hints={hints} container={portal} />
+                            </>
+                        )}
                         {modeSwitch}
                     </Stack>
                 </Box>
@@ -400,6 +466,32 @@ function FooterAction({
     );
 }
 
+/** Sits beside the settings button in every mode. Renders nothing without permission to edit. */
+export function EditChapterButton({
+    onClick,
+    container,
+}: {
+    onClick?: () => void;
+    container: () => HTMLElement;
+}) {
+    const t = useTranslations('study.edit');
+    if (!onClick) return null;
+    return (
+        <FooterAction
+            label={t('start')}
+            container={container}
+            size='small'
+            color='primary'
+            // Otherwise the board's Enter shortcut cancels the press.
+            className={BlockBoardKeyboardShortcuts}
+            onClick={onClick}
+            sx={footerButtonSx}
+        >
+            <EditOutlined fontSize='small' />
+        </FooterAction>
+    );
+}
+
 function PracticeCopyButton({ getPgn }: { getPgn: () => string }) {
     const t = useTranslations();
     const request = useRequest<string>();
@@ -418,6 +510,7 @@ function PracticeCopyButton({ getPgn }: { getPgn: () => string }) {
                 onClick={copy}
                 aria-label={t('analysisBoard.boardButtons.copyPgn')}
                 title={t('analysisBoard.boardButtons.copyPgn')}
+                sx={{ alignSelf: 'center' }}
             >
                 <ContentCopy fontSize='small' />
             </IconButton>

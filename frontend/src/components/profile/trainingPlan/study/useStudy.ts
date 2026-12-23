@@ -31,10 +31,10 @@ import {
     courseBook,
     directoryBook,
     itemsOf,
+    readerModes,
     sliceBook,
     StudyBook,
     StudyItem,
-    studyModeSlot,
 } from './book';
 import { copyHeaders, exportAllowed, findCopies, studyStamp } from './copies';
 import { courseStore, type ItemMode, ItemView, resolvePlan } from './courseEditor';
@@ -139,7 +139,7 @@ export interface StudyReady {
     canLeaveBoard: () => boolean;
     /** Select Book before loading a saved copy to stay in fullscreen across chapters. */
     bookMode: boolean;
-    /** Book applies to this course. Read and practice apply to the selected item. */
+    /** Book applies to this course. Every other mode applies to the selected item. */
     setMode: (item: StudyItem, kind: StudyMode['kind']) => boolean;
     /** Returns from the course editor to the saved chapter in the Reader. */
     showSavedChapter: (item?: ItemView) => void;
@@ -1063,13 +1063,13 @@ export function useStudy(
             if (!canLeaveBoard()) {
                 return false;
             }
-            const slot = studyModeSlot[kind];
-            const ownMode = item.kind === 'canonical' && slot === studyModeSlot[item.plan.mode];
+            const offered = availableStudyModes(item);
+            const ownMode = item.kind === 'canonical' && kind === item.plan.mode;
             const course = book && chapterOf(book, item)?.course;
-            if (course && item.kind === 'canonical') {
+            // A chapter without Book has no say in whether the course's other chapters open in it.
+            if (course && item.kind === 'canonical' && offered.includes('book')) {
                 const key = `${course.type}/${course.id}`;
-                const choseBook =
-                    kind === 'book' && !ownMode && item.offeredModes?.includes('book');
+                const choseBook = kind === 'book' && !ownMode;
                 setBookCourses((previous) => {
                     const selected = new Set(previous);
                     if (choseBook) selected.add(key);
@@ -1077,7 +1077,7 @@ export function useStudy(
                     return selected;
                 });
             }
-            if (ownMode || !availableStudyModes(item).includes(slot)) clearItemMode(item.key);
+            if (ownMode || !offered.includes(kind)) clearItemMode(item.key);
             else if (kind !== 'book')
                 setOverrides((previous) => new Map(previous).set(item.key, kind));
             return true;
@@ -1091,12 +1091,26 @@ export function useStudy(
         if (item) {
             // A personal copy keeps its own annotations across an editor visit.
             if (!copyGame && !savedKey) chessRef.current = null;
-            chapter = { ...current, name: item.title, pgn: item.pgn, plan: item.plan };
+            const section = book && chapterOf(book, current);
+            chapter = {
+                ...current,
+                name: item.title,
+                pgn: item.pgn,
+                ...readerModes(
+                    item,
+                    {
+                        defaultMode: item.sectionDefaultMode,
+                        offeredModes: item.sectionOfferedModes,
+                    },
+                    section?.course,
+                ),
+            };
             setCurrent(chapter);
         }
-        // Preview an authored Book without changing how the member reads other chapters.
+        // Open the chapter the way its author left it. An authored Book keeps the member's choice of
+        // Book for other chapters.
         if (chapter.plan.mode === 'book') clearItemMode(chapter.key);
-        else setMode(chapter, 'read');
+        else setMode(chapter, chapter.plan.mode);
     };
 
     const workedOn = useMemo(() => new Set(copies?.keys() ?? []), [copies]);
@@ -1130,14 +1144,6 @@ export function useStudy(
         [book, current],
     );
     const mayExportCourse = sourceCourse && canExportCourse(user, sourceCourse);
-    const choice =
-        sourceCourse && bookCourses.has(`${sourceCourse.type}/${sourceCourse.id}`)
-            ? 'book'
-            : current && overrides.get(current.key);
-    const override =
-        current && choice && availableStudyModes(current).includes(studyModeSlot[choice])
-            ? choice
-            : undefined;
     const plan = useMemo(() => {
         if (current?.kind === 'canonical') return current.plan;
         if (current && loadedGame?.key === current.key) {
@@ -1145,11 +1151,26 @@ export function useStudy(
             return resolvePlan(game.pgn, { orientation: game.orientation ?? 'white' });
         }
     }, [current, loadedGame]);
+    const offeredModes = current ? availableStudyModes(current, plan?.mode) : [];
+    const choice =
+        sourceCourse &&
+        bookCourses.has(`${sourceCourse.type}/${sourceCourse.id}`) &&
+        offeredModes.includes('book')
+            ? 'book'
+            : current && overrides.get(current.key);
+    // An author can remove a mode after the member chose it.
+    const override = choice && offeredModes.includes(choice) ? choice : undefined;
     const mode = plan && resolveMode(planMode(plan), override);
     const board = useMemo<StudyBoard | undefined>(() => {
         if (view === 'contents' || !current || !plan || !mode) return undefined;
         // applySelection clears chessRef when the item changes, so chessRef holds this item's game.
         const latest = (pgn: string) => () => chessRef.current?.renderPgn() ?? pgn;
+        // Memorize shows White by default because the member plays both sides. A lesson needs the
+        // side that moves first.
+        const orientation =
+            current.kind === 'canonical' && plan.mode === 'memorize' && mode.kind === 'lesson'
+                ? resolvePlan(current.pgn, {}, 'lesson').side
+                : plan.side;
         if (savedKey) {
             if (loadedGame?.key !== current.key) return undefined;
             const game = loadedGame.game;
@@ -1159,7 +1180,7 @@ export function useStudy(
                 latestPgn: latest(game.pgn),
                 mode,
                 chapterMode: plan.mode,
-                orientation: plan.side,
+                orientation,
                 context: {
                     game,
                     onUpdateGame,
@@ -1187,7 +1208,7 @@ export function useStudy(
             latestPgn: latest(current.pgn),
             mode,
             chapterMode: plan.mode,
-            orientation: plan.side,
+            orientation,
             context,
             disableExport: !mayExportCourse,
         };

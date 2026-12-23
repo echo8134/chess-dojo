@@ -1,6 +1,7 @@
 import { Request, RequestStatus } from '@/api/Request';
 import { Link } from '@/components/navigation/Link';
 import { CanonicalItem, courseBook, StudyItem } from '@/components/profile/trainingPlan/study/book';
+import { useBookSettings } from '@/components/profile/trainingPlan/study/bookview/BookSettings';
 import {
     courseStore,
     ItemId,
@@ -20,7 +21,16 @@ import { Chess } from '@jackstenglein/chess';
 import { Chessground } from '@lichess-org/chessground';
 import { Key } from '@lichess-org/chessground/types';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+    act,
+    cleanup,
+    fireEvent,
+    render,
+    renderHook,
+    screen,
+    waitFor,
+    within,
+} from '@testing-library/react';
 import type { DetachedWindowAPI } from 'happy-dom';
 import { ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -46,6 +56,7 @@ const mocks = vi.hoisted(() => ({
     getCourse: vi.fn(),
     setCourse: vi.fn<(course: Course) => Promise<{ data: Course }>>(),
     guard: vi.fn(),
+    confirmLeave: undefined as (() => Promise<boolean>) | undefined,
     router: { push: vi.fn(), replace: vi.fn() },
     showSavedChapter: vi.fn<(item: ItemView) => void>(),
 }));
@@ -168,8 +179,15 @@ vi.mock('next/navigation', async (importOriginal) => ({
     useRouter: () => mocks.router,
 }));
 vi.mock('next-navigation-guard', () => ({
-    useNavigationGuard: ({ enabled }: { enabled: boolean }) => {
+    useNavigationGuard: ({
+        enabled,
+        confirm,
+    }: {
+        enabled: boolean;
+        confirm?: () => Promise<boolean>;
+    }) => {
         mocks.guard(enabled);
+        mocks.confirmLeave = confirm;
         return { active: false, accept: vi.fn(), reject: vi.fn() };
     },
 }));
@@ -305,10 +323,7 @@ function readyOn(
                 pgn: lesson?.pgn ?? copyPgn ?? '',
                 latestPgn: () => lesson?.pgn ?? copyPgn ?? '',
                 mode,
-                chapterMode:
-                    initialMode.kind === 'solve' && initialMode.playBothSides
-                        ? 'memorize'
-                        : initialMode.kind,
+                chapterMode: initialMode.kind,
                 orientation: lesson?.side ?? 'white',
                 context: copyPgn ? { game: { id: 'personal-copy' } } : {},
                 disableExport: !options.exportAllowed,
@@ -489,9 +504,26 @@ describe('StudyPage: editing a chapter', () => {
     const mapping = { mapped: false, startCount: 0, unit: '' };
     const titleField = () => screen.findByRole('textbox', { name: 'Chapter name' });
     const pencil = () => screen.getByRole('button', { name: 'Edit chapter' });
-    const done = () => screen.getByRole('button', { name: 'Done' });
+    const save = () => screen.getByRole('button', { name: 'Save' });
+    const finish = async () => {
+        await waitFor(() => expect(save()).toBeEnabled());
+        fireEvent.click(save());
+    };
+    const rename = async (value: string) => {
+        const title = await titleField();
+        await waitFor(() => expect(title).toBeEnabled());
+        fireEvent.change(title, { target: { value } });
+        fireEvent.blur(title);
+        return title;
+    };
+    const answer = async (choice: 'Save' | 'Discard' | 'Stay') => {
+        const dialog = await screen.findByRole('dialog', { name: 'Save your changes?' });
+        fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
 
     beforeEach(() => {
+        sessionStorage.clear();
         mocks.searchParams = new URLSearchParams();
         mocks.user.isAdmin = false;
         mocks.user.subscriptionStatus = SubscriptionStatus.Subscribed;
@@ -508,14 +540,67 @@ describe('StudyPage: editing a chapter', () => {
         const location = window.location.href;
         const session = readyOn(mapping, { course: memberCourse });
         expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
+        expect(screen.getByTestId('study-footer')).toContainElement(pencil());
         fireEvent.click(pencil());
         expect(await titleField()).toHaveValue('Problem 307');
         expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(false);
-        fireEvent.click(done());
+        // The catalog is open and has no Save of its own.
+        expect(screen.getByTestId('study-catalog')).toBeVisible();
+        expect(screen.getByTestId('study-panel')).toContainElement(save());
+        await finish();
         await screen.findByRole('button', { name: 'Edit chapter' });
         expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         expect(window.location.href).toBe(location);
         expect(session.markItemDone).not.toHaveBeenCalled();
+    });
+
+    const gear = () => screen.getByRole('button', { name: /^Chapter settings for/ });
+
+    it('opens and closes chapter settings beside the board without saving', async () => {
+        readyOn(mapping, { course: memberCourse });
+        expect(screen.queryByTestId('study-section-settings')).toBeNull();
+        fireEvent.click(pencil());
+        await titleField();
+        act(() => gear().focus());
+        fireEvent.click(gear());
+        expect(screen.getByTestId('study-panel')).toContainElement(
+            screen.getByTestId('section-settings'),
+        );
+        expect(screen.queryByRole('textbox', { name: 'Chapter name' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Close chapter settings' }));
+        expect(gear()).toHaveFocus();
+        expect(await titleField()).toHaveValue('Problem 307');
+
+        // Choosing the open item returns to its own fields.
+        fireEvent.click(gear());
+        fireEvent.click(screen.getAllByTestId('study-item')[0]);
+        await waitFor(() => expect(screen.queryByTestId('section-settings')).toBeNull());
+        await finish();
+        await screen.findByRole('button', { name: 'Edit chapter' });
+        expect(screen.queryByTestId('study-section-settings')).toBeNull();
+        expect(mocks.setCourse).not.toHaveBeenCalled();
+    });
+
+    it('saves chapter settings through the open editor and keeps every key', async () => {
+        const [before] = readCourse(memberCourse).sections;
+        readyOn(mapping, { course: memberCourse });
+        fireEvent.click(pencil());
+        await titleField();
+        await waitFor(() => expect(save()).toBeEnabled());
+        fireEvent.click(gear());
+        const title = screen.getByRole('textbox', { name: 'Chapter title' });
+        fireEvent.change(title, { target: { value: 'Mates' } });
+        fireEvent.blur(title);
+        const box = screen.getByRole('checkbox', { name: 'Memorize' });
+        fireEvent.click(box);
+        await finish();
+        await screen.findByRole('button', { name: 'Edit chapter' });
+        expect(mocks.setCourse).toHaveBeenCalledTimes(1);
+        const [saved] = readCourse(mocks.setCourse.mock.calls[0][0]).sections;
+        expect(saved).toMatchObject({ id: before.id, name: 'Mates' });
+        expect(saved.offeredModes).toContain('memorize');
+        expect(saved.items.map((i) => i.key)).toEqual(before.items.map((i) => i.key));
+        expect(saved.items.map((i) => i.settings.offeredModes)).toEqual([undefined, undefined]);
     });
 
     it('shows the saved chapter before reopening the annotated copy', async () => {
@@ -524,7 +609,7 @@ describe('StudyPage: editing a chapter', () => {
         expect(mocks.boardPgn).toHaveBeenLastCalledWith(copyPgn);
         fireEvent.click(pencil());
         await titleField();
-        fireEvent.click(done());
+        await finish();
         await screen.findByRole('button', { name: 'Open your copy' });
         const saved = mocks.showSavedChapter.mock.lastCall?.[0];
         expect(saved?.key).toBe(courseBook(memberCourse).chapters[0].items[0].key);
@@ -541,11 +626,109 @@ describe('StudyPage: editing a chapter', () => {
         expect(screen.getByRole('button', { name: '1. d4' })).toBeVisible();
         fireEvent.click(pencil());
         await titleField();
-        fireEvent.click(done());
+        await finish();
         const openCopy = await screen.findByRole('button', { name: 'Open your copy' });
         expect(screen.queryByRole('button', { name: '1. e4' })).toBeInTheDocument();
         fireEvent.click(openCopy);
         expect(screen.getByRole('button', { name: '1. d4' })).toBeVisible();
+    });
+
+    it('keeps the pencil beside the Book settings with every mode offered', async () => {
+        readyOn(mapping, {
+            course: {
+                ...memberCourse,
+                defaultMode: 'book',
+                offeredModes: ['read', 'solve', 'book'],
+            },
+            copyPgn: '1. d4 *',
+            mode: { kind: 'book' },
+        });
+        const buttons = within(screen.getByTestId('study-footer')).getAllByRole('button');
+        const names = ['Full screen', 'Edit chapter', 'Book settings', 'Read', 'Solve', 'Book'];
+        const tools = buttons.slice(-names.length);
+        names.forEach((name, index) => expect(tools[index]).toHaveAccessibleName(name));
+        fireEvent.click(pencil());
+        expect(await titleField()).toHaveValue('Problem 307');
+    });
+
+    it('opens the editor when the reader cannot show the PGN', async () => {
+        readyOn(mapping, {
+            course: memberCourse,
+            copyPgn: '[Event "A"]\n\n1. e4 (1. d4 e5 *',
+        });
+        await screen.findByText('Invalid PGN');
+        expect(screen.queryByTestId('study-panel')).toBeNull();
+        fireEvent.click(pencil());
+        expect(await titleField()).toHaveValue('Problem 307');
+    });
+
+    it('returns to the unmodified reader on Cancel', async () => {
+        const copyPgn = '1. d4 { My personal note } *';
+        readyOn(mapping, { course: memberCourse, copyPgn });
+        fireEvent.click(pencil());
+        await rename('Never saved');
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await answer('Discard');
+        expect(await screen.findByRole('button', { name: 'Edit chapter' })).toBeVisible();
+        expect(mocks.setCourse).not.toHaveBeenCalled();
+        expect(mocks.showSavedChapter).not.toHaveBeenCalled();
+        expect(mocks.boardPgn).toHaveBeenLastCalledWith(copyPgn);
+        expect(screen.queryByRole('button', { name: 'Open your copy' })).toBeNull();
+        expect(mocks.guard).toHaveBeenLastCalledWith(false);
+    });
+
+    it('stays on the chapter or discards its edits when the member picks another', async () => {
+        readyOn(mapping, { course: memberCourse });
+        fireEvent.click(pencil());
+        const title = await rename('Never saved');
+        fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        await answer('Stay');
+        expect(title).toHaveValue('Never saved');
+        expect(screen.getAllByTestId('study-item')[0]).toHaveClass('Mui-selected');
+
+        fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        await answer('Discard');
+        await waitFor(() =>
+            expect(screen.getByRole('textbox', { name: 'Chapter name' })).toHaveValue(
+                'Problem 308',
+            ),
+        );
+        expect(mocks.setCourse).not.toHaveBeenCalled();
+    });
+
+    it('asks in the editor before a route change', async () => {
+        readyOn(mapping, { course: memberCourse });
+        expect(mocks.confirmLeave).toBeUndefined();
+        fireEvent.click(pencil());
+        await rename('Never saved');
+        expect(mocks.guard).toHaveBeenLastCalledWith(true);
+
+        let leaving = mocks.confirmLeave?.();
+        await answer('Stay');
+        expect(await leaving).toBe(false);
+        expect(mocks.guard).toHaveBeenLastCalledWith(true);
+
+        leaving = mocks.confirmLeave?.();
+        await answer('Discard');
+        expect(await leaving).toBe(true);
+        expect(mocks.guard).toHaveBeenLastCalledWith(false);
+        expect(mocks.setCourse).not.toHaveBeenCalled();
+    });
+
+    it('reopens the editor after a reload to offer the unsaved edits', async () => {
+        readyOn(mapping, { course: memberCourse });
+        fireEvent.click(pencil());
+        await rename('Local name');
+        fireEvent(window, new Event('pagehide'));
+        cleanup();
+
+        readyOn(mapping, { course: memberCourse });
+        fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
+        expect(await titleField()).toHaveValue('Local name');
+        expect(mocks.setCourse).not.toHaveBeenCalled();
+        await finish();
+        expect(await screen.findByRole('button', { name: 'Edit chapter' })).toBeVisible();
+        expect(mocks.setCourse).toHaveBeenCalledOnce();
     });
 
     it('waits for the previous chapter to save before editing the chosen chapter', async () => {
@@ -560,10 +743,9 @@ describe('StudyPage: editing a chapter', () => {
         );
         readyOn(mapping, { course: memberCourse });
         fireEvent.click(pencil());
-        const title = await titleField();
-        fireEvent.change(title, { target: { value: 'Development' } });
-        fireEvent.blur(title);
+        const title = await rename('Development');
         fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        await answer('Save');
         await waitFor(() => expect(mocks.setCourse).toHaveBeenCalledTimes(1));
         expect(readCourse(mocks.setCourse.mock.calls[0][0]).sections[0].items[0].title).toBe(
             'Development',
@@ -628,7 +810,7 @@ describe('StudyPage: editing a chapter', () => {
                 fireEvent.change(title, { target: { value: 'Renamed' } });
                 fireEvent.blur(title);
             }
-            fireEvent.click(done());
+            await finish();
             await screen.findByRole('button', { name: 'Edit chapter' });
             expect(screen.queryByRole('button', { name: 'Book settings' })).toBeInTheDocument();
             expect(mocks.setCourse).toHaveBeenCalledTimes(edit ? 1 : 0);
@@ -643,14 +825,42 @@ describe('StudyPage: editing a chapter', () => {
         },
     );
 
-    it('returns to Read after editing a practice chapter when Read is offered', async () => {
-        await openMemberReader('student.lesson-preview', { defaultMode: 'lesson' });
-        expect(screen.getByTestId('study-mode-lesson')).toHaveAttribute('aria-pressed', 'true');
+    it.each(['solve', 'memorize', 'lesson'])(
+        'returns to the authored %s after editing a chapter the author was reading',
+        async (mode) => {
+            await openMemberReader(`student.practice-${mode}`, { defaultMode: mode });
+            const pressed = (kind: string) =>
+                expect(screen.getByTestId(`study-mode-${kind}`)).toHaveAttribute(
+                    'aria-pressed',
+                    'true',
+                );
+            pressed(mode);
+            fireEvent.click(screen.getByTestId('study-mode-read'));
+            pressed('read');
+            fireEvent.click(pencil());
+            await titleField();
+            await finish();
+            await screen.findByRole('button', { name: 'Edit chapter' });
+            pressed(mode);
+            expect(mocks.setCourse).not.toHaveBeenCalled();
+        },
+    );
+
+    it('shows the saved practice chapter before reopening the annotated copy', async () => {
+        const course = { ...memberCourse, defaultMode: 'solve' };
+        mocks.getCourse.mockResolvedValue({ data: { course } });
+        const copyPgn = '1. d4 { My note } *';
+        readyOn(mapping, { course, copyPgn, mode: { kind: 'solve', playBothSides: false } });
+        expect(mocks.solvePgn).toHaveBeenLastCalledWith(copyPgn);
         fireEvent.click(pencil());
         await titleField();
-        fireEvent.click(done());
-        await screen.findByRole('button', { name: 'Edit chapter' });
-        expect(screen.getByTestId('study-mode-read')).toHaveAttribute('aria-pressed', 'true');
+        await finish();
+        const openCopy = await screen.findByRole('button', { name: 'Open your copy' });
+        const saved = mocks.showSavedChapter.mock.lastCall?.[0];
+        expect(saved?.pgn).toContain('1. ');
+        expect(mocks.solvePgn).toHaveBeenLastCalledWith(saved?.pgn);
+        fireEvent.click(openCopy);
+        expect(mocks.solvePgn).toHaveBeenLastCalledWith(copyPgn);
     });
 
     it('leaves the reader when the store drops its course', async () => {
@@ -673,13 +883,13 @@ describe('StudyPage: editing a chapter', () => {
         window.history.replaceState(null, '', '/study/course/MEMBER/student.drop-dirty');
         await openMemberReader('student.drop-dirty');
         fireEvent.click(pencil());
-        const title = await titleField();
+        await titleField();
         const missing = { isAxiosError: true, response: { status: 404 } };
         mocks.getCourse.mockRejectedValue(missing);
         mocks.setCourse.mockRejectedValue(missing);
-        fireEvent.change(title, { target: { value: 'Local name' } });
-        fireEvent.blur(title);
+        const title = await rename('Local name');
         fireEvent.click(screen.getAllByTestId('study-item')[1]);
+        await answer('Save');
         expect(await screen.findByText('This course no longer exists')).toBeVisible();
         expect(title).toHaveValue('Local name');
         expect(screen.getAllByTestId('study-item')[0]).toHaveClass('Mui-selected');
@@ -695,7 +905,7 @@ describe('StudyPage: editing a chapter', () => {
         expect(mocks.router.push).toHaveBeenCalledWith('/games');
     });
 
-    it('selects the requested chapter while the course is still opening', async () => {
+    it('selects the requested chapter or leaves while the course is still opening', async () => {
         mocks.getCourse.mockReturnValue(new Promise(() => undefined));
         readyOn(mapping, { course: memberCourse });
         fireEvent.click(pencil());
@@ -704,6 +914,8 @@ describe('StudyPage: editing a chapter', () => {
         await waitFor(() =>
             expect(screen.getAllByTestId('study-item')[1]).toHaveClass('Mui-selected'),
         );
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(pencil()).toBeVisible();
     });
 
     it('opens a management link directly for a Dojo admin', async () => {
@@ -721,7 +933,7 @@ describe('StudyPage: editing a chapter', () => {
             course: memberCourse,
             lesson: { side: 'white', pgn: '{Start here.} 1. e4 e5 *' },
         });
-        fireEvent.click(await screen.findByRole('button', { name: 'Start lesson' }));
+        expect(await screen.findByRole('button', { name: 'Show the move' })).toBeVisible();
         expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         fireEvent.click(pencil());
         expect(await titleField()).toHaveValue('Problem 307');
@@ -813,7 +1025,7 @@ describe('StudyPage: a malformed PGN', () => {
 
         fireEvent.click(rows[1]);
         const panel = await screen.findByTestId('study-panel');
-        expect(within(panel).getByText('Problem 308')).toBeVisible();
+        expect(within(panel).getByRole('region', { name: 'Problem 308' })).toBeVisible();
         expect(screen.queryByText('Invalid PGN')).toBeNull();
     });
 });
@@ -1061,9 +1273,16 @@ describe('StudyPage: offered modes', () => {
         const book = () => screen.getByRole('button', { name: 'Book' });
         const read = () => screen.getByTestId('study-mode-read');
         const settings = () => screen.queryByRole('button', { name: 'Book settings' });
+        const panel = () => within(screen.getByTestId('study-panel'));
         expect(settings()).toBeNull();
+        expect(panel().queryByText('Problem 307')).toBeNull();
+        expect(panel().getByRole('region', { name: 'Problem 307' })).toBeVisible();
+        // The chapter list still names the chapter.
+        expect(screen.getAllByTestId('study-item')[0]).toHaveTextContent('Problem 307');
         fireEvent.click(book());
         expect(settings()).toBeVisible();
+        expect(panel().queryByText('Problem 307')).toBeNull();
+        expect(panel().getByRole('region', { name: 'Problem 307' })).toBeVisible();
         expect(book()).toHaveAttribute('aria-pressed', 'true');
         expect(screen.getByText('Pressure on the centre.')).toBeVisible();
         expect(screen.queryByTestId('pgn-text')).toBeNull();
@@ -1074,6 +1293,7 @@ describe('StudyPage: offered modes', () => {
         session.canUndo = true;
         fireEvent.click(screen.getByTestId('study-mode-solve'));
         expect(screen.getByTestId('study-solve-card')).toBeVisible();
+        expect(panel().getByText('Problem 307')).toBeVisible();
         expect(settings()).toBeNull();
         fireEvent.click(book());
         fireEvent.click(screen.getByTestId('study-undo-mark'));
@@ -1083,7 +1303,8 @@ describe('StudyPage: offered modes', () => {
         expect(read()).toHaveAttribute('aria-pressed', 'true');
         fireEvent.click(book());
         fireEvent.click(screen.getByTestId('study-mark-next'));
-        expect(within(screen.getByTestId('study-panel')).getByText('Problem 308')).toBeVisible();
+        expect(panel().getByRole('region', { name: 'Problem 308' })).toBeVisible();
+        expect(panel().queryByText('Problem 308')).toBeNull();
     });
 
     it.each(['native', 'focus'])(
@@ -1134,16 +1355,16 @@ describe('StudyPage: offered modes', () => {
                     ['study-prev', 'Problem 307'],
                 ]) {
                     fireEvent.click(screen.getByTestId(control));
-                    expect(
-                        within(screen.getByTestId('study-panel')).getByText(chapter),
-                    ).toBeVisible();
+                    const panel = within(screen.getByTestId('study-panel'));
+                    expect(panel.getByRole('region', { name: chapter })).toBeVisible();
+                    expect(panel.queryByText(chapter)).toBeNull();
                     expect(reader).toContainElement(screen.getByTestId('study-panel'));
                     expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeVisible();
                 }
                 fireEvent.click(screen.getAllByTestId('study-item')[2]);
-                expect(
-                    within(screen.getByTestId('study-panel')).getByText('Problem 309'),
-                ).toBeVisible();
+                const panel = within(screen.getByTestId('study-panel'));
+                expect(panel.getByRole('region', { name: 'Problem 309' })).toBeVisible();
+                expect(panel.queryByText('Problem 309')).toBeNull();
                 expect(reader).toContainElement(
                     screen.getByRole('button', { name: 'Exit full screen' }),
                 );
@@ -1169,6 +1390,7 @@ describe('StudyPage: offered modes', () => {
         onTestFinished(() => {
             happyDOM.setViewport({ width: original });
             localStorage.removeItem('study.bookSettings');
+            localStorage.removeItem('study.bookSettings:student');
         });
         resize(width);
         readyOn(mapping, {
@@ -1180,11 +1402,10 @@ describe('StudyPage: offered modes', () => {
 
     it('adapts Book text size to the viewport even after other settings change', () => {
         const menu = startBook(390);
-        const slider = menu.getByRole('slider');
+        const slider = menu.getByRole('slider', { name: 'Text size' });
         const article = screen.getByRole('article', { hidden: true });
         expect(slider).toHaveValue('16');
         fireEvent.click(menu.getByText('Compact'));
-        fireEvent.click(menu.getByText('Narrow'));
         for (const [width, size] of [
             [768, 18],
             [1536, 18],
@@ -1215,11 +1436,69 @@ describe('StudyPage: offered modes', () => {
         fireEvent.click(screen.getByTestId('study-mode-read'));
         const reopened = openBookSettings();
         resize(2560);
-        expect(reopened.getByRole('slider')).toHaveValue('27');
+        const reopenedSlider = reopened.getByRole('slider', { name: 'Text size' });
+        expect(reopenedSlider).toHaveValue('27');
         fireEvent.click(reopened.getByText('Reset'));
-        expect(reopened.getByRole('slider')).toHaveValue('24');
+        expect(reopenedSlider).toHaveValue('24');
         resize(1536);
-        expect(reopened.getByRole('slider')).toHaveValue('18');
+        expect(reopenedSlider).toHaveValue('18');
+    });
+
+    const bookFontFamily = () =>
+        getComputedStyle(screen.getByRole('article', { hidden: true })).fontFamily;
+
+    it.each([
+        { saved: 'nothing', font: undefined, selected: 'sourceSerif4' },
+        { saved: 'no font', font: {}, selected: 'sourceSerif4' },
+        { saved: 'the former default', font: { font: 'default' }, selected: 'sourceSerif4' },
+        { saved: 'an unknown font', font: { font: 'papyrus' }, selected: 'sourceSerif4' },
+        { saved: 'Source Serif 4', font: { font: 'sourceSerif4' }, selected: 'sourceSerif4' },
+        { saved: 'Literata', font: { font: 'literata' }, selected: 'literata' },
+    ])('reads the Book font as $selected with $saved stored', ({ font, selected }) => {
+        const original = window.innerWidth;
+        onTestFinished(() => {
+            happyDOM.setViewport({ width: original });
+            localStorage.removeItem('study.bookSettings');
+            localStorage.removeItem('study.bookSettings:student');
+        });
+        resize(1536);
+        const saved = { size: 21, spacing: 'compact' };
+        if (font) {
+            // Older settings also hold a width preset, which is no longer read.
+            localStorage.setItem(
+                'study.bookSettings',
+                JSON.stringify({ ...saved, width: 'narrow', ...font }),
+            );
+        }
+        const { result } = renderHook(() => useBookSettings(), {
+            wrapper: ({ children }) => <ThemeProvider theme={theme}>{children}</ThemeProvider>,
+        });
+        const [settings, , size] = result.current;
+        // Replacing the font keeps the other saved settings.
+        expect(settings).toEqual({
+            ...(font ? saved : { spacing: 'regular' }),
+            font: selected,
+        });
+        expect(size).toBe(font ? 21 : 18);
+    });
+
+    it('changes the Book font and restores Source Serif 4 on Reset', () => {
+        const menu = startBook(1536);
+        const choice = (name: string) => menu.getByRole('button', { name });
+        expect(choice('Source Serif 4')).toHaveAttribute('aria-pressed', 'true');
+        expect(bookFontFamily()).toContain('Source Serif 4');
+        fireEvent.click(choice('Literata'));
+        expect(choice('Literata')).toHaveAttribute('aria-pressed', 'true');
+        expect(bookFontFamily()).toContain('Literata');
+        fireEvent.click(choice('Roboto'));
+        expect(choice('Roboto')).toHaveAttribute('aria-pressed', 'true');
+        expect(bookFontFamily()).not.toContain('Reader');
+        expect(localStorage.getItem('study.bookSettings:student')).toContain('"font":"roboto"');
+        expect(localStorage.getItem('study.bookSettings')).toBeNull();
+        fireEvent.click(choice('Reset'));
+        expect(choice('Source Serif 4')).toHaveAttribute('aria-pressed', 'true');
+        expect(choice('Roboto')).toHaveAttribute('aria-pressed', 'false');
+        expect(bookFontFamily()).toContain('Source Serif 4');
     });
 
     it('shows the lesson line and enables Done in Book before practice when Read is off', async () => {
@@ -1227,15 +1506,40 @@ describe('StudyPage: offered modes', () => {
             course: { ...polgarPart1, defaultMode: 'lesson', offeredModes: ['book'] },
             lesson: { side: 'black', pgn: '[Event "Intro"]\n\n{Welcome} 1. e4 *' },
         });
-        expect(screen.getByRole('button', { name: 'Start lesson' })).toBeVisible();
+        expect(screen.getByText('Welcome')).toBeVisible();
         fireEvent.click(screen.getByTestId('study-mode-book'));
         expect(screen.getByRole('button', { name: '1. e4' })).toBeVisible();
         expect(screen.getByTestId('study-mark-done')).toBeEnabled();
         expect(screen.queryByTestId('study-mode-read')).toBeNull();
         fireEvent.click(screen.getByTestId('study-mode-lesson'));
-        fireEvent.click(screen.getByRole('button', { name: 'Start lesson' }));
         expect(await screen.findByText('Lesson complete')).toBeVisible();
         expect(screen.queryByRole('button', { name: 'Open in Read' })).toBeNull();
+    });
+
+    it('opens Solve, Memorize and Lesson from one chapter that offers every mode', () => {
+        const [section] = polgarPart1.chapters ?? [];
+        const line = '1. e4 e5 *';
+        const tags = '[StudyMode "read"]\n[StudyAllowedModes "solve,memorize,lesson,book"]';
+        const modules = [{ ...section.modules[0], pgns: [`${tags}\n\n${line}`] }];
+        const chapters = [{ ...section, modules }];
+        readyOn(mapping, { course: { ...polgarPart1, chapters }, copyPgn: line });
+        const choose = (mode: string) => {
+            fireEvent.click(screen.getByTestId(`study-mode-${mode}`));
+            expect(screen.getByTestId(`study-mode-${mode}`)).toHaveAttribute(
+                'aria-pressed',
+                'true',
+            );
+        };
+        choose('memorize');
+        expect(screen.getByText('Play both sides of the game from memory.')).toBeVisible();
+        choose('solve');
+        expect(screen.queryByText('Play both sides of the game from memory.')).toBeNull();
+        expect(screen.getByTestId('study-solve-card')).toBeVisible();
+        choose('lesson');
+        expect(screen.getByTestId('lesson-board')).toBeVisible();
+        expect(screen.queryByTestId('study-solve-card')).toBeNull();
+        choose('read');
+        expect(screen.getByTestId('pgn-text')).toBeVisible();
     });
 
     it('offers no mode switch in a read-only game collection', async () => {
@@ -1302,17 +1606,26 @@ describe('StudyPage: offered modes', () => {
         },
     );
 
+    it('opens the solution in Read when Read is the chapter start mode', async () => {
+        readyOn(mapping, {
+            course: { ...polgarPart1, defaultMode: 'read', offeredModes: ['solve'] },
+            copyPgn: pgn,
+        });
+        fireEvent.click(await screen.findByTestId('study-mode-solve'));
+        fireEvent.click(await screen.findByTestId('study-show-solution'));
+        expect(await screen.findByTestId('pgn-text')).toBeVisible();
+    });
+
     it.each([true, false])(
         'keeps a lesson playable and applies the course export decision (%s) on completion',
         async (exportAllowed) => {
             readyOn(mapping, {
                 course: { ...polgarPart1, defaultMode: 'lesson', offeredModes: ['solve'] },
-                lesson: { side: 'white', pgn: '[Event "Intro"]\n\n{Welcome} *' },
+                lesson: { side: 'black', pgn: '[Event "Intro"]\n\n{Welcome} 1. e4 *' },
                 exportAllowed,
             });
-            const start = await screen.findByRole('button', { name: 'Start lesson' });
+            expect(screen.getByText('Welcome')).toBeVisible();
             expect(screen.queryByRole('button', { name: 'Copy PGN' })).toBeNull();
-            fireEvent.click(start);
             expect(await screen.findByText('Lesson complete')).toBeVisible();
             expect(Boolean(screen.queryByRole('button', { name: 'Copy PGN' }))).toBe(exportAllowed);
             expect(screen.queryByTestId('study-mode-switch')).toBeNull();
@@ -1322,10 +1635,17 @@ describe('StudyPage: offered modes', () => {
 });
 
 describe('StudyPage: playing a lesson', () => {
-    afterEach(cleanup);
+    afterEach(() => {
+        cleanup();
+        localStorage.clear();
+    });
     const mapping = { mapped: false, startCount: 0, unit: '' };
     const space = { key: ' ', code: 'Space' };
     const button = (name: string) => screen.getByRole('button', { name });
+    const expectNoButton = (name: string) =>
+        expect(screen.queryByRole('button', { name })).toBeNull();
+    const expectNoText = (text: string) => expect(screen.queryByText(text)).toBeNull();
+    const studentTurn = () => screen.findByRole('button', { name: 'Show the move' });
     function spaceDown(target = document.body, options?: KeyboardEventInit) {
         const event = new KeyboardEvent('keydown', {
             ...space,
@@ -1348,53 +1668,132 @@ describe('StudyPage: playing a lesson', () => {
         });
     }
 
-    it('plays the annotated line, takes back an alternative and records one mark across replays', async () => {
+    it('plays the annotated line with only the current text and records one mark across replays', async () => {
         const session = readyOn(mapping, {
             lesson: {
                 side: 'white',
-                pgn: '[Event "Training"]\n\n{Start here.} 1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 {Now develop.} 2. Nf3 *',
+                pgn: '[Event "Training"]\n\n{Start here.} {[%cal Bg1f3]} 1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 {Now develop.} {[%csl Re5]} 2. Nf3 {Well played.} *',
             },
         });
-        expect(await screen.findByText('Start here.')).toBeVisible();
+        // The first move is playable beside the intro and its hint, and nothing reveals it.
+        expect(await studentTurn()).toBeVisible();
+        expect(screen.getByText('Start here.')).toBeVisible();
+        expect(screen.getByText('Advance')).toBeVisible();
+        expectNoText('White to move');
+        expect(ground().movable.color).toBe('white');
+        expect(ground().drawable.shapes).toEqual([{ orig: 'g1', dest: 'f3', brush: 'blue' }]);
+        expect(ground().drawable.autoShapes).toEqual([]);
         expect(mocks.setStudyBoardMounted).toHaveBeenLastCalledWith(true);
         expect(screen.getByTestId('study-mark-done')).toBeDisabled();
-        fireEvent.click(button('Start lesson'));
+        const expectMoveShown = () => {
+            expect(screen.getByText('1. e4')).toBeVisible();
+            expect(screen.getByText('Central space.')).toBeVisible();
+            expect(ground().drawable.autoShapes).toEqual([
+                { orig: 'e2', dest: 'e4', brush: 'green' },
+            ]);
+        };
+        const expectMoveHidden = () => {
+            expectNoText('1. e4');
+            expectNoText('Central space.');
+            expect(ground().drawable.autoShapes).toEqual([]);
+        };
+        expectMoveHidden();
+        fireEvent.click(button('Hide hint'));
+        expectNoText('Advance');
         fireEvent.click(button('Hint'));
         expect(screen.getByText('Advance')).toBeVisible();
         fireEvent.click(button('Show the move'));
-        expect(ground().drawable.autoShapes).toContainEqual({
-            orig: 'e2',
-            dest: 'e4',
-            brush: 'green',
-        });
+        expectMoveShown();
+        expectNoText('Advance');
+        // The author's shapes stay, and the student still has to play the move.
+        expect(ground().drawable.shapes).toEqual([{ orig: 'g1', dest: 'f3', brush: 'blue' }]);
+        expect(ground().pieces.has('e2')).toBe(true);
+        expect(ground().movable.color).toBe('white');
+        fireEvent.click(button('Hide the move'));
+        expectMoveHidden();
+        expectNoText('Advance');
+        fireEvent.click(button('Show the move'));
+        fireEvent.click(button('Hint'));
+        expect(screen.getByText('Advance')).toBeVisible();
+        expectMoveHidden();
+        fireEvent.click(button('Show the move'));
+        expectMoveShown();
 
         move('d2', 'd4');
         expect(screen.getByText('Try the other pawn.')).toBeVisible();
+        expectNoText('Start here.');
+        expectNoText('Advance');
+        expectMoveHidden();
         expect(ground().pieces.has('d4')).toBe(true);
         expect(ground().movable.color).toBeUndefined();
         fireEvent.click(button('Try again'));
         expect(ground().pieces.has('d2')).toBe(true);
+        expect(screen.getByText('Start here.')).toBeVisible();
+        expectNoText('Try the other pawn.');
+        expectMoveHidden();
+        expect(button('Show the move')).toHaveAttribute('aria-expanded', 'false');
+
         move('e2', 'e4');
+        expect(screen.getByText('Central space.')).toBeVisible();
+        expectNoText('Start here.');
+        expect(ground().pieces.has('e5')).toBe(false);
         fireEvent.click(button('Continue'));
         expect(ground().pieces.has('e5')).toBe(true);
-        fireEvent.click(button('Continue'));
         expect(screen.getByText('Now develop.')).toBeVisible();
-        expect(screen.getByText('Central space.')).toBeVisible();
-        expect(screen.queryByRole('button', { name: 'Hint' })).toBeNull();
+        expectNoText('Central space.');
+        expect(ground().drawable.shapes).toEqual([{ orig: 'e5', brush: 'red' }]);
+        expectNoButton('Continue');
+        expectNoButton('Hint');
+        expectNoButton('Hide hint');
         move('g1', 'f3');
 
         expect(await screen.findByText('Lesson complete')).toBeVisible();
+        expect(screen.getByText('Well played.')).toBeVisible();
+        expectNoText('Now develop.');
         expect(session.markItemDone).toHaveBeenCalledExactlyOnceWith(first, undefined);
         expect(button('Next chapter')).toBeEnabled();
         expect(button('Open in Read')).toBeEnabled();
         fireEvent.click(button('Play again'));
-        fireEvent.click(button('Start lesson'));
+        expect(screen.getByText('Start here.')).toBeVisible();
+        // A replay starts with the hint again and without the move.
+        expect(button('Hide hint')).toBeVisible();
+        expect(screen.getByText('Advance')).toBeVisible();
+        expectMoveHidden();
+        expect(ground().pieces.has('e2')).toBe(true);
         move('e2', 'e4');
-        fireEvent.click(button('Continue'));
         fireEvent.click(button('Continue'));
         move('g1', 'f3');
         expect(button('Play again')).toBeVisible();
         expect(session.markItemDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a move without a comment on its own and prompts on a turn without text', async () => {
+        readyOn(mapping, {
+            lesson: { side: 'white', pgn: '1. e4 e5 {Black answers.} 2. Nf3 *' },
+        });
+        expect(await screen.findByText('What would you play here?')).toBeVisible();
+        move('e2', 'e4');
+        expectNoText('What would you play here?');
+        expectNoButton('Continue');
+        expect(spaceDown().defaultPrevented).toBe(false);
+        expect(ground().pieces.has('e5')).toBe(false);
+        expect(await screen.findByText('Black answers.')).toBeVisible();
+        expect(ground().pieces.has('e5')).toBe(true);
+        expect(ground().movable.color).toBe('white');
+        move('g1', 'f3');
+        expect(screen.getByText('Lesson complete')).toBeVisible();
+    });
+
+    it('shows a chapter without moves and leaves marking it done to the student', async () => {
+        const session = readyOn(mapping, {
+            lesson: { side: 'white', pgn: '[Event "Intro"]\n\n{Welcome} *' },
+        });
+        expect(await screen.findByRole('button', { name: 'Next chapter' })).toBeVisible();
+        expect(screen.getByText('Welcome')).toBeVisible();
+        expectNoText('Lesson complete');
+        expectNoButton('Play again');
+        expect(session.markItemDone).not.toHaveBeenCalled();
+        expect(screen.getByTestId('study-mark-done')).toBeEnabled();
     });
 
     it('continues once per Space press without scrolling or revealing the next move', async () => {
@@ -1404,33 +1803,167 @@ describe('StudyPage: playing a lesson', () => {
                 pgn: '1. e4 {Central space.} e5 {Now develop.} 2. Nf3 {[%dojoHint Knight]} *',
             },
         });
-        await screen.findByText('White to move');
+        expect(await studentTurn()).not.toHaveAttribute('aria-keyshortcuts');
+        expectNoText('Space');
         move('e2', 'e4');
-        expect(button('Continue')).toBeEnabled();
+        // The keycap is only visual, so the button's name stays exactly Continue.
+        const continueButton = button('Continue');
+        expect(continueButton).toBeEnabled();
+        expect(continueButton).toHaveAttribute('aria-keyshortcuts', 'Space');
+        const keycap = within(continueButton).getByText('Space');
+        expect(keycap.tagName).toBe('KBD');
+        expect(keycap).toHaveAttribute('aria-hidden', 'true');
         expect(spaceDown().defaultPrevented).toBe(true);
         expect(ground().pieces.has('e5')).toBe(true);
         expect(screen.getByText('Now develop.')).toBeVisible();
+        expectNoButton('Continue');
+        expectNoText('Space');
+        expect(button('Show the move')).toBeVisible();
+        expect(button('Show the move')).not.toHaveAttribute('aria-keyshortcuts');
+        expect(screen.queryByTestId('study-lesson-solution')).toBeNull();
         expect(spaceDown(document.body, { repeat: true }).defaultPrevented).toBe(true);
-        expect(button('Continue')).toBeEnabled();
         const input = render(<input />).getByRole('textbox');
         expect(spaceDown(input, { repeat: true }).defaultPrevented).toBe(false);
-        fireEvent.keyUp(document.body, space);
-
-        expect(spaceDown().defaultPrevented).toBe(true);
-        expect(screen.getByText('White to move')).toBeVisible();
-        expect(spaceDown(document.body, { repeat: true }).defaultPrevented).toBe(true);
         fireEvent.keyUp(document.body, space);
 
         expect(spaceDown().defaultPrevented).toBe(false);
         expect(ground().movable.color).toBe('white');
         expect(ground().drawable.autoShapes).toEqual([]);
-        expect(button('Hint')).toBeEnabled();
-        expect(screen.queryByText('Knight')).toBeNull();
+        // The automatic hint belongs to the new turn. Space reveals nothing beyond it.
+        expect(screen.getByText('Knight')).toBeVisible();
+        expect(button('Show the move')).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    describe('with a hint on both turns', () => {
+        const pgn =
+            '1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 {Now develop.} 2. Nf3 {[%dojoHint Knight] Well played.} *';
+        const setting = 'study.alwaysShowHints:student';
+        const start = async () => {
+            readyOn(mapping, { lesson: { side: 'white', pgn } });
+            await studentTurn();
+        };
+        const continueToSecondTurn = () => {
+            move('e2', 'e4');
+            fireEvent.click(button('Continue'));
+        };
+        const retryWrongMove = () => {
+            move('d2', 'd4');
+            fireEvent.click(button('Try again'));
+        };
+        const expectHint = (text: string) => expect(screen.getByText(text)).toBeVisible();
+
+        it('keeps a hidden or requested hint through a retry, but only for that turn', async () => {
+            await start();
+            fireEvent.click(button('Hide hint'));
+            retryWrongMove();
+            expectNoText('Advance');
+            fireEvent.click(button('Hint'));
+            retryWrongMove();
+            expectHint('Advance');
+            fireEvent.click(button('Hide hint'));
+
+            continueToSecondTurn();
+            expectHint('Knight');
+            expect(ground().drawable.autoShapes).toEqual([]);
+        });
+
+        it('follows the switch and Reset on the current turn without restarting the lesson', async () => {
+            await start();
+            continueToSecondTurn();
+            const boards = vi.mocked(Chessground).mock.calls.length;
+            fireEvent.click(button('Hide hint'));
+
+            fireEvent.click(screen.getByTestId('study-text-settings'));
+            const toggle = screen.getByRole('switch', { name: 'Always show hints' });
+            expect(toggle).toBeChecked();
+            expectNoText('Knight');
+            fireEvent.click(toggle);
+            expect(toggle).not.toBeChecked();
+            expect(localStorage.getItem(setting)).toBe('false');
+            expectNoText('Knight');
+            // Switching hints on again also overrides the earlier Hide hint.
+            fireEvent.click(toggle);
+            expectHint('Knight');
+            fireEvent.click(toggle);
+            expectNoText('Knight');
+
+            const slider = screen.getByRole<HTMLInputElement>('slider', { name: 'Text size' });
+            const automatic = slider.value;
+            fireEvent.change(slider, { target: { value: '30' } });
+            fireEvent.click(button('Reset'));
+            expect(toggle).toBeChecked();
+            expect(slider).toHaveValue(automatic);
+            expectHint('Knight');
+
+            expect(screen.getByText('Now develop.')).toBeVisible();
+            expect(ground().pieces.has('e4')).toBe(true);
+            expect(ground().movable.color).toBe('white');
+            expect(vi.mocked(Chessground).mock.calls).toHaveLength(boards);
+        });
+
+        it('remembers the setting for each account and still offers the hint on request', async () => {
+            onTestFinished(() => {
+                mocks.user.username = 'student';
+            });
+            localStorage.setItem(setting, 'false');
+            await start();
+            expectNoText('Advance');
+            fireEvent.click(button('Hint'));
+            expectHint('Advance');
+            continueToSecondTurn();
+            expectNoText('Knight');
+            expect(button('Hint')).toBeVisible();
+            cleanup();
+
+            mocks.user.username = 'other';
+            await start();
+            expectHint('Advance');
+            expect(localStorage.getItem(setting)).toBe('false');
+        });
+    });
+
+    it('continues with Space after a move played while a catalog row had focus', async () => {
+        readyOn(mapping, {
+            lesson: { side: 'white', pgn: '1. e4 {Central space.} e5 {Now develop.} 2. Nf3 *' },
+        });
+        await studentTurn();
+        const row = screen.getAllByTestId('study-item')[0];
+        act(() => row.focus());
+        expect(row).toHaveFocus();
+
+        move('e2', 'e4');
+        const board = screen.getByTestId('lesson-board');
+        expect(board).toHaveFocus();
+        // Only the board's frame continues, not elements inside it such as promotion choices.
+        expect(spaceDown(screen.getByTestId('chessground-board')).defaultPrevented).toBe(false);
+        expect(spaceDown(board, { ctrlKey: true }).defaultPrevented).toBe(false);
+        const dialog = render(<dialog open />);
+        expect(spaceDown(board).defaultPrevented).toBe(false);
+        dialog.unmount();
+        expect(ground().pieces.has('e5')).toBe(false);
+
+        expect(spaceDown(board).defaultPrevented).toBe(true);
+        expect(ground().pieces.has('e5')).toBe(true);
+        expect(screen.getByText('Now develop.')).toBeVisible();
+        expect(spaceDown(board, { repeat: true }).defaultPrevented).toBe(true);
+    });
+
+    it('leaves focus on a control chosen before the automatic reply', async () => {
+        readyOn(mapping, {
+            lesson: { side: 'white', pgn: '1. e4 e5 {Black answers.} 2. Nf3 *' },
+        });
+        await studentTurn();
+        expect(screen.getByTestId('lesson-board')).not.toHaveFocus();
+        move('e2', 'e4');
+        const read = screen.getByTestId('study-mode-read');
+        act(() => read.focus());
+        expect(await screen.findByText('Black answers.')).toBeVisible();
+        expect(read).toHaveFocus();
     });
 
     it('leaves Space to controls, dialogs, shortcuts and other reader modes', async () => {
         readyOn(mapping, { lesson: { side: 'white', pgn: '1. e4 {Central space.} e5 *' } });
-        await screen.findByText('White to move');
+        await studentTurn();
         move('e2', 'e4');
         const read = screen.getByTestId('study-mode-read');
         const input = render(<input />).getByRole('textbox');
@@ -1456,11 +1989,14 @@ describe('StudyPage: playing a lesson', () => {
         readyOn(mapping, { lesson: { side: 'black', pgn: '1. e4 e5 *' } });
         expect(spaceDown().defaultPrevented).toBe(false);
         expect(ground().pieces.has('e4')).toBe(false);
-        expect(await screen.findByText('Black to move')).toBeVisible();
+        expect(await studentTurn()).toBeVisible();
+        expectNoText('Black to move');
         expect(ground().orientation).toBe('black');
         expect(ground().pieces.has('e4')).toBe(true);
+        expect(screen.getByText('What would you play here?')).toBeVisible();
         move('d7', 'd5');
         expect(screen.getByText('Not that one. Try again.')).toBeVisible();
+        expectNoText('What would you play here?');
         await waitFor(() => expect(ground().pieces.has('d7')).toBe(true));
         expect(ground().movable.color).toBe('black');
         move('e7', 'e5');

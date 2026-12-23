@@ -1,8 +1,9 @@
+import { CourseType } from '@/database/course';
 import { renderWithIntl } from '@/i18n/intl.test';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudyBook, StudyItem } from './book';
-import { ItemId } from './courseEditor';
+import { ItemId, SectionId } from './courseEditor';
 import { polgarTask } from './overviewFixtures';
 import { StudyCatalog } from './StudyCatalog';
 
@@ -80,6 +81,16 @@ describe('StudyCatalog chapters', () => {
         expect(chapter('Problems 1-50')).toHaveAttribute('aria-expanded', 'true');
     });
 
+    it('keeps each progress count on one line beside a title that can wrap', () => {
+        renderCatalog(a1);
+        const counts = screen.getAllByText('0 / 2');
+        expect(counts).toHaveLength(2);
+        for (const count of counts) {
+            expect(count).toHaveStyle({ whiteSpace: 'nowrap', flexShrink: '0' });
+            expect(count.previousElementSibling).not.toHaveStyle({ whiteSpace: 'nowrap' });
+        }
+    });
+
     it('tells apart two chapters with the same name', () => {
         const c1 = item('c1', 'Problem 101');
         const c2 = item('c2', 'Problem 102');
@@ -99,6 +110,75 @@ describe('StudyCatalog chapters', () => {
         fireEvent.click(last);
         expect(first).toHaveAttribute('aria-expanded', 'false');
         expect(last).toHaveAttribute('aria-expanded', 'false');
+    });
+});
+
+describe('StudyCatalog chapter settings', () => {
+    afterEach(cleanup);
+
+    const course = { type: CourseType.Study, id: 'mine', owner: '' };
+    const sectionId = 'shared' as SectionId;
+    const joined: StudyBook = {
+        ...book,
+        chapters: [
+            { ...book.chapters[0], course, section: { id: sectionId, description: 'Start here.' } },
+            // A copy of a course can share its section IDs.
+            {
+                ...book.chapters[1],
+                course: { ...course, type: CourseType.Member },
+                section: { id: sectionId, description: 'Closed chapter.' },
+            },
+        ],
+    };
+    const props = {
+        book: joined,
+        current: a1,
+        done: new Set<string>(),
+        workedOn: new Set<string>(),
+        historyStatus: 'complete' as const,
+        onSelect: vi.fn(),
+    };
+
+    it('shows readers the description of an open chapter and no settings button', () => {
+        renderWithIntl(<StudyCatalog {...props} />);
+        expect(screen.getByText('Start here.')).toBeVisible();
+        expect(screen.queryByTestId('study-section-settings')).toBeNull();
+    });
+
+    it('offers settings beside the chapters of the open course only', () => {
+        const onOpen = vi.fn();
+        renderWithIntl(<StudyCatalog {...props} sectionSettings={{ course, onOpen }} />);
+        const [gear, ...others] = screen.getAllByTestId('study-section-settings');
+        expect(others).toEqual([]);
+        expect(gear).toHaveAccessibleName('Chapter settings for Problems 1-50');
+        expect(gear).toHaveAttribute('aria-pressed', 'false');
+        expect(gear.parentElement?.closest('button, [role="button"]')).toBeNull();
+
+        const summary = screen.getByRole('button', { name: /^Problems 1-50/ });
+        fireEvent.click(gear);
+        expect(onOpen).toHaveBeenCalledExactlyOnceWith(joined.chapters[0]);
+        expect(summary).toHaveAttribute('aria-expanded', 'true');
+        fireEvent.click(summary);
+        expect(summary).toHaveAttribute('aria-expanded', 'false');
+        expect(onOpen).toHaveBeenCalledOnce();
+    });
+
+    it('offers settings beside the rows of a book of single games', () => {
+        const single = { ...joined.chapters[0], items: [a1] };
+        const onOpen = vi.fn();
+        renderWithIntl(
+            <StudyCatalog
+                {...props}
+                book={{ ...joined, chapters: [single] }}
+                sectionSettings={{ course, open: sectionId, onOpen }}
+            />,
+        );
+        const gear = screen.getByTestId('study-section-settings');
+        expect(gear).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId('study-item')).not.toContainElement(gear);
+        fireEvent.click(gear);
+        expect(onOpen).toHaveBeenCalledWith(single);
+        expect(props.onSelect).not.toHaveBeenCalled();
     });
 });
 

@@ -1,19 +1,32 @@
-import { FormControl, InputLabel, MenuItem, Select, SxProps, Theme } from '@mui/material';
+import {
+    FormControl,
+    InputLabel,
+    MenuItem,
+    Select,
+    Stack,
+    SxProps,
+    Theme,
+    Typography,
+} from '@mui/material';
 import { useTranslations } from 'next-intl';
+import { ReactNode } from 'react';
+import type { InheritedMode } from '../book';
 import { ITEM_MODES, ItemSettings } from '../courseEditor';
 
-export const MODE_CHOICES: ItemSettings['mode'][] = [...ITEM_MODES, 'inherit'];
+export const MODE_CHOICES: ItemSettings['mode'][] = ['inherit', ...ITEM_MODES];
 export const SIDE_CHOICES: ItemSettings['side'][] = ['white', 'black', 'auto'];
 
 /**
- * Use `cell` in a grid row, `field` for a labeled form control and `action` for a compact
- * select that names the action in its placeholder.
+ * Use `cell` in a grid row, `field` for a labeled form control, `compact` for a low control with
+ * its label above it and `action` for a compact select that names the action in its placeholder.
  */
-type Look = 'cell' | 'field' | 'action';
+type Look = 'cell' | 'field' | 'compact' | 'action';
 
 interface ChoiceSelectProps<T extends string> {
     look: Look;
     label: string;
+    /** Shown beside the label of a compact select. */
+    help?: ReactNode;
     /** In action mode, leave the value empty to show the label until the user chooses an option. */
     value: T | '';
     choices: T[];
@@ -26,6 +39,7 @@ interface ChoiceSelectProps<T extends string> {
 function ChoiceSelect<T extends string>({
     look,
     label,
+    help,
     value,
     choices,
     labelOf,
@@ -51,6 +65,38 @@ function ChoiceSelect<T extends string>({
                     {options}
                 </Select>
             </FormControl>
+        );
+    }
+    if (look === 'compact') {
+        return (
+            <Stack sx={{ minWidth: 0, ...sx }}>
+                <Stack direction='row' sx={{ alignItems: 'center', flexGrow: 1, minHeight: 26 }}>
+                    <Typography variant='caption' color='text.secondary'>
+                        {label}
+                    </Typography>
+                    {help}
+                </Stack>
+                <Select
+                    size='small'
+                    value={value}
+                    disabled={disabled}
+                    onChange={(event) => onChange(event.target.value as T)}
+                    inputProps={{ 'aria-label': label }}
+                    sx={{
+                        // MUI reserves more room for the arrow with a selector this specific.
+                        '& .MuiSelect-select.MuiSelect-outlined.MuiInputBase-input': {
+                            typography: 'body2',
+                            py: '5px',
+                            pl: 1,
+                            pr: 3,
+                            '@media (pointer: coarse)': { py: '11px' },
+                        },
+                        '& .MuiSelect-icon': { right: 1 },
+                    }}
+                >
+                    {options}
+                </Select>
+            </Stack>
         );
     }
     if (look === 'action') {
@@ -90,20 +136,31 @@ interface ItemSelectProps<T extends string> {
     look: Look;
     value: T | '';
     onChange: (choice: T) => void;
-    /** The selection bar uses an action label here. */
+    /** The selection bar uses an action label here, and the chapter editor its own name. */
     label?: string;
+    help?: ReactNode;
     disabled?: boolean;
     sx?: SxProps<Theme>;
 }
 
-export function ModeSelect(props: ItemSelectProps<ItemSettings['mode']>) {
+export function ModeSelect({
+    inherited,
+    ...props
+}: ItemSelectProps<ItemSettings['mode']> & {
+    /** Name the default's own mode beside it. Omit when the chapters can differ. */
+    inherited?: InheritedMode;
+}) {
     const t = useTranslations('study.manage');
     return (
         <ChoiceSelect
             {...props}
             label={props.label ?? t('mode')}
             choices={MODE_CHOICES}
-            labelOf={(mode) => t(`modes.${mode}`)}
+            labelOf={(mode) =>
+                mode === 'inherit' && inherited
+                    ? t(`modeDefaults.${inherited.from}`, { mode: t(`modes.${inherited.mode}`) })
+                    : t(`modes.${mode}`)
+            }
         />
     );
 }
@@ -118,6 +175,13 @@ export function SideSelect(props: ItemSelectProps<ItemSettings['side']>) {
             labelOf={(side) => t(`sides.${side}`)}
         />
     );
+}
+
+/** Use the chapter editor's low control for choices with their own labels. */
+export function CompactSelect<T extends string>(
+    props: Omit<ChoiceSelectProps<T>, 'look'> & { look?: never },
+) {
+    return <ChoiceSelect {...props} look='compact' />;
 }
 
 /** Use a labeled field for fixed choices on the settings card. */

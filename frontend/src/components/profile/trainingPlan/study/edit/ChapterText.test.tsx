@@ -1,11 +1,12 @@
 import { ChessContext } from '@/board/pgn/PgnBoard';
 import GameComment from '@/board/pgn/pgnText/GameComment';
 import Variation from '@/board/pgn/pgnText/Variation';
+import { restorePgn } from '@/board/pgn/restorePgn';
 import { renderWithIntl } from '@/i18n/intl.test';
-import { Chess } from '@jackstenglein/chess';
+import { Chess, Move } from '@jackstenglein/chess';
 import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ItemPlan, newCourse, readIntro, readLesson } from '../courseEditor';
+import { ItemPlan, newCourse, readIntro, readLesson, readMoveTexts } from '../courseEditor';
 import { allowSubscriberCourses } from '../courseEditor/testing/memberCourses';
 import { member } from '../overviewFixtures';
 import { ChapterTextProvider } from './ChapterText';
@@ -22,6 +23,7 @@ afterEach(() => {
 function openChapter(
     plan: ItemPlan = { mode: 'lesson', side: 'white' },
     handleScroll: (target: HTMLElement | null) => void = () => undefined,
+    pgn = '1. e4 (1. d4) e5 2. Nf3 *',
 ) {
     const result = newCourse(
         { api: { getCourse: vi.fn(), setCourse: vi.fn() }, user: member },
@@ -34,81 +36,153 @@ function openChapter(
     editor.apply({
         type: 'addItems',
         to: { section: section.created.section },
-        games: [{ pgn: '1. e4 (1. d4) e5 2. Nf3 *', settings: plan }],
+        games: [{ pgn, settings: plan }],
         untitled: 'Game',
     });
-    const item = editor.getState().outline.sections[0].items[0];
-    const chess = new Chess({ pgn: item.pgn });
-    chess.seek(null);
-    const binding = editor.bindBoard(item.id, chess);
-    renderWithIntl(
-        <ChessContext.Provider value={{ chess }}>
-            <ChapterTextProvider binding={binding} chess={chess} plan={plan}>
-                <GameComment />
-                <Variation handleScroll={handleScroll} />
-            </ChapterTextProvider>
-        </ChessContext.Provider>,
-    );
-    return chess;
+    function open() {
+        const item = editor.getState().outline.sections[0].items[0];
+        const chess = new Chess({ pgn: item.pgn });
+        chess.seek(null);
+        const binding = editor.bindBoard(item.id, chess);
+        renderWithIntl(
+            <ChessContext.Provider value={{ chess }}>
+                <ChapterTextProvider binding={binding} chess={chess} plan={plan}>
+                    <GameComment />
+                    <Variation handleScroll={handleScroll} />
+                </ChapterTextProvider>
+            </ChessContext.Provider>,
+        );
+        return { chess, binding };
+    }
+    const { chess, binding } = open();
+    return {
+        chess,
+        reopen: () => {
+            cleanup();
+            binding.release();
+            return open().chess;
+        },
+    };
 }
 
+const WRONG = 'If the student plays anything else';
+const NEEDS_MOVE = /^Play the student's next move on the board/;
 const field = (name: string) => screen.getByRole('textbox', { name });
+const fieldNames = () =>
+    screen.getAllByRole('textbox').map((box) => box.getAttribute('aria-label'));
 function type(name: string, value: string) {
     fireEvent.change(field(name), { target: { value } });
 }
+function seek(chess: Chess, move: Move | null) {
+    act(() => {
+        chess.seek(move);
+    });
+}
 
 describe('chapter text in the move list', () => {
-    it('edits the intro, the two student prompts, the opponent comment and a variation answer', () => {
-        const chess = openChapter();
+    it('edits each student prompt from the position before the move and keeps it on reopening', () => {
+        const { chess, reopen } = openChapter();
+        expect(fieldNames()).toEqual(['Chapter intro', 'Hint', WRONG]);
+        expect(field('Hint')).toHaveAttribute(
+            'placeholder',
+            'Optional. Shown only when the student asks for help with the next move.',
+        );
         type('Chapter intro', 'Look at the centre.');
         expect(field('Chapter intro')).toHaveValue('Look at the centre.');
         expect(readIntro(chess)).toBe('Look at the centre.');
-        const [first, reply, uncommented] = chess.history();
-        act(() => {
-            chess.seek(first);
-        });
+        type('Hint', 'Use a pawn.\nWhich one?');
+        expect(field('Hint')).toHaveValue('Use a pawn.\nWhich one?');
+        type(WRONG, 'Try a central pawn.');
+        expect(field(WRONG)).toHaveValue('Try a central pawn.');
+
+        const [first, reply, last] = chess.history();
+        seek(chess, first);
+        expect(fieldNames()).toEqual(['Comment']);
         type('Comment', 'The e-pawn takes space.');
-        expect(field('Comment')).toHaveValue('The e-pawn takes space.');
-        type('Hint', 'Use the e-pawn.');
-        expect(field('Hint')).toHaveValue('Use the e-pawn.');
-        type('If the student plays anything else', 'Try a central pawn.');
-        expect(field('If the student plays anything else')).toHaveValue('Try a central pawn.');
-        act(() => {
-            chess.seek(reply);
-        });
-        expect(screen.getAllByRole('textbox')).toHaveLength(1);
-        type('Comment', 'Black replies in kind.');
-        act(() => {
-            chess.seek(uncommented);
-        });
-        expect(field('Comment')).toHaveValue('');
+        seek(chess, reply);
+        expect(fieldNames()).toEqual(['Comment', 'Hint', WRONG]);
         expect(field('Hint')).toHaveValue('');
-        act(() => {
-            chess.seek(first.variations[0][0]);
-        });
-        expect(screen.getAllByRole('textbox')).toHaveLength(1);
+        type('Comment', 'Black replies in kind.');
+        type('Hint', 'Develop a knight.');
+        type(WRONG, 'Attack the pawn.');
+        seek(chess, last);
+        expect(fieldNames()).toEqual(['Comment']);
+        expect(field('Comment')).toHaveValue('');
+        expect(screen.queryByText(NEEDS_MOVE)).toBeNull();
+        seek(chess, first.variations[0][0]);
+        expect(fieldNames()).toEqual(['Why this move is wrong']);
         type('Why this move is wrong', 'Try the other central pawn.');
 
-        const reloaded = new Chess({ pgn: chess.renderPgn() });
-        const lesson = readLesson(reloaded, { mode: 'lesson', side: 'white' });
-        expect(lesson.intro).toBe('Look at the centre.');
+        const reopened = reopen();
+        expect(reopened).not.toBe(chess);
+        expect(field('Chapter intro')).toHaveValue('Look at the centre.');
+        expect(field('Hint')).toHaveValue('Use a pawn.\nWhich one?');
+        expect(field(WRONG)).toHaveValue('Try a central pawn.');
+        seek(reopened, reopened.history()[1]);
+        expect(field('Comment')).toHaveValue('Black replies in kind.');
+        expect(field('Hint')).toHaveValue('Develop a knight.');
+        expect(field(WRONG)).toHaveValue('Attack the pawn.');
+
+        const lesson = readLesson(reopened, { mode: 'lesson', side: 'white' });
         expect(lesson.after(null)).toMatchObject({
             texts: {
                 comment: 'The e-pawn takes space.',
-                hint: 'Use the e-pawn.',
+                hint: 'Use a pawn.\nWhich one?',
                 wrong: 'Try a central pawn.',
             },
             answered: [{ feedback: 'Try the other central pawn.' }],
         });
-        expect(lesson.step(reloaded.history()[1])?.texts.comment).toBe('Black replies in kind.');
+        expect(lesson.step(reopened.history()[1])?.texts).toEqual({
+            comment: 'Black replies in kind.',
+            hint: '',
+            wrong: '',
+        });
+    });
+
+    it('prompts a Black student only after the opponent moves', () => {
+        const { chess } = openChapter({ mode: 'lesson', side: 'black' });
+        expect(fieldNames()).toEqual(['Chapter intro']);
+        expect(screen.queryByText(NEEDS_MOVE)).toBeNull();
+        const [first, reply] = chess.history();
+        seek(chess, first);
+        expect(fieldNames()).toEqual(['Comment', 'Hint', WRONG]);
+        type('Hint', 'Meet it in the centre.');
+        expect(readMoveTexts(reply).hint).toBe('Meet it in the centre.');
+        expect(readMoveTexts(first).hint).toBe('');
+        seek(chess, first.variations[0][0]);
+        expect(fieldNames()).toEqual(['Comment']);
+    });
+
+    it('asks for the first move of an empty lesson, then offers its hint at the start', () => {
+        const { chess } = openChapter({ mode: 'lesson', side: 'white' }, undefined, '*');
+        expect(fieldNames()).toEqual(['Chapter intro']);
+        expect(screen.getByText(NEEDS_MOVE)).toBeInTheDocument();
+        act(() => {
+            chess.move('d4');
+        });
+        expect(fieldNames()).toEqual(['Comment']);
+        seek(chess, null);
+        expect(screen.queryByText(NEEDS_MOVE)).toBeNull();
+        type('Hint', 'Start with the queen pawn.');
+        expect(readMoveTexts(chess.history()[0]).hint).toBe('Start with the queen pawn.');
+    });
+
+    it('writes to the restored first move after an undo at the start', () => {
+        const { chess } = openChapter();
+        type('Hint', 'Before undo.');
+        const [stale] = chess.history();
+        act(() => {
+            restorePgn(chess, chess.renderPgn());
+        });
+        type('Hint', 'After undo.');
+        expect(chess.history()[0]).not.toBe(stale);
+        expect(readMoveTexts(chess.history()[0]).hint).toBe('After undo.');
     });
 
     it('keeps the focused hint in view while the author types', () => {
         const handleScroll = vi.fn();
-        const chess = openChapter({ mode: 'lesson', side: 'white' }, handleScroll);
-        act(() => {
-            chess.seek(chess.history()[0]);
-        });
+        const { chess } = openChapter({ mode: 'lesson', side: 'white' }, handleScroll);
+        seek(chess, chess.history()[1]);
         act(() => {
             field('Hint').focus();
         });
@@ -118,7 +192,8 @@ describe('chapter text in the move list', () => {
     });
 
     it('shows the reason beside a refused intro or comment and preserves the last accepted text', () => {
-        const chess = openChapter({ mode: 'read', side: 'black' });
+        const { chess } = openChapter({ mode: 'read', side: 'black' });
+        expect(fieldNames()).toEqual(['Chapter intro']);
         type('Chapter intro', 'Start here.');
         type('Chapter intro', 'Start [%again].');
         expect(field('Chapter intro')).toHaveAccessibleDescription(

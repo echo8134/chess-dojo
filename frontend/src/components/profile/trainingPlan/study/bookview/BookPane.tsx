@@ -1,14 +1,32 @@
 import PgnErrorBoundary from '@/games/view/PgnErrorBoundary';
 import LoadingPage from '@/loading/LoadingPage';
 import { useLightMode } from '@/style/useLightMode';
-import { Box, Card } from '@mui/material';
+import { Box, Card, GlobalStyles } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { CSSProperties, ReactNode, useEffect, useRef, useState } from 'react';
 import type { StudyItem } from '../book';
-import { StudyPanel, type StudyPanelProps } from '../StudyPanel';
+import { EditChapterButton, StudyPanel, type StudyPanelProps } from '../StudyPanel';
 import type { StudyBoard } from '../useStudy';
-import { BookSettings, useBookSettings } from './BookSettings';
+import { BookSettings, fontFamilies, useBookSettings } from './BookSettings';
 import { BookView } from './BookView';
+import { useBookWidth } from './BookWidth';
+
+const fontFaces = `
+@font-face {
+    font-family: "Reader Literata";
+    src: url("/static/fonts/reader/literata.woff2") format("woff2");
+    font-weight: 200 900;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Reader Source Serif 4";
+    src: url("/static/fonts/reader/source-serif-4.woff2") format("woff2");
+    font-weight: 200 900;
+    font-style: normal;
+    font-display: swap;
+}
+`;
 
 export function BookPane({
     board,
@@ -22,6 +40,7 @@ export function BookPane({
     const light = useLightMode();
     const t = useTranslations('study.bookView');
     const [settings, change, size] = useBookSettings();
+    const width = useBookWidth();
     const [screen, setScreen] = useState<'browser' | 'focus' | null>(null);
     const [error, setError] = useState(false);
     const shell = useRef<HTMLDialogElement>(null);
@@ -121,6 +140,7 @@ export function BookPane({
                 '&:modal': { position: 'fixed', inset: 0, height: '100dvh', overflow: 'hidden' },
             }}
         >
+            <GlobalStyles styles={fontFaces} />
             <Card
                 ref={reader}
                 variant={light ? 'outlined' : 'elevation'}
@@ -138,12 +158,13 @@ export function BookPane({
                     display: 'flex',
                     flexDirection: 'column',
                     boxShadow: 'none',
+                    // `initial` leaves the variable unset, so the text falls back to the theme font.
+                    '--book-font': fontFamilies[settings.font] ?? 'initial',
                     '--book-font-size': `${size / 16}rem`,
                     '--book-leading': { compact: 1.4, regular: 1.75, loose: 2.1 }[settings.spacing],
-                    '--book-width': { narrow: '44ch', standard: '64ch', wide: 'none' }[
-                        settings.width
-                    ],
                 }}
+                // Inline, so dragging the slider does not generate a new class per step.
+                style={{ '--book-width': width.css } as CSSProperties}
             >
                 <StudyPanel
                     {...panel}
@@ -152,10 +173,17 @@ export function BookPane({
                             settings={settings}
                             size={size}
                             change={change}
+                            width={width}
                             screen={screen !== null}
                             toggle={() => void toggle()}
                             container={() => reader.current}
                             error={error ? t('screenFailed') : null}
+                            editButton={
+                                <EditChapterButton
+                                    onClick={panel.onEditChapter}
+                                    container={() => (screen && reader.current) ?? document.body}
+                                />
+                            }
                         />
                     }
                     bookContent={

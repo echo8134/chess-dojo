@@ -6,6 +6,7 @@ import { useAuth, useFreeTier } from '@/auth/Auth';
 import { toColor } from '@/board/Board';
 import PgnBoard, { PgnBoardSlots } from '@/board/pgn/PgnBoard';
 import { CustomUnderboardTab } from '@/board/pgn/boardTools/underboard/underboardTabs';
+import { ManualSizesProvider } from '@/board/pgn/manualSizes';
 import { EngineControlContext } from '@/board/pgn/pgnText/engine/EngineControl';
 import { isStaticVideoPage } from '@/coep/staticVideoPages';
 import { Link } from '@/components/navigation/Link';
@@ -24,7 +25,12 @@ import {
     StudyPanel,
     StudyPanelProps,
 } from '@/components/profile/trainingPlan/study/StudyPanel';
-import { chapterOf, StudyItem } from '@/components/profile/trainingPlan/study/book';
+import {
+    availableStudyModes,
+    chapterOf,
+    StudyChapter,
+    StudyItem,
+} from '@/components/profile/trainingPlan/study/book';
 import { BookPane } from '@/components/profile/trainingPlan/study/bookview/BookPane';
 import { canEditCourse, ItemView } from '@/components/profile/trainingPlan/study/courseEditor';
 import {
@@ -35,6 +41,9 @@ import {
     ChapterEditorHandle,
     ChapterEditorPane,
 } from '@/components/profile/trainingPlan/study/edit/ChapterEditorPane';
+import type { SectionTarget } from '@/components/profile/trainingPlan/study/edit/SectionSettingsPane';
+import { findDraft } from '@/components/profile/trainingPlan/study/edit/draftStorage';
+import { lessonStatsSource } from '@/components/profile/trainingPlan/study/lessonStats';
 import { hasMilestonePath } from '@/components/profile/trainingPlan/study/milestoneModel';
 import { taskTitle } from '@/components/profile/trainingPlan/study/selectors';
 import {
@@ -60,14 +69,12 @@ import {
     DialogContent,
     DialogTitle,
     Stack,
-    Theme,
     Typography,
-    useMediaQuery,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useNavigationGuard } from 'next-navigation-guard';
 import { useRouter } from 'next/navigation';
-import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalStorage } from 'usehooks-ts';
 
 const READER_TAB = 'reader';
@@ -257,20 +264,36 @@ function StudyReadyView({
     const { user } = useAuth();
     const course = chapterOf(study.book, study.current)?.course;
     const editable = course && canEditCourse(user, course);
-    const [editing, setEditing] = useState(startEditing && !!editable);
+    // After a reload, reopen the editor to offer the edits this tab still has.
+    const [editing, setEditing] = useState(
+        () => !!editable && (startEditing || !!findDraft(user?.username, course)),
+    );
     const [savedPreview, setSavedPreview] = useState<ItemView>();
+    const [sectionTarget, setSectionTarget] = useState<SectionTarget>();
+    const sectionOpener = useRef<Element | null>(null);
+    // A combined book can move on to an item of another course.
+    const openSection =
+        sectionTarget?.course.type === course?.type && sectionTarget?.course.id === course?.id
+            ? sectionTarget
+            : undefined;
     const editorPane = useRef<ChapterEditorHandle>(null);
     const t = useTranslations('study');
     const tGuard = useTranslations('games.unsavedNavigationGuard');
     const tNav = useTranslations('navbar');
     const [blockedSelect, setBlockedSelect] = useState(false);
     const [catalogOpen, setCatalogOpen] = useLocalStorage('study.catalogOpen', true);
-    const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up('md'));
     const markRequest = useRequest();
 
     // The board guards saved games. Until the first save creates a copy, the page must protect
-    // unsaved edits.
-    const guard = useNavigationGuard({ enabled: study.pendingEdits || editorDirty });
+    // unsaved edits. The chapter editor asks whether to save or discard its own.
+    const confirmEditorExit = useCallback(
+        async () => (await editorPane.current?.flush()) ?? true,
+        [],
+    );
+    const guard = useNavigationGuard({
+        enabled: study.pendingEdits || editorDirty,
+        confirm: editorDirty ? confirmEditorExit : undefined,
+    });
     const router = useRouter();
     useEffect(() => {
         if (!editorDirty && !study.pendingEdits) return;
@@ -325,18 +348,33 @@ function StudyReadyView({
     const isDone = session?.done.has(current.key) ?? false;
     const hasCopy = Boolean(board?.context.game) && current.kind === 'canonical';
     const preview = savedPreview?.key === current.key && hasCopy ? savedPreview : undefined;
+    // The author sees the saved chapter instead of a personal copy until they open the copy.
+    const shownBoard =
+        preview && board
+            ? {
+                  ...board,
+                  key: `${board.key}:course-preview`,
+                  pgn: preview.pgn,
+                  latestPgn: () => preview.pgn,
+                  orientation: preview.plan.side,
+              }
+            : board;
     const targetReached =
         session?.mapping.unit && session.currentCount >= session.totalCount
             ? session.totalCount - (session.task.startCount ?? 0)
             : undefined;
 
     const onSelect = async (item: StudyItem) => {
-        if (item.key === current.key) return;
+        if (item.key === current.key) {
+            setSectionTarget(undefined);
+            return;
+        }
         if (editorPane.current && !(await editorPane.current.flush())) return;
         if (!select(item)) {
             setBlockedSelect(true);
         } else {
             setSavedPreview(undefined);
+            setSectionTarget(undefined);
             if (editing) {
                 const target = chapterOf(book, item)?.course;
                 if (!target || !canEditCourse(user, target)) setEditing(false);
@@ -347,9 +385,29 @@ function StudyReadyView({
         if (study.canLeaveBoard()) setEditing(true);
         else setBlockedSelect(true);
     };
+    /** The button that opened a chapter's settings also closes them. */
+    const toggleSection = (chapter: StudyChapter) => {
+        if (!chapter.course || !chapter.section) return;
+        sectionOpener.current = document.activeElement;
+        const { id } = chapter.section;
+        setSectionTarget(
+            openSection?.id === id
+                ? undefined
+                : { course: chapter.course, id, itemKey: chapter.items[0].key },
+        );
+    };
+    const closeSection = () => {
+        setSectionTarget(undefined);
+        if (sectionOpener.current instanceof HTMLElement)
+            sectionOpener.current.focus({ preventScroll: true });
+    };
     const finishEdit = (item?: ItemView) => {
-        study.showSavedChapter(item);
-        setSavedPreview(hasCopy ? item : undefined);
+        // Without a saved chapter, the reader returns as the member left it.
+        if (item) {
+            study.showSavedChapter(item);
+            setSavedPreview(hasCopy ? item : undefined);
+        }
+        setSectionTarget(undefined);
         setEditing(false);
         onDirtyChange(false);
         const url = new URL(window.location.href);
@@ -394,10 +452,12 @@ function StudyReadyView({
         onOpenCopy: preview ? () => setSavedPreview(undefined) : undefined,
         isDone,
         chapterMode: board?.chapterMode,
+        mode: study.bookMode ? 'book' : board?.mode.kind,
         mark: session && { canUndo: session.canUndo, saving: markRequest.isLoading(), onUndo },
         onMarkDone,
         onSelect: (item) => void onSelect(item),
         onSetMode,
+        onEditChapter: editable ? startEdit : undefined,
     };
     const renderPracticePanel = (status: PracticeStatus, solveReview?: SolveReview) => (
         <StudyPanel
@@ -405,8 +465,11 @@ function StudyReadyView({
             status={status}
             solveReview={solveReview}
             practiceExport={
-                board && !board.disableExport && course
-                    ? { getPgn: board.latestPgn, beforeFinish: isCourseAuthorOrAdmin(user, course) }
+                shownBoard && !shownBoard.disableExport && course
+                    ? {
+                          getPgn: shownBoard.latestPgn,
+                          beforeFinish: isCourseAuthorOrAdmin(user, course),
+                      }
                     : undefined
             }
         />
@@ -437,19 +500,15 @@ function StudyReadyView({
                         taskProgress={milestoneProgress}
                         unit={session?.mapping.mapped ? session.mapping.unit : undefined}
                         targetReached={targetReached}
-                        onEditChapter={
-                            editable && !editing
-                                ? () => {
-                                      onNavigate?.();
-                                      startEdit();
-                                  }
-                                : undefined
-                        }
-                        onFinishEditing={
-                            editing && editable && onCollapse
-                                ? () => {
-                                      if (editorPane.current) void editorPane.current.finish();
-                                      else finishEdit();
+                        sectionSettings={
+                            editing && editable
+                                ? {
+                                      course,
+                                      open: openSection?.id,
+                                      onOpen: (chapter) => {
+                                          onNavigate?.();
+                                          toggleSection(chapter);
+                                      },
                                   }
                                 : undefined
                         }
@@ -470,63 +529,63 @@ function StudyReadyView({
                         ref={editorPane}
                         courseRef={course}
                         itemKey={current.key}
+                        sectionTarget={openSection}
+                        onCloseSection={closeSection}
                         onClose={finishEdit}
                         onDirtyChange={onDirtyChange}
-                        showDone={!wide || !catalogOpen}
                     />
                 ) : study.bookMode ? (
-                    <BookPane
-                        board={
-                            preview && board
-                                ? {
-                                      ...board,
-                                      key: `${board.key}:course-preview`,
-                                      pgn: preview.pgn,
-                                      latestPgn: () => preview.pgn,
-                                      orientation: preview.plan.side,
-                                  }
-                                : board
-                        }
-                        panel={panelProps}
-                    >
+                    <BookPane board={shownBoard} panel={panelProps}>
                         <StudyBoardVisit onChange={study.setStudyBoardMounted} />
                     </BookPane>
-                ) : !board ? (
+                ) : !board || !shownBoard ? (
                     <LoadingPage />
                 ) : (
-                    <PgnErrorBoundary
-                        key={preview ? `${board.key}:course-preview` : board.key}
-                        pgn={preview?.pgn ?? board.pgn}
-                        disableExport={board.disableExport}
-                    >
-                        <StudyBoardVisit onChange={study.setStudyBoardMounted} />
-                        {board.mode.kind === 'lesson' ? (
-                            <LessonBoard
-                                board={board}
-                                panel={renderPracticePanel}
-                                onComplete={onSolveComplete}
-                            />
-                        ) : board.mode.kind === 'solve' ? (
-                            <SolvePane
-                                board={board}
-                                playBothSides={board.mode.playBothSides}
-                                inlineSolution={
-                                    current.kind === 'canonical' &&
-                                    current.offeredModes !== undefined &&
-                                    !current.offeredModes.includes('read')
-                                }
-                                panel={renderPracticePanel}
-                                onComplete={onSolveComplete}
-                            />
-                        ) : (
-                            <ReadPane
-                                board={board}
-                                preview={preview}
-                                rightTabs={rightTabs}
-                                onInitialize={study.onBoardInitialize}
-                            />
-                        )}
-                    </PgnErrorBoundary>
+                    // The board remounts when the mode changes, so keep its dragged size per item.
+                    <ManualSizesProvider key={current.key}>
+                        <PgnErrorBoundary
+                            key={shownBoard.key}
+                            pgn={shownBoard.pgn}
+                            disableExport={board.disableExport}
+                            // The error replaces the panel and the edit button in its footer.
+                            fallbackActions={
+                                editable && (
+                                    <Button onClick={startEdit} sx={{ alignSelf: 'flex-start' }}>
+                                        {t('edit.start')}
+                                    </Button>
+                                )
+                            }
+                        >
+                            <StudyBoardVisit onChange={study.setStudyBoardMounted} />
+                            {board.mode.kind === 'lesson' ? (
+                                <LessonBoard
+                                    board={shownBoard}
+                                    panel={renderPracticePanel}
+                                    onComplete={onSolveComplete}
+                                    statsSource={lessonStatsSource(course, current, hasCopy)}
+                                />
+                            ) : board.mode.kind === 'solve' || board.mode.kind === 'memorize' ? (
+                                <SolvePane
+                                    board={shownBoard}
+                                    playBothSides={board.mode.playBothSides}
+                                    inlineSolution={
+                                        !availableStudyModes(current, board.chapterMode).includes(
+                                            'read',
+                                        )
+                                    }
+                                    panel={renderPracticePanel}
+                                    onComplete={onSolveComplete}
+                                />
+                            ) : (
+                                <ReadPane
+                                    board={board}
+                                    preview={preview}
+                                    rightTabs={rightTabs}
+                                    onInitialize={study.onBoardInitialize}
+                                />
+                            )}
+                        </PgnErrorBoundary>
+                    </ManualSizesProvider>
                 )}
             </StudyLayout>
 

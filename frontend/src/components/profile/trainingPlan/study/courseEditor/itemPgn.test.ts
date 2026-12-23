@@ -2,6 +2,7 @@ import { Chess, CommentType } from '@jackstenglein/chess';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     blankGame,
+    chapterModes,
     checkPlainText,
     checkSnapshot,
     escapeText,
@@ -20,7 +21,7 @@ import {
     writeMoveTexts,
     writeTags,
 } from './itemPgn';
-import { ItemId } from './model';
+import { ItemId, ItemMode, OfferedMode } from './model';
 
 const BASE = '[Event "T"]\n\n1. e4 { Seen } e5 (1... c5 { Sicilian } 2. Nf3) 2. Nf3 *';
 const FEN_BLACK = '6k1/5ppp/8/8/8/8/5PPP/3R2K1 b - - 0 1';
@@ -284,6 +285,50 @@ describe('P6 an empty text removes the command', () => {
     });
 });
 
+describe('the mark on an accepted alternative', () => {
+    const NESTED = '[Event "T"]\n\n1. e4 e5 (1... c5 2. Nf3 (2. c3 d5)) 2. Nf3 *';
+    const c3 = (chess: Chess) => chess.history()[1].variations[0][1].variations[0][0];
+
+    it('survives rendering beside the other texts and leaves them intact when removed', () => {
+        const chess = new Chess({ pgn: NESTED });
+        const texts = { comment: 'Solid.', hint: 'Support (d4)', wrong: 'Look at d4' };
+        chess.setDrawables(['Gc2c3'], undefined, c3(chess));
+        writeMoveTexts(chess, c3(chess), texts);
+        const unmarked = chess.renderPgn();
+
+        expect(writeMoveTexts(chess, c3(chess), { accepted: true })).toEqual({ ok: true });
+        const marked = chess.renderPgn();
+        expect(marked).toContain('[%dojoAccept 1]');
+
+        const reloaded = new Chess({ pgn: marked });
+        expect(readMoveTexts(c3(reloaded))).toStrictEqual({ ...texts, accepted: true });
+        expect(c3(reloaded).commentAfter).toBe('Solid.');
+        expect(c3(reloaded).commentDiag?.colorArrows).toEqual(['Gc2c3']);
+        expect(reloaded.renderPgn()).toBe(marked);
+
+        writeMoveTexts(reloaded, c3(reloaded), { accepted: false });
+        expect(readMoveTexts(c3(reloaded))).toStrictEqual(texts);
+        expect(reloaded.renderPgn()).toBe(unmarked);
+    });
+
+    it('keeps the mark when another text changes', () => {
+        const chess = new Chess({ pgn: NESTED });
+        writeMoveTexts(chess, c3(chess), { accepted: true });
+        writeMoveTexts(chess, c3(chess), { comment: 'Solid.', hint: '' });
+        expect(readMoveTexts(c3(new Chess({ pgn: chess.renderPgn() })))).toStrictEqual({
+            comment: 'Solid.',
+            hint: '',
+            wrong: '',
+            accepted: true,
+        });
+    });
+
+    it.each(['0', 'true'])('ignores the value %s', (value) => {
+        const chess = new Chess({ pgn: `1. e4 (1. d4 {[%dojoAccept ${value}]}) e5 *` });
+        expect(readMoveTexts(chess.history()[0].variations[0][0])).not.toHaveProperty('accepted');
+    });
+});
+
 describe('P7 header edits never touch the moves', () => {
     const patch = () => itemTagPatch({ id: 'k3x8p2q9aa' as ItemId, mode: 'lesson', side: 'black' });
     const cases: Record<string, { pgn: string; expected: string }> = {
@@ -431,6 +476,161 @@ describe('takeBoardPgn', () => {
         expect(takeBoardPgn(stored, board)).toBe(
             '[Event "edited"]\n[Result "*"]\n[StudyKey "k1"]\n[StudyTitle "Kept"]\n\n1. e4 e5 *',
         );
+    });
+});
+
+describe('the modes a chapter offers', () => {
+    const tagged = (value: string) => `[StudyOfferedModes "${value}"]\n\n1. e4 *`;
+    const allowed = (value: string) => `[StudyAllowedModes "${value}"]\n\n1. e4 *`;
+    const read = (pgn: string) => readItemFacts(pgn).offeredModes;
+
+    it.each([
+        { modes: [], tag: 'none' },
+        { modes: ['read'], tag: 'read' },
+        { modes: ['lesson'], tag: 'lesson' },
+        { modes: ['book', 'read', 'solve'], tag: 'read,solve,book' },
+        {
+            modes: ['book', 'lesson', 'memorize', 'solve', 'read'],
+            tag: 'read,solve,memorize,lesson,book',
+        },
+    ] as { modes: OfferedMode[]; tag: string }[])(
+        'round-trips $modes through a rendered board',
+        ({ modes, tag }) => {
+            const written = writeTags(BASE, itemTagPatch({ offeredModes: modes }));
+            expect(readTags(written).get('StudyAllowedModes')).toBe(tag);
+            expect([...(read(written) ?? ['inherit'])].sort()).toEqual([...modes].sort());
+            expect(read(new Chess({ pgn: written }).renderPgn())).toEqual(read(written));
+        },
+    );
+
+    it('clears the list only when an edit names it', () => {
+        for (const pgn of [tagged('own'), allowed('none')]) {
+            expect(read(writeTags(pgn, itemTagPatch({ mode: 'book', side: 'black' })))).toEqual([]);
+            expect(writeTags(pgn, itemTagPatch({ offeredModes: undefined }))).toBe('1. e4 *');
+        }
+    });
+
+    it('replaces an older list when an author edits the modes', () => {
+        const written = writeTags(tagged('solve'), itemTagPatch({ offeredModes: ['solve'] }));
+        expect(readTags(written).has('StudyOfferedModes')).toBe(false);
+        expect(readTags(written).get('StudyAllowedModes')).toBe('solve');
+    });
+
+    it.each([
+        ['none', []],
+        ['NONE', []],
+        [' Lesson , bogus,memorize,lesson', ['memorize', 'lesson']],
+        ['none,book', ['book']],
+        ['', ['solve']],
+        ['bogus', ['solve']],
+        ['own', ['solve']],
+    ])('reads StudyAllowedModes %j over an older list as %j', (value, expected) => {
+        expect(read(`[StudyAllowedModes "${value}"]\n${tagged('solve')}`)).toEqual(expected);
+    });
+
+    it.each([
+        ['', undefined],
+        ['bogus', undefined],
+        ['lesson,constructor', undefined],
+        [' READ , bogus,read', ['read']],
+        ['OWN', []],
+        ['own,book', ['book']],
+    ])('reads the tag value %j as %j', (value, expected) => {
+        expect(read(tagged(value))).toEqual(expected);
+    });
+
+    it('keeps the stored list over the one a stale board carries', () => {
+        expect(read(takeBoardPgn(tagged('own'), tagged('read,book')))).toEqual([]);
+        expect(read(takeBoardPgn('1. e4 *', tagged('read,book')))).toBeUndefined();
+        expect(read(takeBoardPgn(allowed('lesson'), allowed('read')))).toEqual(['lesson']);
+        expect(read(takeBoardPgn('1. e4 *', allowed('read')))).toBeUndefined();
+        expect(read(takeBoardPgn(tagged('own'), allowed('read')))).toEqual([]);
+    });
+
+    it('moves the list from an imported PGN into its settings', () => {
+        const [own, plain] = readPgnImport(`${tagged('own')}\n\n[Event "T"]\n\n1. d4 *`).games;
+        expect(own.settings).toEqual({ offeredModes: [] });
+        expect(own.pgn).toBe('1. e4 *');
+        expect(plain.settings).not.toHaveProperty('offeredModes');
+    });
+
+    it('imports every mode and reads an older list the way its chapter did', () => {
+        const pgns = [
+            `[StudyMode "lesson"]\n${allowed('solve,memorize')}`,
+            `[StudyMode "lesson"]\n${tagged('solve,book')}`,
+            `[StudyMode "read"]\n${tagged('solve,book')}`,
+        ];
+        const games = pgns.map((pgn) => readPgnImport(pgn).games[0]);
+        expect(games.map((game) => game.settings.offeredModes)).toEqual([
+            ['solve', 'memorize'],
+            ['book'],
+            ['solve', 'book'],
+        ]);
+        expect(games.map((game) => game.pgn)).toEqual(['1. e4 *', '1. e4 *', '1. e4 *']);
+    });
+});
+
+describe('chapterModes', () => {
+    const modes = (
+        opening: ItemMode,
+        {
+            tags = '',
+            section,
+            course,
+        }: { tags?: string; section?: ItemMode[]; course?: ItemMode[] } = {},
+    ) => {
+        const pgn = `${tags}\n\n1. e4 *`;
+        const { mode, side, offeredModes } = readItemFacts(pgn);
+        return chapterModes(opening, {
+            item: { pgn, settings: { mode, side, offeredModes } },
+            section: { offeredModes: section },
+            course: { offeredModes: course },
+        });
+    };
+
+    it.each<[ItemMode, ItemMode[]]>([
+        ['read', ['read', 'solve']],
+        ['solve', ['read', 'solve']],
+        ['memorize', ['read', 'memorize']],
+        ['lesson', ['read', 'lesson']],
+        ['book', ['read', 'solve', 'book']],
+    ])('keeps the default choices of a chapter that opens in %s', (opening, expected) => {
+        expect(chapterModes(opening, {})).toEqual(expected);
+        expect(modes(opening)).toEqual(expected);
+        expect(modes(opening, { course: ['read', 'solve'] })).toEqual(expected);
+        expect(modes(opening, { tags: '[StudyOfferedModes "read,solve"]' })).toEqual(expected);
+    });
+
+    it('offers exactly what a new list names, plus the opening mode', () => {
+        const all: ItemMode[] = ['read', 'solve', 'memorize', 'lesson', 'book'];
+        for (const opening of all) {
+            expect(modes(opening, { tags: `[StudyAllowedModes "${all.join(',')}"]` })).toEqual(all);
+            expect(modes(opening, { tags: '[StudyAllowedModes "none"]' })).toEqual([opening]);
+        }
+        expect(modes('lesson', { tags: '[StudyAllowedModes "solve"]' })).toEqual([
+            'solve',
+            'lesson',
+        ]);
+    });
+
+    it("prefers the chapter's list, then the section's, then the course's", () => {
+        const section: ItemMode[] = ['solve', 'lesson'];
+        const course: ItemMode[] = ['book'];
+        expect(modes('read', { tags: '[StudyAllowedModes "memorize"]', section, course })).toEqual([
+            'read',
+            'memorize',
+        ]);
+        expect(modes('memorize', { section, course })).toEqual(['solve', 'memorize', 'lesson']);
+        expect(modes('read', { section: [], course })).toEqual(['read']);
+        expect(modes('read', { course })).toEqual(['read', 'book']);
+    });
+
+    it('reads a course list literally once it names Memorize or Lesson', () => {
+        expect(modes('lesson', { course: ['solve', 'memorize'] })).toEqual([
+            'solve',
+            'memorize',
+            'lesson',
+        ]);
     });
 });
 
@@ -1078,8 +1278,11 @@ describe('ITEM_TAGS', () => {
             title: 'StudyTitle',
             mode: 'StudyMode',
             side: 'StudySide',
+            allowedModes: 'StudyAllowedModes',
+            offeredModes: 'StudyOfferedModes',
             description: 'StudyMilestoneDescription',
             tasks: 'StudyMilestoneTasks',
+            sections: 'StudySectionSettings',
         });
     });
 });

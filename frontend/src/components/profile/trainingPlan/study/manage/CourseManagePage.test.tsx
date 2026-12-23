@@ -868,16 +868,14 @@ describe('CourseManagePage', () => {
         }
         fireEvent.mouseDown(rowMode);
         const choices = within(screen.getByRole('listbox')).getAllByRole('option');
-        expect(choices.map((choice) => choice.textContent)).toEqual(
-            expect.arrayContaining([
-                'Read',
-                'Solve',
-                'Book',
-                'Lesson',
-                'Memorize',
-                'Course default',
-            ]),
-        );
+        expect(choices.map((choice) => choice.textContent)).toEqual([
+            'Course default',
+            'Read',
+            'Solve',
+            'Memorize',
+            'Lesson',
+            'Book',
+        ]);
         fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Read' }));
         expect(selectedMode).toHaveTextContent('Read');
         await done();
@@ -1340,6 +1338,38 @@ describe('CourseManagePage', () => {
             expect(serverCourse(ref).offeredModes).toEqual([]);
         },
     );
+
+    it('shows the course modes on the selected chapter and saves a change to that chapter only', async () => {
+        await openPage();
+        toggleAdvanced();
+        const course = () =>
+            within(screen.getByRole('group', { name: 'Modes students can choose' }));
+        const chapter = () =>
+            within(
+                screen.getByRole('group', { name: 'Modes students can choose in this chapter' }),
+            );
+        const book = () => chapter().getByRole('checkbox', { name: 'Book' });
+        expect(book()).not.toBeChecked();
+        fireEvent.click(course().getByRole('checkbox', { name: 'Book' }));
+        expect(book()).toBeChecked();
+        fireEvent.click(book());
+        expect(book()).not.toBeChecked();
+        expect(course().getByRole('checkbox', { name: 'Book' })).toBeChecked();
+
+        fireEvent.click(rowOf('Problem 2'));
+        expect(book()).toBeChecked();
+        expect(chapter().getByText('Course default')).toBeVisible();
+        // The course's switch leaves out the modes the server does not accept yet.
+        expect(course().getAllByRole('checkbox')).toHaveLength(3);
+        expect(chapter().getAllByRole('checkbox')).toHaveLength(5);
+        expect(
+            within(screen.getByTestId('selected-item')).getByRole('combobox', { name: 'Mode' }),
+        ).toHaveTextContent('Course default (Read)');
+        await done();
+        expect(serverCourse().offeredModes).toEqual(['read', 'solve', 'book']);
+        expect(storedItem('Problem 1').settings.offeredModes).toEqual(['solve']);
+        expect(storedItem('Problem 2').settings.offeredModes).toBeUndefined();
+    });
 
     it('skips an oversized pasted chapter and imports its neighbours into the selected section', async () => {
         await openPage();

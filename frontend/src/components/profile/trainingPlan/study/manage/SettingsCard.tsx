@@ -32,6 +32,12 @@ import { ManageCard } from './ManageCard';
 
 const AUDIENCES: Audience[] = ['editors', 'members'];
 
+/**
+ * The deployed server accepts only these modes in a course's list. Offer the others here once
+ * courseService/set accepts them in every environment.
+ */
+const COURSE_MODES = ['read', 'solve', 'book'] as const satisfies readonly OfferedMode[];
+
 export interface SettingsCardProps {
     advancedSettings: CourseAdvancedSettings;
     apply: CourseEditor['apply'];
@@ -54,17 +60,24 @@ export function SettingsCard({
 }: SettingsCardProps) {
     const t = useTranslations('study.manage');
     const { settings, family } = outline;
-    const offeredModes = settings.offeredModes ?? DEFAULT_OFFERED_MODES;
+    const storedModes = settings.offeredModes ?? DEFAULT_OFFERED_MODES;
+    const offeredModes = COURSE_MODES.filter((mode) => storedModes.includes(mode));
+    const practice = offeredModes.includes('solve');
     const modeChoice = offeredModes.includes('book')
         ? 'withBook'
-        : offeredModes.length === DEFAULT_OFFERED_MODES.length
-          ? 'both'
-          : (offeredModes[0] ?? 'own');
+        : offeredModes.includes('read')
+          ? practice
+              ? 'both'
+              : 'read'
+          : practice
+            ? 'solve'
+            : 'own';
     const items = outline.sections.reduce((n, section) => n + section.items.length, 0);
 
     function setModeOffered(mode: OfferedMode, checked: boolean) {
+        // Keep a stored mode that this card does not show.
         const selected = OFFERED_MODES.filter((choice) =>
-            choice === mode ? checked : offeredModes.includes(choice),
+            choice === mode ? checked : storedModes.includes(choice),
         );
         apply({
             type: 'setCourseSettings',
@@ -158,7 +171,7 @@ export function SettingsCard({
                             label={t('settings.studentsCanSwitchModes')}
                             control={
                                 <Switch
-                                    checked={offeredModes.length > 0}
+                                    checked={storedModes.length > 0}
                                     slotProps={{
                                         input: { 'aria-describedby': 'offered-modes-help' },
                                     }}
@@ -171,9 +184,9 @@ export function SettingsCard({
                                 />
                             }
                         />
-                        {offeredModes.length > 0 && (
+                        {storedModes.length > 0 && (
                             <FormGroup row>
-                                {OFFERED_MODES.map((mode) => (
+                                {COURSE_MODES.map((mode) => (
                                     <FormControlLabel
                                         key={mode}
                                         label={t(`modes.${mode}`)}

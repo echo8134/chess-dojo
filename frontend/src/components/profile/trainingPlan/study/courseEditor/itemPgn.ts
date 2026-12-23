@@ -1,6 +1,7 @@
 /**
- * Encode item identity, title, mode and side as PGN tags. Store hints and wrong-move text as
- * comment commands. This module escapes their values and translates foreign tags on import.
+ * Encode item identity, title, mode and side as PGN tags. Store hints, wrong-move text and the mark
+ * on accepted alternatives as comment commands. This module escapes their values and translates
+ * foreign tags on import.
  *
  * Use `writeTags` for every item tag change to preserve the original movetext. For board edits,
  * `takeBoardPgn` combines the board's movetext with the stored item tags.
@@ -13,16 +14,21 @@ import {
 import { Chess, CommentType, Move } from '@jackstenglein/chess';
 import { parseGame } from '@jackstenglein/pgn-parser';
 import {
+    CourseSettings,
+    DEFAULT_OFFERED_MODES,
     ITEM_MODES,
     ImportProblem,
     ItemId,
     ItemMode,
     ItemPlan,
     ItemSettings,
+    ItemView,
     MilestoneText,
     MoveTexts,
     NewGame,
+    OFFERED_MODES,
     PgnImport,
+    SectionView,
     Side,
     TextResult,
     UnsafeText,
@@ -34,9 +40,21 @@ export const ITEM_TAGS = {
     title: 'StudyTitle',
     mode: 'StudyMode',
     side: 'StudySide',
+    allowedModes: 'StudyAllowedModes',
+    /** Read for older chapters. An edit replaces it with `allowedModes`. */
+    offeredModes: 'StudyOfferedModes',
     description: 'StudyMilestoneDescription',
     tasks: 'StudyMilestoneTasks',
+    /** Settings of every section, on one item of the course. See sectionSettings.ts. */
+    sections: 'StudySectionSettings',
 } as const;
+
+/** The StudyAllowedModes value of a chapter that offers only its opening mode. */
+const NO_EXTRA_MODES = 'none';
+/** The same choice in StudyOfferedModes. */
+const OWN_MODE_ONLY = 'own';
+/** The only modes StudyOfferedModes can name. */
+const OLDER_MODES: readonly ItemMode[] = ['read', 'solve', 'book'];
 
 /** Tags a working copy carries. Import removes them, so a pasted copy becomes a fresh item. */
 const COPY_TAGS = [STUDY_ITEM_HEADER, STUDY_STAMP_HEADER, STUDY_EXPORT_HEADER] as const;
@@ -45,7 +63,10 @@ const COPY_TAGS = [STUDY_ITEM_HEADER, STUDY_STAMP_HEADER, STUDY_EXPORT_HEADER] a
  * Follow the naming convention of `dojoEngine` and `dojoComment`. Read mode displays plain
  * comments and hides these commands.
  */
-const LESSON_COMMANDS = { hint: 'dojoHint', wrong: 'dojoWrong' } as const;
+const LESSON_COMMANDS = { hint: 'dojoHint', wrong: 'dojoWrong', accepted: 'dojoAccept' } as const;
+
+/** The only value of the `accepted` command that marks a move. */
+const ACCEPTED = '1';
 
 /**
  * Translate foreign tags on import, then remove them. A `null` entry removes the tag without
@@ -78,6 +99,7 @@ export interface ItemFacts {
     title?: string;
     mode: ItemSettings['mode'];
     side: ItemSettings['side'];
+    offeredModes?: ItemSettings['offeredModes'];
 }
 
 /** The defaults an item falls back on. */
@@ -202,8 +224,8 @@ export function writeTags(pgn: string, patch: TagPatch): string {
 }
 
 /**
- * Convert item edits into tag changes. `inherit` removes the mode tag and `auto` removes the side
- * tag.
+ * Convert item edits into tag changes. `inherit` removes the mode tag, `auto` removes the side tag
+ * and an explicit undefined `offeredModes` removes the chapter's own list.
  */
 export function itemTagPatch(change: Partial<ItemFacts>): TagPatch {
     const patch: TagPatch = {};
@@ -219,6 +241,14 @@ export function itemTagPatch(change: Partial<ItemFacts>): TagPatch {
     if (change.side !== undefined) {
         patch[ITEM_TAGS.side] = change.side === 'auto' ? null : change.side;
     }
+    if ('offeredModes' in change) {
+        const { offeredModes } = change;
+        patch[ITEM_TAGS.allowedModes] = offeredModes
+            ? OFFERED_MODES.filter((mode) => offeredModes.includes(mode)).join(',') ||
+              NO_EXTRA_MODES
+            : null;
+        patch[ITEM_TAGS.offeredModes] = null;
+    }
     return patch;
 }
 
@@ -233,7 +263,7 @@ export function milestoneTagPatch(milestone: Partial<MilestoneText>): TagPatch {
 
 /**
  * Keep the board's moves, comments and ordinary tags. Replace its item tags with the stored values
- * so a stale board or manual tag edit cannot change StudyKey, StudyTitle, StudyMode or StudySide.
+ * so a stale board or manual tag edit cannot change the item's identity, title or settings.
  */
 export function takeBoardPgn(stored: string, board: string): string {
     const tags = readTags(stored);
@@ -242,6 +272,63 @@ export function takeBoardPgn(stored: string, board: string): string {
         own[name] = tags.get(name) ?? null;
     }
     return writeTags(board, own);
+}
+
+/**
+ * Ignore unknown names and repeats. A value without any known name inherits the course setting, as
+ * a missing tag does.
+ *
+ * @param known The modes the tag can name.
+ * @param none The value that stands for an empty list.
+ */
+function parseModes(value: string | undefined, known: readonly ItemMode[], none: string) {
+    const names = (value ?? '').toLowerCase().split(/[\s,]+/);
+    const modes = known.filter((mode) => names.includes(mode));
+    return modes.length > 0 || names.includes(none) ? modes : undefined;
+}
+
+/** `shared` marks an older list, in which `solve` stands for any kind of practice. */
+function chapterList(tags: ReadonlyMap<string, string>) {
+    const modes = parseModes(tags.get(ITEM_TAGS.allowedModes), OFFERED_MODES, NO_EXTRA_MODES);
+    if (modes) return { modes, shared: false };
+    const older = parseModes(tags.get(ITEM_TAGS.offeredModes), OLDER_MODES, OWN_MODE_ONLY);
+    return older && { modes: older, shared: true };
+}
+
+/** Memorize and Lesson took the place of Solve in older lists. */
+function ownPractice(mode: ItemMode): boolean {
+    return mode === 'memorize' || mode === 'lesson';
+}
+
+/** An older list must not add Solve to a chapter that opens in Memorize or Lesson. */
+function readSharedList(modes: readonly ItemMode[], opening: ItemMode): ItemMode[] {
+    return modes.filter((mode) => mode !== 'solve' || !ownPractice(opening));
+}
+
+/** Where a chapter's list of modes can come from, nearest first. */
+export interface ModeLists {
+    item?: Pick<ItemView, 'pgn' | 'settings'>;
+    section?: Pick<SectionView, 'offeredModes'>;
+    course?: Pick<CourseSettings, 'offeredModes'>;
+}
+
+/**
+ * The modes a reader can choose for a chapter. They always include the mode it opens in. Without
+ * any list, use the Reader's default choices.
+ */
+export function chapterModes(opening: ItemMode, { item, section, course }: ModeLists): ItemMode[] {
+    const own = item?.settings.offeredModes;
+    let modes: readonly ItemMode[];
+    if (item && own) {
+        modes = chapterList(readTags(item.pgn))?.shared ? readSharedList(own, opening) : own;
+    } else if (section?.offeredModes) {
+        modes = section.offeredModes;
+    } else {
+        modes = course?.offeredModes ?? DEFAULT_OFFERED_MODES;
+        // A course list that names Memorize or Lesson is newer and means what it says.
+        if (!modes.some(ownPractice)) modes = readSharedList(modes, opening);
+    }
+    return ITEM_MODES.filter((mode) => mode === opening || modes.includes(mode));
 }
 
 /**
@@ -270,6 +357,8 @@ function factsFromTags(tags: ReadonlyMap<string, string>): ItemFacts {
     facts.mode = ITEM_MODES.find((known) => known === mode) ?? 'inherit';
     const side = tags.get(ITEM_TAGS.side)?.toLowerCase();
     facts.side = side === 'white' || side === 'black' ? side : 'auto';
+    const offeredModes = chapterList(tags)?.modes;
+    if (offeredModes) facts.offeredModes = offeredModes;
     return facts;
 }
 
@@ -285,11 +374,12 @@ export function automaticMode(pgn: string) {
     return modeFromPosition(readTags(pgn));
 }
 
-export function resolvePlan(pgn: string, defaults: PlanDefaults): ItemPlan {
+/** @param chosen The mode a reader chose instead of the one the chapter opens in. */
+export function resolvePlan(pgn: string, defaults: PlanDefaults, chosen?: ItemMode): ItemPlan {
     const tags = readTags(pgn);
     const facts = factsFromTags(tags);
     const preset = facts.mode === 'inherit' ? defaults.mode : facts.mode;
-    const mode = preset ?? modeFromPosition(tags);
+    const mode = chosen ?? preset ?? modeFromPosition(tags);
     const toMove = tags.get('FEN')?.split(' ')[1] === 'b' ? 'black' : 'white';
     let side: Side;
     if (facts.side !== 'auto') {
@@ -315,17 +405,19 @@ function text(value: unknown): string {
  * first move. The introduction uses the game comment.
  */
 export function readMoveTexts(move: Move): MoveTexts {
+    const accepted = text(move.commentDiag?.[LESSON_COMMANDS.accepted]) === ACCEPTED;
     return {
         comment: move.commentAfter ?? '',
         hint: unescapeText(text(move.commentDiag?.[LESSON_COMMANDS.hint])),
         wrong: unescapeText(text(move.commentDiag?.[LESSON_COMMANDS.wrong])),
+        ...(accepted ? { accepted } : {}),
     };
 }
 
 /**
  * Validate the plain comment with `checkPlainText` before writing any field. Reject the entire
  * patch if the comment fails. Encode hints and wrong-move text with `escapeText`. An empty string
- * deletes the text because the renderer skips commands with falsy values.
+ * deletes the text or mark because the renderer skips commands with falsy values.
  */
 export function writeMoveTexts(chess: Chess, move: Move, patch: Partial<MoveTexts>): TextResult {
     if (patch.comment !== undefined) {
@@ -340,6 +432,9 @@ export function writeMoveTexts(chess: Chess, move: Move, patch: Partial<MoveText
     }
     if (patch.wrong !== undefined) {
         chess.setCommand(LESSON_COMMANDS.wrong, escapeText(patch.wrong), move);
+    }
+    if (patch.accepted !== undefined) {
+        chess.setCommand(LESSON_COMMANDS.accepted, patch.accepted ? ACCEPTED : '', move);
     }
     return { ok: true };
 }
@@ -562,6 +657,14 @@ function newGame(pgn: string, tags: ReadonlyMap<string, string>): NewGame {
     const side = own.side !== 'auto' ? own.side : foreign.side;
     if (mode) settings.mode = mode;
     if (side) settings.side = side;
+    const list = chapterList(tags);
+    // The import saves a new list, so read an older one the way its chapter did.
+    if (list) {
+        settings.offeredModes =
+            list.shared && mode && mode !== 'inherit'
+                ? readSharedList(list.modes, mode)
+                : list.modes;
+    }
 
     const white = tags.get('White');
     const black = tags.get('Black');

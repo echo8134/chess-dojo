@@ -24,6 +24,7 @@ import {
     pointerDone,
     resolveMode,
     singularUnit,
+    StudyMode,
     taskCohort,
     taskTitle,
 } from './selectors';
@@ -604,7 +605,7 @@ describe('planMode', () => {
         });
         expect(opens('[StudyMode "read"]\n' + POSITION)).toEqual({ kind: 'read' });
         expect(opens('[StudyMode "memorize"]\n' + GAME)).toEqual({
-            kind: 'solve',
+            kind: 'memorize',
             playBothSides: true,
         });
     });
@@ -634,14 +635,18 @@ describe('planMode', () => {
         expect(resolvePlan(GAME, {}).side).toBe('white');
     });
 
-    it('applies an override without losing a memorize preset', () => {
-        const memorize = planMode({ mode: 'memorize', side: 'white' });
-        expect(resolveMode(memorize, undefined)).toEqual(memorize);
-        expect(resolveMode(memorize, 'solve')).toEqual(memorize);
-        expect(resolveMode(memorize, 'read')).toEqual({ kind: 'read' });
-        expect(resolveMode({ kind: 'read' }, 'solve')).toEqual({
-            kind: 'solve',
-            playBothSides: false,
-        });
+    it('opens each mode the member chooses, whatever the preset', () => {
+        const chosen: StudyMode[] = [
+            { kind: 'read' },
+            { kind: 'solve', playBothSides: false },
+            { kind: 'memorize', playBothSides: true },
+            { kind: 'lesson' },
+            { kind: 'book' },
+        ];
+        for (const { kind: mode } of chosen) {
+            const preset = planMode({ mode, side: 'white' });
+            expect(resolveMode(preset, undefined)).toBe(preset);
+            expect(chosen.map(({ kind }) => resolveMode(preset, kind))).toEqual(chosen);
+        }
     });
 });

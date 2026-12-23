@@ -2,16 +2,34 @@ import { Clock } from '@/components/timer/clock';
 import { Timer, TimerContext } from '@/components/timer/TimerContext';
 import { Requirement } from '@/database/requirement';
 import { renderWithIntl } from '@/i18n/intl.test';
+import { Chess } from '@jackstenglein/chess';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DetachedWindowAPI } from 'happy-dom';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CanonicalItem, StudyBook } from './book';
-import { ItemId } from './courseEditor';
-import { StudyPanel, StudyPanelProps } from './StudyPanel';
+import {
+    initialLessonState,
+    ItemId,
+    ItemPlan,
+    Lesson,
+    LessonEvent,
+    readLesson,
+    reduceLesson,
+} from './courseEditor';
+import { PracticeStatus, StudyPanel, StudyPanelProps } from './StudyPanel';
 import { StudySessionState } from './useStudy';
 
+declare const happyDOM: DetachedWindowAPI;
+
+const auth = vi.hoisted(() => ({ user: { username: 'student' } }));
+
+vi.mock('@/auth/Auth', () => ({ useAuth: () => ({ user: auth.user }) }));
 vi.mock('@/board/pgn/pgnText/PgnText', () => ({
-    UnderboardPgnText: () => <div data-testid='pgn-text' />,
+    UnderboardPgnText: ({ textSize }: { textSize?: number }) => (
+        <div data-testid='pgn-text' data-text-size={textSize} />
+    ),
 }));
+vi.mock('./StudyBrowseNotice', () => ({ StudyBrowseNotice: () => null }));
 
 const item = (key: string, name: string): CanonicalItem => ({
     kind: 'canonical',
@@ -103,7 +121,7 @@ describe('chapter mode choices', () => {
     };
 
     it.each([
-        ['memorize', 'Memorize', 'Read or memorize', 'solve'],
+        ['memorize', 'Memorize', 'Read or memorize', 'memorize'],
         ['lesson', 'Lesson', 'Read or play the lesson', 'lesson'],
         ['solve', 'Solve', 'Read or solve', 'solve'],
         ['read', 'Solve', 'Read or solve', 'solve'],
@@ -155,13 +173,109 @@ describe('chapter mode choices', () => {
                     .getAllByRole('option', { hidden: true })
                     .map((option) => option.textContent),
             ).toEqual(labels);
-            expect(select).toHaveValue('solve');
+            expect(select).toHaveValue('memorize');
             fireEvent.change(select, { target: { value: 'read' } });
             expect(props.onSetMode).toHaveBeenLastCalledWith('read');
-            fireEvent.change(select, { target: { value: 'solve' } });
-            expect(props.onSetMode).toHaveBeenLastCalledWith('solve');
+            fireEvent.change(select, { target: { value: 'memorize' } });
+            expect(props.onSetMode).toHaveBeenLastCalledWith('memorize');
         },
     );
+
+    it('offers all five modes separately and marks the one on screen', () => {
+        const all = ['read', 'solve', 'memorize', 'lesson', 'book'] as const;
+        const current: CanonicalItem = { ...first, offeredModes: [...all] };
+        const { props, rerender } = renderPanel({ current, mode: 'memorize' });
+        const name = 'Read, Solve, Memorize, Lesson, or Book';
+        const group = within(screen.getByRole('group', { name }));
+        expect(group.getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Read',
+            'Solve',
+            'Memorize',
+            'Lesson',
+            'Book',
+        ]);
+        const pressed = () =>
+            all.filter(
+                (mode) =>
+                    screen.getByTestId(`study-mode-${mode}`).getAttribute('aria-pressed') ===
+                    'true',
+            );
+        expect(pressed()).toEqual(['memorize']);
+        expect(screen.getByText('Play both sides of the game from memory.')).toBeVisible();
+        rerender({ mode: 'solve' });
+        expect(pressed()).toEqual(['solve']);
+        expect(screen.queryByText('Play both sides of the game from memory.')).toBeNull();
+        for (const mode of ['read', 'memorize', 'lesson', 'book'] as const) {
+            fireEvent.click(screen.getByTestId(`study-mode-${mode}`));
+            expect(props.onSetMode).toHaveBeenLastCalledWith(mode);
+        }
+    });
+
+    it('names a list that is not Read and one kind of practice by its modes', () => {
+        renderPanel({
+            current: { ...first, plan: { mode: 'lesson', side: 'white' }, offeredModes: ['solve'] },
+        });
+        expect(screen.getByRole('group', { name: 'Solve or Lesson' })).toBeVisible();
+        expect(screen.queryByTestId('study-mode-read')).toBeNull();
+    });
+
+    it.each([
+        { name: 'Read', bookContent: undefined, content: () => screen.getByTestId('pgn-text') },
+        {
+            name: 'Book',
+            bookContent: <p>Chapter</p>,
+            content: () => screen.getByText('Chapter'),
+        },
+    ])(
+        'names the $name region after the item instead of showing the titles',
+        ({ bookContent, content }) => {
+            const { rerender } = renderPanel({ status: undefined, bookContent });
+            const titles = ['Problem 7', 'Problems'];
+            for (const title of titles) expect(screen.queryByText(title)).toBeNull();
+            const region = screen.getByRole('region', { name: 'Problem 7' });
+            expect(region).toContainElement(content());
+            // No empty title container is left above the text.
+            expect(screen.getByTestId('study-panel').firstElementChild).toBe(region);
+
+            rerender({ current: second });
+            expect(screen.getByRole('region', { name: 'Problem 8' })).toBeVisible();
+            expect(screen.queryByText('Problem 8')).toBeNull();
+        },
+    );
+
+    it.each(['solve', 'memorize'] as const)(
+        'shows the titles in %s, even when Book content is available',
+        (mode) => {
+            const { rerender } = renderPanel({
+                current: { ...first, plan: { mode, side: 'white' } },
+            });
+            const expectTitles = () => {
+                for (const title of ['Problem 7', 'Problems']) {
+                    expect(screen.getByText(title)).toBeVisible();
+                }
+                expect(screen.queryByRole('region')).toBeNull();
+            };
+            expectTitles();
+            rerender({ bookContent: <p>Chapter</p> });
+            expectTitles();
+        },
+    );
+
+    it.each([
+        { name: 'Read', bookContent: undefined },
+        { name: 'Book', bookContent: <p>Chapter</p> },
+    ])('keeps the copy label and the link to the working copy in $name', ({ bookContent }) => {
+        const onOpenCopy = vi.fn();
+        const { rerender } = renderPanel({ status: undefined, bookContent, hasCopy: true });
+        expect(screen.getByTestId('study-your-copy')).toBeVisible();
+        expect(screen.queryByText('Problem 7')).toBeNull();
+
+        rerender({ hasCopy: false, onOpenCopy });
+        expect(screen.queryByTestId('study-your-copy')).toBeNull();
+        expect(screen.getByText('Saved chapter preview')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Open your copy' }));
+        expect(onOpenCopy).toHaveBeenCalledOnce();
+    });
 
     it('hides the switch for a Book chapter without moves when the course switch is off', () => {
         renderPanel({
@@ -171,6 +285,49 @@ describe('chapter mode choices', () => {
         });
         expect(screen.queryByTestId('study-mode-switch')).toBeNull();
         expect(screen.queryByRole('combobox', { hidden: true })).toBeNull();
+    });
+});
+
+describe('the edit button', () => {
+    const prompt: PracticeStatus = { kind: 'prompt', toMove: 'white' };
+    const lesson: PracticeStatus = {
+        kind: 'lesson',
+        state: initialLessonState(
+            readLesson(new Chess({ pgn: '{Start here.} 1. e4 *' }), {
+                mode: 'lesson',
+                side: 'white',
+            }),
+        ),
+        send: vi.fn(),
+    };
+
+    it.each<[ItemPlan['mode'], PracticeStatus | undefined]>([
+        ['read', undefined],
+        ['solve', prompt],
+        ['memorize', prompt],
+        ['lesson', lesson],
+    ])('sits left of the settings in %s for editors only', (mode, status) => {
+        const current: CanonicalItem = { ...first, plan: { mode, side: 'white' } };
+        const onEditChapter = vi.fn();
+        const { rerender } = renderPanel({ current, status, onEditChapter });
+        const variants: Partial<StudyPanelProps>[] = [
+            {},
+            { current: { ...current, offeredModes: [] } },
+            { current: { ...current, offeredModes: ['read', 'solve', 'book'] } },
+            { session: undefined },
+        ];
+        for (const variant of variants) {
+            rerender(variant);
+            const buttons = within(screen.getByTestId('study-footer')).getAllByRole('button');
+            const settings = buttons.indexOf(screen.getByTestId('study-text-settings'));
+            expect(buttons[settings - 1]).toHaveAccessibleName('Edit chapter');
+        }
+        fireEvent.click(screen.getByRole('button', { name: 'Edit chapter' }));
+        expect(onEditChapter).toHaveBeenCalledOnce();
+
+        rerender({ onEditChapter: undefined });
+        expect(screen.queryByRole('button', { name: 'Edit chapter' })).toBeNull();
+        expect(screen.getByTestId('study-text-settings')).toBeVisible();
     });
 });
 
@@ -308,6 +465,284 @@ describe('StudyPanel in solve mode', () => {
     });
 });
 
+describe('StudyPanel in lesson mode', () => {
+    const plan: ItemPlan = { mode: 'lesson', side: 'white' };
+    const current: CanonicalItem = { ...first, plan };
+    const lesson = readLesson(
+        new Chess({
+            pgn: '{Start here.} 1. e4 {[%dojoHint Advance] Central space.} (1. d4 {Try the other pawn.}) e5 2. Nf3 {Well played.} *',
+        }),
+        plan,
+    );
+    const start: LessonEvent = { type: 'start' };
+    const hint: LessonEvent = { type: 'hint', choice: 'shown' };
+    const showMove: LessonEvent = { type: 'showMove' };
+    const next: LessonEvent = { type: 'next' };
+    const e4: LessonEvent = { type: 'move', move: { from: 'e2', to: 'e4' } };
+    const d4: LessonEvent = { type: 'move', move: { from: 'd2', to: 'd4' } };
+    const nf3: LessonEvent = { type: 'move', move: { from: 'g1', to: 'f3' } };
+    const play = (played: Lesson, ...events: LessonEvent[]): PracticeStatus => ({
+        kind: 'lesson',
+        state: events.reduce(
+            (state, event) => reduceLesson(state, event).state,
+            initialLessonState(played),
+        ),
+        send: vi.fn(),
+    });
+    const after = (...events: LessonEvent[]) => play(lesson, ...events);
+    const button = (name: string) => screen.getByRole('button', { name });
+    const expectOutsideScrollArea = (name: string, content: HTMLElement) => {
+        expect(content.parentElement).toHaveStyle('overflow-y: auto');
+        expect(content.parentElement).not.toContainElement(button(name));
+        expect(screen.getByTestId('study-lesson-actions')).toContainElement(button(name));
+    };
+    const expectActions = (...names: string[]) => {
+        const row = within(screen.getByTestId('study-lesson-actions')).getAllByRole('button');
+        expect(row).toHaveLength(names.length);
+        names.forEach((name, index) => expect(row[index]).toHaveAccessibleName(name));
+    };
+
+    beforeEach(() => localStorage.clear());
+    afterEach(() => localStorage.clear());
+
+    it('starts with the text and names its region instead of showing titles or the side to move', () => {
+        const status = after(start);
+        const { rerender } = renderPanel({ current, status });
+        const region = screen.getByRole('region', { name: 'Problem 7' });
+        const text = screen.getByText('Start here.');
+        expect(region).toContainElement(text);
+        expect(screen.getByTestId('study-panel').firstElementChild).toBe(region);
+        for (const hidden of [
+            'Problem 7',
+            'Problems',
+            'White to move',
+            '1. e4',
+            'Central space.',
+        ]) {
+            expect(screen.queryByText(hidden)).toBeNull();
+        }
+        expectOutsideScrollArea('Hide hint', text);
+        expectOutsideScrollArea('Show the move', text);
+        expect(button('Show the move')).toHaveAttribute('aria-expanded', 'false');
+
+        rerender({ status, hasCopy: true });
+        expect(screen.getByTestId('study-your-copy')).toBeVisible();
+        expect(screen.queryByText('Problem 7')).toBeNull();
+    });
+
+    it.each([
+        { name: 'an automatic', events: [start] },
+        { name: 'a requested', events: [start, hint] },
+    ])('shows $name hint in its own callout below the text', ({ events }) => {
+        const status = after(...events);
+        renderPanel({ current, status });
+        const callout = screen.getByTestId('study-lesson-hint');
+        expect(callout).toHaveTextContent(/^HintAdvance$/);
+        expect(callout).toHaveClass('MuiAlert-outlined');
+        expect(callout.querySelector('svg')).not.toBeNull();
+        expect(callout.previousElementSibling).toBe(screen.getByText('Start here.'));
+        expect(button('Hide hint')).toHaveAttribute('aria-expanded', 'true');
+        expectOutsideScrollArea('Hide hint', callout);
+        expectOutsideScrollArea('Show the move', callout);
+        fireEvent.click(button('Hide hint'));
+        expect(status.kind === 'lesson' && status.send).toHaveBeenCalledExactlyOnceWith({
+            type: 'hint',
+            choice: 'hidden',
+        });
+    });
+
+    it('waits for the student to ask for the hint when the setting is off', () => {
+        localStorage.setItem('study.alwaysShowHints:student', 'false');
+        const status = after(start);
+        renderPanel({ current, status });
+        expect(screen.queryByTestId('study-lesson-hint')).toBeNull();
+        expect(button('Hint')).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(button('Hint'));
+        expect(status.kind === 'lesson' && status.send).toHaveBeenCalledExactlyOnceWith(hint);
+    });
+
+    it.each(['"no"', 'null', 'not json'])('shows hints for the invalid setting %s', (stored) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        onTestFinished(() => warn.mockRestore());
+        localStorage.setItem('study.alwaysShowHints:student', stored);
+        renderPanel({ current, status: after(start) });
+        expect(screen.getByTestId('study-lesson-hint')).toBeVisible();
+    });
+
+    it('scrolls to help the student asked for but not past the text above an automatic hint', () => {
+        const offsetTop = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(120);
+        onTestFinished(() => offsetTop.mockRestore());
+        const { rerender } = renderPanel({ current, status: after(start) });
+        const scrollTop = () => screen.getByText('Start here.').parentElement?.scrollTop;
+        expect(scrollTop()).toBe(0);
+        rerender({ status: after(start, hint) });
+        expect(scrollTop()).toBe(120);
+        rerender({ status: after(start) });
+        expect(scrollTop()).toBe(0);
+        rerender({ status: after(start, showMove) });
+        expect(scrollTop()).toBe(120);
+    });
+
+    it('starts with the main action in every phase and ends with the hint', () => {
+        const { rerender } = renderPanel({ current, status: after(start) });
+        expectActions('Show the move', 'Hide hint');
+        rerender({ status: after(start, showMove) });
+        expectActions('Hide the move', 'Hint');
+        rerender({ status: after(start, d4) });
+        expectActions('Try again');
+        rerender({ status: after(start, e4) });
+        expectActions('Continue');
+        // The next turn has no authored hint.
+        rerender({ status: after(start, e4, next) });
+        expectActions('Show the move');
+    });
+
+    const renderPlayable = (...events: LessonEvent[]) => {
+        const statusAfter = (...sent: LessonEvent[]): PracticeStatus => {
+            const status = after(...sent);
+            if (status.kind === 'lesson') {
+                status.send = (event) => rerender({ status: statusAfter(...sent, event) });
+            }
+            return status;
+        };
+        const { rerender } = renderPanel({ current, status: statusAfter(...events) });
+    };
+
+    it.each([
+        { action: 'Continue', events: [start, e4] },
+        { action: 'Try again', events: [start, d4] },
+    ])('keeps the solution hidden after a double click on $action', ({ action, events }) => {
+        renderPlayable(...events);
+        fireEvent.click(button(action), { detail: 1 });
+        fireEvent.click(button('Show the move'), { detail: 2 });
+        expect(screen.queryByTestId('study-lesson-solution')).toBeNull();
+        fireEvent.click(button('Show the move'), { detail: 1 });
+        expect(screen.getByTestId('study-lesson-solution')).toBeVisible();
+    });
+
+    it('shows and hides the solution on every quick click within a turn', () => {
+        renderPlayable(start, e4);
+        fireEvent.click(button('Continue'), { detail: 1 });
+        fireEvent.click(screen.getByTestId('study-lesson-actions'), { detail: 1 });
+        fireEvent.click(button('Show the move'), { detail: 2 });
+        expect(screen.getByTestId('study-lesson-solution')).toBeVisible();
+        fireEvent.click(button('Hide the move'), { detail: 3 });
+        expect(screen.queryByTestId('study-lesson-solution')).toBeNull();
+        fireEvent.click(button('Show the move'), { detail: 4 });
+        expect(screen.getByTestId('study-lesson-solution')).toBeVisible();
+    });
+
+    it("shows the requested move with the author's comment in place of the hint", () => {
+        const status = after(start, hint, showMove);
+        renderPanel({ current, status });
+        const callout = screen.getByTestId('study-lesson-solution');
+        expect(callout).toHaveTextContent(/^1\. e4Central space\.$/);
+        expect(callout.querySelector('svg')).not.toBeNull();
+        expect(callout.previousElementSibling).toBe(screen.getByText('Start here.'));
+        expect(screen.queryByTestId('study-lesson-hint')).toBeNull();
+        expect(button('Hint')).toHaveAttribute('aria-expanded', 'false');
+        expect(button('Hide the move')).toHaveAttribute('aria-expanded', 'true');
+        expectOutsideScrollArea('Hide the move', callout);
+        fireEvent.click(button('Hide the move'));
+        expect(status.kind === 'lesson' && status.send).toHaveBeenCalledExactlyOnceWith(showMove);
+    });
+
+    it.each([
+        {
+            name: 'an annotated Black move',
+            side: 'black',
+            pgn: '1. e4 {White text.} e5! {[%dojoWrong Not this one.]} (1... c5 {Another day.}) *',
+            events: [start, next, showMove],
+            label: '1... e5!',
+        },
+        {
+            name: 'a position with Black to move',
+            side: 'black',
+            pgn: '[SetUp "1"]\n[FEN "8/8/8/8/8/3k4/8/3K4 b - - 0 37"]\n\n37... Ke3 *',
+            events: [start, showMove],
+            label: '37... Ke3',
+        },
+        {
+            name: 'a promotion',
+            side: 'white',
+            pgn: '[SetUp "1"]\n[FEN "8/P6k/8/8/8/8/8/K7 w - - 0 1"]\n\n1. a8=Q *',
+            events: [start, showMove],
+            label: '1. a8=Q',
+        },
+    ] as const)(
+        'shows only the numbered move for $name without a comment',
+        ({ side, pgn, events, label }) => {
+            const played = readLesson(new Chess({ pgn }), { mode: 'lesson', side });
+            renderPanel({ current, status: play(played, ...events) });
+            expect(screen.getByTestId('study-lesson-solution').textContent).toBe(label);
+        },
+    );
+
+    it.each([
+        {
+            kind: 'wrong',
+            events: [start, hint, d4],
+            content: 'Not that one. Try again.Try the other pawn.',
+            action: 'Try again',
+        },
+        {
+            kind: 'correct',
+            events: [start, hint, e4],
+            content: 'Correct.Central space.',
+            action: 'Continue',
+        },
+        {
+            kind: 'complete',
+            events: [start, e4, next, nf3],
+            content: 'Lesson completeWell played.',
+            action: 'Next chapter',
+        },
+    ])(
+        'shows a $kind result with an icon, a label and its text',
+        ({ kind, events, content, action }) => {
+            renderPanel({ current, status: after(...events) });
+            const callout = screen.getByTestId(`study-lesson-${kind}`);
+            expect(callout.textContent).toBe(content);
+            expect(callout).toHaveClass('MuiAlert-outlined');
+            expect(callout.querySelector('svg')).not.toBeNull();
+            expect(callout.parentElement?.children).toHaveLength(1);
+            expectOutsideScrollArea(action, callout);
+        },
+    );
+
+    it('shows only the label while a wrong move without feedback is taken back', () => {
+        renderPanel({ current, status: after(start, nf3) });
+        expect(screen.getByTestId('study-lesson-wrong').textContent).toBe(
+            'Not that one. Try again.',
+        );
+        expect(screen.getByTestId('study-lesson-actions')).toBeEmptyDOMElement();
+    });
+
+    it('leaves the chapter arrows out of the footer, also beside Undo, and keeps the rest', () => {
+        const expectNoArrows = () => {
+            for (const id of ['study-prev', 'study-next', 'study-mark-next']) {
+                expect(screen.queryByTestId(id)).toBeNull();
+            }
+        };
+        const { props, rerender } = renderPanel({ current, status: after(start) });
+        expectNoArrows();
+        expect(screen.getByTestId('study-start-timer')).toBeVisible();
+        expect(screen.getByTestId('study-mark-done')).toBeDisabled();
+        expect(screen.getByTestId('study-text-settings')).toBeVisible();
+        expect(screen.getByTestId('study-mode-switch')).toBeVisible();
+
+        rerender({
+            status: after(start, e4, next, nf3),
+            isDone: true,
+            mark: { canUndo: true, saving: false, onUndo: vi.fn() },
+        });
+        expectNoArrows();
+        expect(screen.getByTestId('study-undo-mark')).toBeEnabled();
+        fireEvent.click(button('Next chapter'));
+        expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(second);
+    });
+});
+
 describe('StudyPanel in read mode', () => {
     it('keeps the move list and Prev, Done, Next before a mark', () => {
         const { props } = renderPanel({ status: undefined });
@@ -404,6 +839,107 @@ describe('StudyPanel in read mode', () => {
         expect(screen.queryByTestId('study-mark-next')).toBeNull();
         expect(screen.getByTestId('study-mark-done')).toBeEnabled();
         expect(screen.getByTestId('study-next')).toBeEnabled();
+    });
+});
+
+describe('Reader text size', () => {
+    beforeEach(() => {
+        localStorage.clear();
+        auth.user = { username: 'student' };
+    });
+    afterEach(() => localStorage.clear());
+
+    const key = 'study.readerTextSize:student';
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const slider = () => screen.getByRole<HTMLInputElement>('slider', { name: 'Text size' });
+    const slide = (value: number) => fireEvent.change(slider(), { target: { value } });
+    const readSize = () => screen.getByTestId('pgn-text').getAttribute('data-text-size');
+    const cardSize = () =>
+        screen
+            .getByTestId('study-solve-card')
+            .parentElement?.style.getPropertyValue('--reader-text-size');
+
+    it.each([
+        [390, '16'],
+        [1280, '18'],
+        [1920, '20'],
+        [2560, '24'],
+    ])('starts from a size that suits a %d px wide window', (width, size) => {
+        const original = window.innerWidth;
+        onTestFinished(() => happyDOM.setViewport({ width: original }));
+        happyDOM.setViewport({ width });
+        renderPanel({ status: undefined });
+        expect(readSize()).toBe(size);
+    });
+
+    it('previews and stores the size in Read, and Reset restores the default', () => {
+        renderPanel({ status: undefined });
+        const automatic = readSize();
+        open();
+        expect(slider()).toHaveAttribute('min', '12');
+        expect(slider()).toHaveAttribute('max', '32');
+        slide(28);
+        expect(readSize()).toBe('28');
+        expect(screen.getByText('28 px')).toBeInTheDocument();
+        expect(localStorage.getItem(key)).toBe('28');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+        expect(readSize()).toBe(automatic);
+        expect(screen.getByText(`${automatic} px`)).toBeInTheDocument();
+    });
+
+    it('applies the same size to Solve without a mode switch', () => {
+        localStorage.setItem(key, '24');
+        renderPanel({ current: { ...first, offeredModes: [] } });
+        expect(screen.queryByTestId('study-mode-switch')).toBeNull();
+        expect(cardSize()).toBe('1.5rem');
+        open();
+        slide(32);
+        expect(cardSize()).toBe('2rem');
+    });
+
+    it('keeps a separate size for each account', () => {
+        localStorage.setItem(key, '30');
+        localStorage.setItem('study.readerTextSize:other', '13');
+        const { rerender } = renderPanel({ status: undefined });
+        expect(readSize()).toBe('30');
+        auth.user = { username: 'other' };
+        rerender({});
+        expect(readSize()).toBe('13');
+    });
+
+    it.each(['"large"', '11', '33'])('ignores the invalid stored size %s', (stored) => {
+        renderPanel({ status: undefined });
+        const automatic = readSize();
+        cleanup();
+        localStorage.setItem(key, stored);
+        renderPanel({ status: undefined });
+        expect(readSize()).toBe(automatic);
+    });
+
+    it.each<[string, Partial<StudyPanelProps>]>([
+        ['Read', { status: undefined }],
+        ['Solve', {}],
+        ['Memorize', { current: { ...first, plan: { mode: 'memorize', side: 'white' } } }],
+    ])('leaves the hint setting out of %s and its Reset', (_, overrides) => {
+        localStorage.setItem(key, '28');
+        localStorage.setItem('study.alwaysShowHints:student', 'false');
+        renderPanel(overrides);
+        open();
+        expect(screen.queryByRole('switch')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+        expect(localStorage.getItem(key)).toBe('null');
+        expect(localStorage.getItem('study.alwaysShowHints:student')).toBe('false');
+    });
+
+    it('leaves Book to its own settings', () => {
+        renderPanel({
+            status: undefined,
+            bookContent: <p>Chapter</p>,
+            bookControls: <button>Book settings</button>,
+        });
+        expect(screen.getByRole('button', { name: 'Book settings' })).toBeVisible();
+        expect(screen.queryByTestId('study-text-settings')).toBeNull();
     });
 });
 

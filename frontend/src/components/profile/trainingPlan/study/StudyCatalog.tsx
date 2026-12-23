@@ -1,17 +1,15 @@
 import { Link } from '@/components/navigation/Link';
 import {
-    Check,
     CheckCircle,
-    EditOutlined,
     ExpandMore,
     KeyboardDoubleArrowLeft,
+    SettingsOutlined,
 } from '@mui/icons-material';
 import {
     Accordion,
     AccordionDetails,
     AccordionSummary,
     Box,
-    Button,
     IconButton,
     List,
     ListItemButton,
@@ -19,13 +17,13 @@ import {
     Stack,
     Tab,
     Tabs,
-    Tooltip,
     Typography,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { itemsOf, StudyBook, StudyChapter, StudyItem } from './book';
 import { scrollDelta } from './catalogScroll';
+import type { CourseRef, SectionId } from './courseEditor';
 import { buildMilestones, taskMilestonePath, type TaskMilestoneProgress } from './milestoneModel';
 import { MilestonePath } from './milestones';
 import type { StudySessionState } from './useStudy';
@@ -44,10 +42,16 @@ export interface StudyCatalogProps {
     unit?: string;
     /** Show the target once the session count reaches it. */
     targetReached?: number;
+    /** While the member edits a course, its chapters get a settings button. */
+    sectionSettings?: {
+        /** The open course. A combined book can hold chapters of others. */
+        course: CourseRef;
+        /** The chapter whose settings are open. */
+        open?: SectionId;
+        onOpen: (chapter: StudyChapter) => void;
+    };
     onSelect: (item: StudyItem) => void;
     onCollapse?: () => void;
-    onEditChapter?: () => void;
-    onFinishEditing?: () => void;
 }
 
 /**
@@ -65,10 +69,9 @@ export function StudyCatalog({
     browsing = false,
     unit,
     targetReached,
+    sectionSettings,
     onSelect,
     onCollapse,
-    onEditChapter,
-    onFinishEditing,
 }: StudyCatalogProps) {
     const t = useTranslations('study');
     const historyComplete = historyStatus === 'complete';
@@ -193,11 +196,52 @@ export function StudyCatalog({
         );
     };
 
+    const settingsButton = (c: StudyChapter) => {
+        if (
+            !sectionSettings ||
+            !c.section ||
+            c.course?.type !== sectionSettings.course.type ||
+            c.course.id !== sectionSettings.course.id
+        ) {
+            return null;
+        }
+        const open = c.section.id === sectionSettings.open;
+        return (
+            <IconButton
+                size='small'
+                color={open ? 'primary' : 'default'}
+                aria-label={t('edit.section.open', {
+                    name: c.name || t('manage.contents.unnamedSection'),
+                })}
+                aria-pressed={open}
+                data-testid='study-section-settings'
+                onClick={() => sectionSettings.onOpen(c)}
+                sx={{
+                    alignSelf: 'center',
+                    flexShrink: 0,
+                    mr: 0.5,
+                    '@media (pointer: coarse)': { width: 44, height: 44 },
+                }}
+            >
+                <SettingsOutlined fontSize='small' />
+            </IconButton>
+        );
+    };
+
     // Keep one-game chapters collapsible when other chapters contain several games.
     const flat = book.chapters.every((c) => c.items.length === 1);
     const chapter = (c: StudyChapter, index: number) => {
+        const settings = settingsButton(c);
         if (flat) {
-            return row(c.items[0]);
+            const [only] = c.items;
+            return settings ? (
+                <Stack key={only.key} direction='row'>
+                    {row(only)}
+                    {settings}
+                </Stack>
+            ) : (
+                row(only)
+            );
         }
         const open = index === currentChapter ? collapsed !== index : opened.includes(index);
         return (
@@ -223,16 +267,50 @@ export function StudyCatalog({
                     },
                 }}
             >
-                <AccordionSummary expandIcon={<ExpandMore />}>
-                    <Typography sx={{ flexGrow: 1 }}>{c.name}</Typography>
-                    <Typography
-                        variant='body2'
-                        sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', pr: 1 }}
+                {/* The summary is a button, so the settings button sits beside it. */}
+                <Box component='span' sx={{ display: 'flex' }}>
+                    <AccordionSummary
+                        expandIcon={<ExpandMore />}
+                        sx={{ flexGrow: 1, minWidth: 0, ...(settings && { pr: 0.5 }) }}
                     >
-                        {browsing ? c.items.length : `${doneIn(c)} / ${c.items.length}`}
-                    </Typography>
-                </AccordionSummary>
+                        <Typography
+                            component='span'
+                            sx={{ flexGrow: 1, minWidth: 0, overflowWrap: 'anywhere' }}
+                        >
+                            {c.name}
+                        </Typography>
+                        <Typography
+                            component='span'
+                            variant='body2'
+                            sx={{
+                                color: 'text.secondary',
+                                fontVariantNumeric: 'tabular-nums',
+                                whiteSpace: 'nowrap',
+                                flexShrink: 0,
+                                px: 1,
+                            }}
+                        >
+                            {browsing ? c.items.length : `${doneIn(c)} / ${c.items.length}`}
+                        </Typography>
+                    </AccordionSummary>
+                    {settings}
+                </Box>
                 <AccordionDetails sx={{ p: 0 }}>
+                    {c.section?.description && (
+                        <Typography
+                            variant='body2'
+                            data-testid='study-section-description'
+                            sx={{
+                                px: 2,
+                                pb: 1,
+                                color: 'text.secondary',
+                                whiteSpace: 'pre-line',
+                                overflowWrap: 'anywhere',
+                            }}
+                        >
+                            {c.section.description}
+                        </Typography>
+                    )}
                     <List disablePadding>{c.items.map(row)}</List>
                 </AccordionDetails>
             </Accordion>
@@ -264,44 +342,19 @@ export function StudyCatalog({
                         </IconButton>
                     )}
                 </Stack>
-                <Stack direction='row' sx={{ alignItems: 'center', gap: 1 }}>
-                    <Typography
-                        variant='body2'
-                        sx={{ color: 'text.secondary', flexGrow: 1 }}
-                        data-testid='study-catalog-progress'
-                    >
-                        {browsing
-                            ? t('catalog.browsing', { total })
-                            : milestones && milestones.completed === undefined
-                              ? t('overview.games', { count: total })
-                              : unit
-                                ? t('catalog.studiedUnit', { done: doneCount, total, unit })
-                                : t('catalog.studied', { done: doneCount, total })}
-                    </Typography>
-                    {onFinishEditing && (
-                        <Button
-                            size='small'
-                            variant='contained'
-                            startIcon={<Check />}
-                            onClick={onFinishEditing}
-                            sx={{ mr: -0.5 }}
-                        >
-                            {t('manage.done')}
-                        </Button>
-                    )}
-                    {onEditChapter && (
-                        <Tooltip title={t('edit.start')}>
-                            <IconButton
-                                size='small'
-                                aria-label={t('edit.start')}
-                                onClick={onEditChapter}
-                                sx={{ my: -0.875, mr: -1 }}
-                            >
-                                <EditOutlined fontSize='small' />
-                            </IconButton>
-                        </Tooltip>
-                    )}
-                </Stack>
+                <Typography
+                    variant='body2'
+                    sx={{ color: 'text.secondary' }}
+                    data-testid='study-catalog-progress'
+                >
+                    {browsing
+                        ? t('catalog.browsing', { total })
+                        : milestones && milestones.completed === undefined
+                          ? t('overview.games', { count: total })
+                          : unit
+                            ? t('catalog.studiedUnit', { done: doneCount, total, unit })
+                            : t('catalog.studied', { done: doneCount, total })}
+                </Typography>
                 {historyStatus === 'loading' && (
                     <Typography variant='caption' sx={{ color: 'text.secondary' }}>
                         {t('catalog.historyLoading')}

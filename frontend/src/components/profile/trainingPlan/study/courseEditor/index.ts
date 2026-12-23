@@ -7,6 +7,8 @@
  *   courseDoc.ts and saves through gateway.ts.
  * - courseDoc.ts handles the stored layout, adoption, item identity, edits and size estimates. The
  *   reader calls `readCourse` to build its book.
+ * - sectionSettings.ts stores each section's description and modes in one game's tag for
+ *   courseDoc.ts.
  * - itemPgn.ts handles tags, lesson commands, escaping and import for courseDoc.ts and lesson.ts.
  * - lesson.ts reads lessons for the state machine in lessonPlayer.ts.
  * - families.ts defines the rules for Dojo and personal courses.
@@ -30,6 +32,7 @@ export {
     ITEM_MODES,
     MILESTONE_TEXT_LIMIT,
     OFFERED_MODES,
+    SECTION_DESCRIPTION_LIMIT,
 } from './model';
 export type {
     ApplyResult,
@@ -63,6 +66,7 @@ export type {
     SaveBlock,
     SaveState,
     SectionId,
+    SectionSettings,
     SectionView,
     Side,
     TextResult,
@@ -77,8 +81,8 @@ export { blankGame, readPgnImport } from './itemPgn';
 export { readCourse } from './courseDoc';
 export { courseStore } from './courseStore';
 export type { CourseStore } from './courseStore';
-export { automaticMode, isEmptyPage, resolvePlan } from './itemPgn';
-export type { PlanDefaults } from './itemPgn';
+export { automaticMode, chapterModes, isEmptyPage, resolvePlan } from './itemPgn';
+export type { ModeLists, PlanDefaults } from './itemPgn';
 
 // The lesson player and the lesson text fields.
 export { readIntro, readMoveTexts } from './itemPgn';
@@ -87,13 +91,13 @@ export type { Lesson, LessonStep } from './lesson';
 export { initialLessonState, reduceLesson } from './lessonPlayer';
 export type {
     Hint,
+    HintChoice,
     LessonEffect,
     LessonEvent,
     LessonResult,
     LessonState,
     MoveInput,
     Square,
-    TranscriptEntry,
 } from './lessonPlayer';
 
 // Check whether the user can edit or create a course.

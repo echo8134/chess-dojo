@@ -10,17 +10,15 @@ import {
     readLesson,
     reduceLesson,
 } from './courseEditor';
-import { LessonControls } from './LessonCard';
+import { LESSON_BOARD_ID, LessonControls } from './LessonCard';
+import type { LessonStatsSource } from './lessonStats';
 import { PracticeLayout } from './PracticeLayout';
+import { useLessonStats } from './useLessonStats';
 import { StudyBoard } from './useStudy';
-
-/** A chapter without an intro has nothing to show before the first move. */
-function startsAtOnce(state: LessonState): boolean {
-    return state.phase === 'intro' && !state.text;
-}
 
 function showPosition(board: BoardApi, chess: Chess, state: LessonState) {
     const last = chess.currentMove();
+    const solution = state.phase === 'turn' && state.moveShown ? state.step.expected : undefined;
     board.set({
         fen: chess.fen(),
         turnColor: toColor(chess),
@@ -29,7 +27,12 @@ function showPosition(board: BoardApi, chess: Chess, state: LessonState) {
             state.phase === 'turn'
                 ? { color: state.lesson.plan.side, dests: toDests(chess) }
                 : { color: undefined, dests: undefined },
-        drawable: { shapes: toShapes(chess), autoShapes: [] },
+        drawable: {
+            shapes: toShapes(chess),
+            autoShapes: solution
+                ? [{ orig: solution.from, dest: solution.to, brush: 'green' }]
+                : [],
+        },
     });
 }
 
@@ -37,11 +40,15 @@ export function LessonBoard({
     board,
     panel,
     onComplete,
+    statsSource,
 }: {
     board: StudyBoard;
     panel: (status: LessonControls & { kind: 'lesson' }) => ReactNode;
     onComplete: () => void;
+    /** The course item to collect anonymous statistics for. Omit for personal boards. */
+    statsSource?: LessonStatsSource;
 }) {
+    const recordStats = useLessonStats(statsSource);
     const [chess] = useState(() => {
         const game = new Chess({ pgn: board.latestPgn() });
         game.seek(null);
@@ -53,6 +60,7 @@ export function LessonBoard({
     // Move and timer callbacks can arrive before React renders the next position.
     const current = useRef(state);
     const ground = useRef<BoardApi>(undefined);
+    const frame = useRef<HTMLDivElement>(null);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const completed = useRef(false);
     const complete = useRef(onComplete);
@@ -81,9 +89,6 @@ export function LessonBoard({
                     case 'takeBack':
                         chess.seek(chess.previousMove());
                         break;
-                    case 'arrow':
-                        api.setAutoShapes([{ orig: effect.from, dest: effect.to, brush: 'green' }]);
-                        break;
                     case 'timer':
                         clearTimeout(timer.current);
                         timer.current = setTimeout(
@@ -99,14 +104,10 @@ export function LessonBoard({
                         break;
                 }
             }
-            if (result.state !== previous && event.type !== 'hint') {
-                showPosition(api, chess, result.state);
-            }
-            if (result.state !== previous && startsAtOnce(result.state)) {
-                dispatch({ type: 'start' });
-            }
+            if (result.state !== previous) showPosition(api, chess, result.state);
+            recordStats(previous, event, result);
         },
-        [chess],
+        [chess, recordStats],
     );
 
     const onInitialize = useCallback(
@@ -118,13 +119,17 @@ export function LessonBoard({
                 drawable: { enabled: false },
             });
             showPosition(api, chess, current.current);
-            if (startsAtOnce(current.current)) send({ type: 'start' });
+            // The player ignores this once the lesson is running.
+            send({ type: 'start' });
         },
         [board.orientation, chess, send],
     );
 
     const onMove = useCallback(
         (_board: BoardApi, _chess: Chess, move: PrimitiveMove) => {
+            // Chessground prevents the default focus change, so a control used before the move,
+            // such as a catalog row, would keep focus and receive Space.
+            frame.current?.focus({ preventScroll: true });
             send({
                 type: 'move',
                 move: { from: move.orig, to: move.dest, promotion: move.promotion },
@@ -139,7 +144,13 @@ export function LessonBoard({
             boardKey={board.key}
             board={
                 <ChessContext.Provider value={{ chess, orientation: board.orientation }}>
-                    <Box data-testid='lesson-board' sx={{ width: 1, aspectRatio: '1' }}>
+                    <Box
+                        ref={frame}
+                        id={LESSON_BOARD_ID}
+                        tabIndex={-1}
+                        data-testid='lesson-board'
+                        sx={{ width: 1, aspectRatio: '1', outline: 'none' }}
+                    >
                         <Board onInitialize={onInitialize} onMove={onMove} />
                     </Box>
                 </ChessContext.Provider>

@@ -126,6 +126,9 @@ export function chapterDetail(
 export function modeException(item: StudyItem, defaultMode?: string) {
     if (item.kind === 'own') return;
     // The Reader picks a mode for older courses until an author sets one.
-    const normal = ITEM_MODES.find((mode) => mode === defaultMode) ?? automaticMode(item.pgn);
+    const normal =
+        item.sectionDefaultMode ??
+        ITEM_MODES.find((mode) => mode === defaultMode) ??
+        automaticMode(item.pgn);
     return item.plan.mode !== normal ? item.plan.mode : undefined;
 }

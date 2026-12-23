@@ -322,8 +322,16 @@ describe('what the server stores (S14)', () => {
         }
     });
 
+    it('accepts every Reader mode as an offered mode', () => {
+        const server = createFakeCourseServer();
+        const modes = ['read', 'solve', 'memorize', 'lesson', 'book'];
+        const saved = server.put(admin, body('dojoCourse', { offeredModes: modes }));
+        expect(saved.status).toBe(200);
+        expect(saved.body).toMatchObject({ offeredModes: modes });
+    });
+
     it.each([
-        { modes: ['lesson'], author: admin, course: 'dojoCourse' },
+        { modes: ['watch'], author: admin, course: 'dojoCourse' },
         { modes: ['read', 'read'], author: memberA, course: 'memberDraftA' },
     ])('rejects invalid offered modes $modes for $course', ({ modes, author, course }) => {
         const server = createFakeCourseServer();

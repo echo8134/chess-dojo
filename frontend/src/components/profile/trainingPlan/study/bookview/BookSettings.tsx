@@ -1,3 +1,4 @@
+import { useAuth } from '@/auth/Auth';
 import { CloseFullscreen, Fullscreen, SettingsOutlined } from '@mui/icons-material';
 import {
     Button,
@@ -10,24 +11,35 @@ import {
     ToggleButtonGroup,
     Typography,
     useMediaQuery,
+    type SxProps,
     type Theme,
 } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useId, useState } from 'react';
+import { ReactNode, useEffect, useId, useState } from 'react';
 import { useLocalStorage } from 'usehooks-ts';
 import { z } from 'zod';
+import { footerButtonSx } from '../ReaderTextSettings';
+import type { useBookWidth } from './BookWidth';
 
+const fonts = ['roboto', 'literata', 'sourceSerif4'] as const;
 const spacing = ['compact', 'regular', 'loose'] as const;
-const widths = ['narrow', 'standard', 'wide'] as const;
 const schema = z.object({
+    // Settings saved with the former 'default' font also resolve to Source Serif 4.
+    font: z.enum(fonts).catch('sourceSerif4'),
     // Absent means automatic: the size follows the viewport width.
     size: z.number().int().min(12).max(32).optional().catch(undefined),
     spacing: z.enum(spacing).catch('regular'),
-    width: z.enum(widths).catch('wide'),
 });
 type Settings = z.infer<typeof schema>;
 const defaults: Settings = schema.parse({});
 const deserialize = (stored: string) => schema.catch(defaults).parse(JSON.parse(stored));
+
+/** The serif faces are declared in BookPane. Roboto is the font of the app theme. */
+export const fontFamilies: Record<Settings['font'], string | undefined> = {
+    roboto: undefined,
+    literata: '"Reader Literata", serif',
+    sourceSerif4: '"Reader Source Serif 4", serif',
+};
 
 function useAutomaticSize() {
     const tablet = useMediaQuery((theme: Theme) => theme.breakpoints.up('sm'));
@@ -38,10 +50,39 @@ function useAutomaticSize() {
     return tablet ? 18 : 16;
 }
 
-/** Returns the stored settings, their setter, and the effective text size in px. */
+/** Every account in this browser once shared the settings stored here. */
+const LEGACY_SHARED_KEY = 'study.bookSettings';
+
+/**
+ * Moves the shared settings to the first account that opens Book, so that no other account
+ * inherits them. Settings that cannot be read or moved stay where they are.
+ */
+function moveSharedSettingsToFirstAccount(key: string) {
+    try {
+        const shared = localStorage.getItem(LEGACY_SHARED_KEY);
+        if (shared === null || localStorage.getItem(key) !== null) return;
+        if (!schema.safeParse(JSON.parse(shared)).success) return;
+        localStorage.setItem(key, shared);
+        localStorage.removeItem(LEGACY_SHARED_KEY);
+    } catch {
+        // The stored text is not JSON, or the browser blocks or has filled its storage.
+    }
+}
+
+/**
+ * Returns the settings of the signed-in user stored in this browser, their setter, and the
+ * effective text size in px.
+ */
 export function useBookSettings() {
+    const { user } = useAuth();
+    const username = user?.username;
+    const key = `${LEGACY_SHARED_KEY}:${username ?? ''}`;
     const automaticSize = useAutomaticSize();
-    const [settings, change] = useLocalStorage('study.bookSettings', defaults, {
+    // Effects run in order, so this one precedes the read in useLocalStorage.
+    useEffect(() => {
+        if (username) moveSharedSettingsToFirstAccount(key);
+    }, [username, key]);
+    const [settings, change] = useLocalStorage(key, defaults, {
         deserializer: deserialize,
         initializeWithValue: false,
     });
@@ -54,12 +95,14 @@ function Choices<T extends string>({
     selected,
     onSelect,
     name,
+    buttonSx,
 }: {
     label: string;
     values: readonly T[];
     selected: T;
     onSelect: (value: T) => void;
     name: (value: T) => string;
+    buttonSx?: (value: T) => SxProps<Theme>;
 }) {
     return (
         <Stack spacing={0.5}>
@@ -75,7 +118,7 @@ function Choices<T extends string>({
                 }}
             >
                 {values.map((value) => (
-                    <ToggleButton key={value} value={value}>
+                    <ToggleButton key={value} value={value} sx={buttonSx?.(value)}>
                         {name(value)}
                     </ToggleButton>
                 ))}
@@ -88,30 +131,35 @@ export function BookSettings({
     settings,
     size,
     change,
+    width,
     screen,
     toggle,
     container,
     error,
+    editButton,
 }: {
     settings: Settings;
     size: number;
     change: (settings: Settings) => void;
+    width: ReturnType<typeof useBookWidth>;
     screen: boolean;
     toggle: () => void;
     container: () => HTMLElement | null;
     error: string | null;
+    /** Shown between the full screen and settings buttons. */
+    editButton?: ReactNode;
 }) {
     const t = useTranslations('study.bookView');
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const titleId = useId();
     const action = t(screen ? 'exitScreen' : 'screen');
     const sizeLabelId = useId();
-    const iconSx = { border: 1, borderColor: 'divider', borderRadius: 1, width: 34, height: 34 };
+    const widthLabelId = useId();
     return (
         <>
             <IconButton
                 size='small'
-                sx={iconSx}
+                sx={footerButtonSx}
                 title={action}
                 aria-label={action}
                 aria-pressed={screen}
@@ -119,9 +167,10 @@ export function BookSettings({
             >
                 {screen ? <CloseFullscreen fontSize='small' /> : <Fullscreen fontSize='small' />}
             </IconButton>
+            {editButton}
             <IconButton
                 size='small'
-                sx={iconSx}
+                sx={footerButtonSx}
                 title={t('settings')}
                 aria-label={t('settings')}
                 aria-haspopup='dialog'
@@ -148,7 +197,7 @@ export function BookSettings({
                         sx: {
                             mb: 1,
                             transform: 'translateY(-6px)',
-                            width: 296,
+                            width: 320,
                             p: 2,
                             border: 1,
                             borderColor: 'divider',
@@ -164,10 +213,39 @@ export function BookSettings({
                         <Typography id={titleId} variant='subtitle1' sx={{ fontWeight: 600 }}>
                             {t('settings')}
                         </Typography>
-                        <Button size='small' onClick={() => change(defaults)}>
+                        <Button
+                            size='small'
+                            onClick={() => {
+                                change(defaults);
+                                width.reset();
+                            }}
+                        >
                             {t('reset')}
                         </Button>
                     </Stack>
+                    <Choices
+                        label={t('font')}
+                        values={fonts}
+                        selected={settings.font}
+                        onSelect={(font) => change({ ...settings, font })}
+                        name={(value) =>
+                            ({
+                                roboto: 'Roboto',
+                                literata: 'Literata',
+                                sourceSerif4: 'Source Serif 4',
+                            })[value]
+                        }
+                        buttonSx={(value) => ({
+                            // Size each button by its label so all three fit on a 320px screen.
+                            flex: '1 1 auto',
+                            width: 'auto',
+                            px: 0.5,
+                            whiteSpace: 'nowrap',
+                            textTransform: 'none',
+                            letterSpacing: 'normal',
+                            fontFamily: fontFamilies[value],
+                        })}
+                    />
                     <Stack>
                         <Stack
                             direction='row'
@@ -202,13 +280,32 @@ export function BookSettings({
                         onSelect={(spacing) => change({ ...settings, spacing })}
                         name={(value) => t(value)}
                     />
-                    <Choices
-                        label={t('textWidth')}
-                        values={widths}
-                        selected={settings.width}
-                        onSelect={(width) => change({ ...settings, width })}
-                        name={(value) => t(value)}
-                    />
+                    <Stack>
+                        <Stack
+                            direction='row'
+                            sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}
+                        >
+                            <Typography id={widthLabelId} variant='subtitle2'>
+                                {t('textWidth')}
+                            </Typography>
+                            <Typography
+                                component='output'
+                                variant='body2'
+                                sx={{ fontVariantNumeric: 'tabular-nums' }}
+                            >
+                                {width.position}
+                            </Typography>
+                        </Stack>
+                        <Slider
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={width.position}
+                            aria-labelledby={widthLabelId}
+                            onChange={(_, position) => width.change(position)}
+                            sx={{ mx: 1, width: 'calc(100% - 16px)' }}
+                        />
+                    </Stack>
                     <Divider />
                     <Button
                         size='small'
@@ -224,7 +321,12 @@ export function BookSettings({
                 </Stack>
             </Popover>
             {error && (
-                <Typography role='alert' variant='caption' color='error'>
+                <Typography
+                    role='alert'
+                    variant='caption'
+                    color='error'
+                    sx={{ alignSelf: 'center' }}
+                >
                     {error}
                 </Typography>
             )}

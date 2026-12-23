@@ -1,5 +1,5 @@
 import { Chess, Move } from '@jackstenglein/chess';
-import { Box, Typography } from '@mui/material';
+import { Box, Typography, type Theme } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import { Fragment } from 'react';
 import { MoveButton, Prose } from './shared';
@@ -8,6 +8,11 @@ interface FlowProps {
     game: Chess;
     current: Move | null;
     select: (move: Move) => void;
+}
+
+function bookFont(variant: 'body1' | 'body2' | 'subtitle2') {
+    return (theme: Theme) =>
+        `var(--book-font, ${theme.typography[variant].fontFamily ?? 'inherit'})`;
 }
 
 function words(text?: string) {
@@ -86,6 +91,7 @@ function Line({
                             borderLeft: 2,
                             borderColor: 'divider',
                             typography: 'body2',
+                            fontFamily: bookFont('body2'),
                             fontSize: 'calc(var(--book-font-size, 1rem) * 0.875)',
                             lineHeight: 'var(--book-leading, 1.7)',
                             color: 'text.secondary',
@@ -113,6 +119,7 @@ export function Flow({ game, current, select }: FlowProps) {
             sx={{
                 minWidth: 0,
                 typography: 'body1',
+                fontFamily: bookFont('body1'),
                 fontSize: 'var(--book-font-size, 1rem)',
                 lineHeight: 'var(--book-leading, 1.75)',
                 maxWidth: 'var(--book-width, none)',
@@ -129,7 +136,7 @@ export function Flow({ game, current, select }: FlowProps) {
                 <Typography
                     component='div'
                     variant='subtitle2'
-                    sx={{ mt: 1.5, fontSize: '0.875em' }}
+                    sx={{ mt: 1.5, fontFamily: bookFont('subtitle2'), fontSize: '0.875em' }}
                 >
                     {result}
                 </Typography>

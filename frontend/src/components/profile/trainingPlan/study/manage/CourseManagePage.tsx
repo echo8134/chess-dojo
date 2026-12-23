@@ -536,6 +536,10 @@ function ManageView({ editor }: { editor: CourseEditor }) {
                         {currentItem && !showMilestones && (
                             <SelectedItemCard
                                 item={currentItem}
+                                section={outline.sections.find((section) =>
+                                    section.items.includes(currentItem),
+                                )}
+                                course={outline.settings}
                                 fieldDraft={draftFor({ item: currentItem.id }, 'name')}
                                 apply={commitField}
                                 readerHref={readerHref}

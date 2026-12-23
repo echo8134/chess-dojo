@@ -1,12 +1,18 @@
-import { Button, Stack, Typography } from '@mui/material';
+import { EmojiEvents, Lightbulb, Visibility } from '@mui/icons-material';
+import { Alert, type AlertColor, AlertTitle, Box, Button, Stack, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
+import { moveLabel } from './bookview/shared';
 import { LessonEvent, LessonState } from './courseEditor';
+import { readerTextSx } from './ReaderTextSettings';
 
 export interface LessonControls {
     state: LessonState;
     send: (event: LessonEvent) => void;
 }
+
+/** The board takes focus when the student plays a move, and Space continues from there. */
+export const LESSON_BOARD_ID = 'study-lesson-board';
 
 const DIALOGS = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 
@@ -22,40 +28,164 @@ function isBehindDialog(element: HTMLElement) {
     );
 }
 
+type CalloutKind = 'correct' | 'wrong' | 'complete' | 'hint' | 'solution';
+
+interface CalloutProps {
+    kind: CalloutKind;
+    title: string;
+    text: string;
+    /** The player's own words below the author's text. */
+    note?: string;
+}
+
+interface CalloutStyle {
+    severity: AlertColor;
+    icon?: ReactNode;
+    /** The title must stay readable on the card, so each color scheme has its own shade. */
+    light: string;
+    dark: string;
+}
+
+const CALLOUTS: Record<CalloutKind, CalloutStyle> = {
+    correct: { severity: 'success', light: 'success.dark', dark: 'success.light' },
+    wrong: { severity: 'error', light: 'error.dark', dark: 'error.light' },
+    complete: {
+        severity: 'info',
+        icon: <EmojiEvents fontSize='inherit' />,
+        light: 'info.dark',
+        dark: 'info.light',
+    },
+    hint: {
+        severity: 'warning',
+        icon: <Lightbulb fontSize='inherit' />,
+        light: 'color-mix(in srgb, var(--mui-palette-banana-main) 55%, black)',
+        dark: 'banana.main',
+    },
+    solution: {
+        severity: 'info',
+        icon: <Visibility fontSize='inherit' />,
+        light: 'primary.dark',
+        dark: 'primary.main',
+    },
+};
+
+const ACTION_HEIGHT = 44;
+
+const actionSx = { color: 'text.secondary' };
+
+/** A quiet key outline in the button's own color. Touch-only screens have no key to press. */
+const keycapSx = {
+    display: 'none',
+    '@media (hover: hover) and (pointer: fine)': { display: 'inline-block' },
+    ml: 1,
+    px: 0.75,
+    border: '1px solid color-mix(in srgb, currentcolor 45%, transparent)',
+    borderRadius: '4px',
+    fontFamily: 'inherit',
+    fontSize: '0.75rem',
+    fontWeight: 'fontWeightRegular',
+    lineHeight: 1.5,
+    textTransform: 'none',
+} as const;
+
+// MUI Alert defaults to role=alert. The containing live region already announces the feedback.
+function Callout({ kind, title, text, note }: CalloutProps) {
+    const { severity, icon, light, dark } = CALLOUTS[kind];
+    return (
+        <Alert
+            severity={severity}
+            variant='outlined'
+            icon={icon}
+            role='note'
+            data-testid={`study-lesson-${kind}`}
+            sx={[
+                {
+                    flexShrink: 0,
+                    borderColor: 'color-mix(in srgb, currentcolor 67%, transparent)',
+                    fontSize: 'var(--reader-text-size)',
+                    '& .MuiAlert-icon': { color: 'inherit', fontSize: '1.25em' },
+                },
+                (theme) => ({ color: light, ...theme.applyStyles('dark', { color: dark }) }),
+                (kind === 'hint' || kind === 'solution') && { mt: 'auto' },
+            ]}
+        >
+            <AlertTitle>{title}</AlertTitle>
+            {text && <Typography sx={{ color: 'text.primary' }}>{text}</Typography>}
+            {note && (
+                <Typography sx={{ color: 'text.primary', mt: text ? 1 : 0 }}>{note}</Typography>
+            )}
+        </Alert>
+    );
+}
+
 export function LessonCard({
     state,
     send,
+    alwaysShowHints,
     onRead,
     onNext,
 }: LessonControls & {
+    alwaysShowHints: boolean;
     onRead?: () => void;
     onNext?: () => void;
 }) {
     const t = useTranslations('study');
+    const tSettings = useTranslations('analysisBoard.underboard.settings');
     const scroll = useRef<HTMLDivElement>(null);
     const continueButton = useRef<HTMLButtonElement>(null);
-    const hint =
-        (state.phase === 'turn' || state.phase === 'wrong' || state.phase === 'takingBack') &&
-        state.hint === 'shown' &&
-        state.step.texts.hint;
-    const feedback =
+    const lastClickPhase = useRef<LessonState['phase'] | null>(null);
+    // A chapter without moves only has text to read, so nothing was completed or can be replayed.
+    const played = state.phase === 'complete' && state.lesson.after(null) !== undefined;
+    const text =
         state.phase === 'wrong'
             ? state.feedback
             : state.phase === 'takingBack'
-              ? t('solve.wrong')
-              : '';
+              ? ''
+              : state.text || (state.phase === 'turn' ? t('lesson.prompt') : '');
+    const hintShown =
+        state.phase === 'turn' &&
+        (state.hint === 'shown' || (state.hint === 'auto' && alwaysShowHints));
+    // Scroll to hints only when the student asks for help.
+    const helpRequested = state.phase === 'turn' && (state.moveShown || state.hint === 'shown');
+    let help: CalloutProps | undefined;
+    if (state.phase === 'turn') {
+        const { expected, texts } = state.step;
+        if (state.moveShown) {
+            help = { kind: 'solution', title: moveLabel(expected), text: texts.comment };
+        } else if (hintShown) {
+            help = { kind: 'hint', title: t('lesson.hint'), text: texts.hint };
+        }
+    }
+    const result: Omit<CalloutProps, 'text'> | undefined =
+        state.phase === 'wrong' || state.phase === 'takingBack'
+            ? { kind: 'wrong', title: t('solve.wrong') }
+            : state.phase === 'waiting' && state.after
+              ? state.resume
+                  ? {
+                        kind: 'correct',
+                        title: t('lesson.accepted', { move: moveLabel(state.after) }),
+                        note: t('lesson.resume', { move: moveLabel(state.resume.expected) }),
+                    }
+                  : { kind: 'correct', title: t('solve.correct') }
+              : played
+                ? { kind: 'complete', title: t('lesson.complete') }
+                : undefined;
     useLayoutEffect(() => {
         const container = scroll.current;
-        const last = container?.lastElementChild;
-        if (!container || !(last instanceof HTMLElement)) return;
-        const showLatest = () => {
+        if (!container) return;
+        container.scrollTop = 0;
+        const last = container.lastElementChild;
+        if (!helpRequested || !(last instanceof HTMLElement)) return;
+        const showHelp = () => {
             container.scrollTop = last.offsetTop;
         };
-        showLatest();
-        const observer = new ResizeObserver(showLatest);
+        showHelp();
+        const observer = new ResizeObserver(showHelp);
         observer.observe(container);
+        // A font size change can move the hint without resizing its container.
+        observer.observe(last);
         return () => observer.disconnect();
-    }, [state.phase, state.transcript, hint, feedback]);
+    }, [state.phase, text, help?.kind, helpRequested]);
 
     useEffect(() => {
         // True while the held Space press is the one that triggered Continue.
@@ -72,7 +202,9 @@ export function LessonCard({
                 event.altKey ||
                 event.shiftKey ||
                 // Any other focused element keeps its own Space behavior.
-                (event.target !== document.body && event.target !== scroll.current) ||
+                (event.target !== document.body &&
+                    event.target !== scroll.current &&
+                    event.target !== document.getElementById(LESSON_BOARD_ID)) ||
                 isBehindDialog(scroll.current)
             ) {
                 return;
@@ -97,93 +229,111 @@ export function LessonCard({
         <Stack
             data-testid='study-lesson-card'
             data-status={state.phase}
-            sx={{ px: 1.5, py: 1, gap: 1, minHeight: 0, flexGrow: 1 }}
+            onClick={() => {
+                lastClickPhase.current = state.phase;
+            }}
+            sx={{ minHeight: 0, flexGrow: 1, ...readerTextSx }}
         >
-            {state.phase === 'turn' && (
-                <Typography variant='subtitle2'>
-                    {state.lesson.plan.side === 'white'
-                        ? t('solve.whiteToMove')
-                        : t('solve.blackToMove')}
-                </Typography>
-            )}
-            {state.phase === 'complete' && (
-                <Typography variant='subtitle2'>{t('lesson.complete')}</Typography>
-            )}
             <Stack
                 ref={scroll}
+                aria-live='polite'
                 sx={{
                     position: 'relative',
+                    flexGrow: 1,
+                    minHeight: 0,
                     overflowY: 'auto',
-                    gap: 1,
+                    mx: 2,
+                    my: 1.5,
+                    gap: 2,
                     overflowWrap: 'anywhere',
                     whiteSpace: 'pre-line',
                 }}
             >
-                {state.lesson.intro && (
-                    <Typography variant='body2'>{state.lesson.intro}</Typography>
+                {result ? (
+                    <Callout {...result} text={text} />
+                ) : (
+                    text && <Typography>{text}</Typography>
                 )}
-                {state.transcript.map(
-                    (entry, index) =>
-                        entry.comment && (
-                            <Typography variant='body2' key={index}>
-                                <strong>{entry.san}</strong> {entry.comment}
-                            </Typography>
-                        ),
-                )}
-                {hint && <Typography variant='body2'>{hint}</Typography>}
-                {feedback && <Typography variant='body2'>{feedback}</Typography>}
+                {help && <Callout {...help} />}
             </Stack>
-            <Stack direction='row' sx={{ flexWrap: 'wrap', gap: 0.5 }}>
-                {state.phase === 'intro' && (
-                    <Button
-                        size='small'
-                        variant='contained'
-                        onClick={() => send({ type: 'start' })}
-                    >
-                        {t('lesson.start')}
-                    </Button>
-                )}
+            <Stack
+                direction='row'
+                data-testid='study-lesson-actions'
+                sx={{
+                    flexShrink: 0,
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 0.5,
+                    px: 1,
+                    py: 0.5,
+                    minHeight: (theme) => `calc(${ACTION_HEIGHT}px + ${theme.spacing(1)} + 1px)`,
+                    borderTop: 1,
+                    borderColor: 'divider',
+                    '& .MuiButton-root': { minHeight: ACTION_HEIGHT },
+                }}
+            >
+                {/* These share one place on the left but stay separate elements, so that focus on
+                    Continue or Try again does not move on to Show the move. */}
                 {state.phase === 'turn' && (
                     <>
-                        {state.hint === 'offered' && (
-                            <Button size='small' onClick={() => send({ type: 'hint' })}>
-                                {t('lesson.hint')}
+                        <Button
+                            color='inherit'
+                            aria-expanded={state.moveShown}
+                            onClick={(event) => {
+                                const doubleClickBeganBeforeTurn =
+                                    event.detail > 1 && lastClickPhase.current !== 'turn';
+                                if (!doubleClickBeganBeforeTurn) send({ type: 'showMove' });
+                            }}
+                            sx={actionSx}
+                        >
+                            {state.moveShown ? t('lesson.hideMove') : t('lesson.showMove')}
+                        </Button>
+                        {state.hint !== 'none' && (
+                            <Button
+                                color='inherit'
+                                aria-expanded={hintShown}
+                                onClick={() =>
+                                    send({ type: 'hint', choice: hintShown ? 'hidden' : 'shown' })
+                                }
+                                sx={{ ...actionSx, ml: 'auto' }}
+                            >
+                                {hintShown ? t('lesson.hideHint') : t('lesson.hint')}
                             </Button>
                         )}
-                        <Button size='small' onClick={() => send({ type: 'showMove' })}>
-                            {t('lesson.showMove')}
-                        </Button>
                     </>
                 )}
                 {state.phase === 'wrong' && (
-                    <Button size='small' onClick={() => send({ type: 'retry' })}>
+                    <Button color='inherit' onClick={() => send({ type: 'retry' })} sx={actionSx}>
                         {t('lesson.retry')}
                     </Button>
                 )}
                 {state.phase === 'waiting' && state.timer === null && (
                     <Button
                         ref={continueButton}
-                        size='small'
+                        color='inherit'
+                        aria-keyshortcuts='Space'
                         onClick={() => send({ type: 'next' })}
+                        sx={actionSx}
                     >
                         {t('overview.continue')}
+                        <Box component='kbd' aria-hidden='true' sx={keycapSx}>
+                            {tSettings('keySpace')}
+                        </Box>
                     </Button>
                 )}
                 {state.phase === 'complete' && (
                     <>
                         {onNext && (
-                            <Button size='small' variant='contained' onClick={onNext}>
+                            <Button variant='contained' onClick={onNext}>
                                 {t('lesson.next')}
                             </Button>
                         )}
-                        <Button size='small' onClick={() => send({ type: 'reset' })}>
-                            {t('lesson.replay')}
-                        </Button>
-                        {onRead && (
-                            <Button size='small' onClick={onRead}>
-                                {t('lesson.read')}
+                        {played && (
+                            <Button onClick={() => send({ type: 'reset' })}>
+                                {t('lesson.replay')}
                             </Button>
                         )}
+                        {onRead && <Button onClick={onRead}>{t('lesson.read')}</Button>}
                     </>
                 )}
             </Stack>

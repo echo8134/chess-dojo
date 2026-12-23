@@ -60,10 +60,19 @@ import {
     OFFERED_MODES,
     Placement,
     RebaseReport,
+    SECTION_DESCRIPTION_LIMIT,
     SectionId,
+    SectionSettings,
     Side,
     TooLarge,
 } from './model';
+import {
+    mergeSectionSettings,
+    readSectionSettings,
+    StoredSectionSettings,
+    withoutSectionSettings,
+    writeSectionSettings,
+} from './sectionSettings';
 
 declare const adopted: unique symbol;
 
@@ -105,9 +114,8 @@ interface Located {
     settings: ItemSettings;
     milestone?: MilestoneText;
     /**
-     * The course default applies when the item inherits its mode. Only items without their own key
-     * can inherit the module's board orientation, so moving an adopted item cannot change its
-     * side.
+     * Items inherit the section's mode, then the course's. Only unkeyed items inherit
+     * the module's board orientation. A keyed item keeps its side when moved.
      */
     defaults: PlanDefaults;
     /**
@@ -139,7 +147,8 @@ interface Located {
  * the item number if the module contains several items.
  */
 function walk(course: Course): Located[] {
-    const defaultMode = parseMode(course.defaultMode);
+    const courseMode = parseMode(course.defaultMode);
+    const sections = settingsBySection(course);
     const keyed = course.itemsKeyed === true;
     const found = (course.chapters ?? []).flatMap((chapter, c) =>
         (chapter?.modules ?? []).flatMap((module, m) => {
@@ -179,6 +188,7 @@ function walk(course: Course): Located[] {
             taken.add(candidate);
             id = candidate as ItemId;
         }
+        const defaultMode = sections[entry.chapter]?.defaultMode ?? courseMode;
         return {
             chapter: entry.chapter,
             module: entry.module,
@@ -186,7 +196,11 @@ function walk(course: Course): Located[] {
             pgn: entry.pgn,
             id,
             title: entry.facts.title ?? (selfDescribing ? '' : entry.positionalTitle),
-            settings: { mode: entry.facts.mode, side: entry.facts.side },
+            settings: {
+                mode: entry.facts.mode,
+                side: entry.facts.side,
+                ...(entry.facts.offeredModes && { offeredModes: entry.facts.offeredModes }),
+            },
             milestone: entry.facts.milestone,
             defaults: selfDescribing
                 ? { mode: defaultMode }
@@ -317,21 +331,31 @@ function parseMode(value: unknown): ItemMode | undefined {
  * Read name and allowExport directly. As in `isCoursePublished`, DRAFT limits the audience to
  * `editors` and any other status allows `members`. Treat unknown `defaultMode` and `kind` values
  * as absent.
+ *
+ * Sections carry their stored settings. Each item's PGN leaves out the tag that holds them, so
+ * boards, copies and exports never show it.
  */
 export function readCourse(stored: Course): CourseOutline {
     const ref = { type: stored.type, id: stored.id };
     const offeredModes = stored.offeredModes;
     const located = walk(stored);
     const ids = sectionIds(stored);
-    const view = (item: Located): ItemView => ({
-        id: item.id,
-        key: itemKey(ref, item.id),
-        milestone: item.milestone,
-        title: item.title,
-        settings: item.settings,
-        plan: resolvePlan(item.pgn, item.defaults),
-        pgn: item.pgn,
-    });
+    const sections = settingsBySection(stored);
+    const view = (item: Located): ItemView => {
+        const sectionOfferedModes = sections[item.chapter]?.offeredModes;
+        const sectionDefaultMode = sections[item.chapter]?.defaultMode;
+        return {
+            id: item.id,
+            key: itemKey(ref, item.id),
+            milestone: item.milestone,
+            title: item.title,
+            settings: item.settings,
+            ...(sectionOfferedModes && { sectionOfferedModes }),
+            ...(sectionDefaultMode && { sectionDefaultMode }),
+            plan: resolvePlan(item.pgn, item.defaults),
+            pgn: withoutSectionSettings(item.pgn),
+        };
+    };
     return {
         ref,
         family: familyOf(stored.type),
@@ -358,6 +382,7 @@ export function readCourse(stored: Course): CourseOutline {
                           items: located.filter((item) => item.chapter === c).map(view),
                           locked: isLocked(chapter),
                           milestone: sectionMilestone(chapter),
+                          ...sections[c],
                       },
                   ]
                 : [],
@@ -408,6 +433,16 @@ function sectionIds(course: Course): SectionId[] {
     });
 }
 
+/** The stored settings of each section, by chapter index. */
+function settingsBySection(course: Course): (SectionSettings | undefined)[] {
+    const { settings } = readSectionSettings(course);
+    return settings.size ? sectionIds(course).map((id) => settings.get(id)) : [];
+}
+
+function settingsAt(course: Course, section: SectionId): SectionSettings | undefined {
+    return settingsBySection(course)[sectionIds(course).indexOf(section)];
+}
+
 type MoveItems = Extract<EditOp, { type: 'moveItems' }> & { moduleId: string };
 
 /**
@@ -419,7 +454,10 @@ export type LoggedOp =
     | (Extract<EditOp, { type: 'addSection' }> & { moduleId: string })
     | (Extract<EditOp, { type: 'addItems' }> & { ids: ItemId[]; moduleId: string })
     | MoveItems
-    | (Extract<EditOp, { type: 'deleteSection' }> & { expected: Chapter | undefined })
+    | (Extract<EditOp, { type: 'deleteSection' }> & {
+          expected: Chapter | undefined;
+          expectedSettings?: SectionSettings;
+      })
     | { type: 'boardEdit'; item: ItemId; pgn: string };
 
 // The targets resolve independently, but one placement moves them together between modules.
@@ -435,7 +473,8 @@ export type PendingOp =
  * Keep the generated `moduleId` unchanged. `addSection` uses it as the section ID. `addItems` and
  * `moveItems` use it only if the destination has no module that accepts PGNs.
  *
- * For a section deletion, keep the entire chapter from the immutable draft the author saw.
+ * For a section deletion, keep the entire chapter from the immutable draft the author saw, along
+ * with its settings, which another chapter's game can store.
  */
 export function sealOp(
     op: EditOp,
@@ -449,7 +488,11 @@ export function sealOp(
         case 'addItems':
             return { ...op, ids: op.games.map(() => mint.itemId()), moduleId: mint.moduleId() };
         case 'deleteSection':
-            return { ...op, expected: chapterAt(course, op.section) };
+            return {
+                ...op,
+                expected: chapterAt(course, op.section),
+                expectedSettings: settingsAt(course, op.section),
+            };
         default:
             return op;
     }
@@ -459,7 +502,27 @@ function chapterAt(course: Course, section: SectionId): Chapter | undefined {
     return course.chapters?.[sectionIds(course).indexOf(section)];
 }
 
+/** Ignore the tag with section settings, because it can describe other chapters. */
 function sameChapter(a: Chapter | undefined, b: Chapter | undefined): boolean {
+    const bare = (chapter: Chapter | undefined) =>
+        chapter && {
+            ...chapter,
+            // Stored courses can lack modules or PGNs, or hold null entries.
+            modules: (chapter.modules as Chapter['modules'] | undefined)?.map((held) =>
+                held?.pgns
+                    ? {
+                          ...held,
+                          pgns: held.pgns.map((pgn) =>
+                              typeof pgn === 'string' ? withoutSectionSettings(pgn) : pgn,
+                          ),
+                      }
+                    : held,
+            ),
+        };
+    return deepEqual(bare(a), bare(b), { strict: true });
+}
+
+function sameSettings(a: SectionSettings | undefined, b: SectionSettings | undefined): boolean {
     return deepEqual(a, b, { strict: true });
 }
 
@@ -481,7 +544,10 @@ function replayOne(course: AdoptedCourse, op: LoggedOp, shown: LoggedOp): Replay
     if (op.type === 'deleteSection') {
         const chapter = chapterAt(course, op.section);
         if (!chapter) return skipped({ kind: 'missingSection', section: op.section });
-        if (!sameChapter(chapter, op.expected))
+        if (
+            !sameChapter(chapter, op.expected) ||
+            !sameSettings(settingsAt(course, op.section), op.expectedSettings)
+        )
             return skipped({ kind: 'sectionChanged', section: op.section });
     }
     const result = applyOp(course, op);
@@ -500,8 +566,12 @@ function overwrittenTags(mine: Located, latest: Located, merged: Located): Field
     const stored = readItemFacts(latest.pgn);
     const saved = latest.selfDescribing ? stored : readItemFacts(adoptedPgn(latest));
     const result = readItemFacts(merged.pgn);
+    const lost = (field: 'title' | 'mode' | 'side' | 'offeredModes') =>
+        !deepEqual(original[field], stored[field], { strict: true }) &&
+        !deepEqual(saved[field], result[field], { strict: true });
+    // The notice has one label for both reading mode settings.
     return (['title', 'mode', 'side'] as const)
-        .filter((field) => original[field] !== stored[field] && saved[field] !== result[field])
+        .filter((field) => lost(field) || (field === 'mode' && lost('offeredModes')))
         .map((field) => ({ item: latest.id, field, title: latest.title }));
 }
 
@@ -627,6 +697,9 @@ function applied(op: PendingOp, created: Created = { items: [] }): Edit {
  * - `moveItems` preserves reading order. If the selection includes `before`, the next unmoved item
  *   becomes the anchor.
  * - `renameItem` and `setItemSettings` apply `itemTagPatch` with `writeTags`.
+ * - `setSectionSettings` changes only the fields it names and leaves the section's items as they
+ *   are. Every operation keeps the settings with their sections, including when it moves or
+ *   deletes the game that stores them. Deleting a section deletes its settings.
  * - `boardEdit` uses `takeBoardPgn(stored, op.pgn)` to combine the board moves and comments with
  *   the draft's item tags.
  *
@@ -641,16 +714,50 @@ export function applyOp(
     | { ok: true; course: AdoptedCourse; created: Created; effects: PendingOp[] }
     | { ok: false; error: EditError } {
     const draft = structuredClone(course) as Course;
-    const result = edit(draft, op);
-    return result.ok ? { ...result, course: draft as AdoptedCourse } : result;
+    const sections = holdSettings(draft);
+    const result = edit(draft, op, sections);
+    if (!result.ok) return result;
+    storeSettings(draft, sections);
+    return { ...result, course: draft as AdoptedCourse };
+}
+
+interface HeldSettings {
+    stored: StoredSectionSettings;
+    /** Keyed by the chapter itself, because repeated module IDs make section IDs depend on order. */
+    byChapter: Map<Chapter, SectionSettings>;
+}
+
+function holdSettings(draft: Course): HeldSettings {
+    const stored = readSectionSettings(draft);
+    const byChapter = new Map<Chapter, SectionSettings>();
+    if (stored.settings.size) {
+        const ids = sectionIds(draft);
+        for (const [c, chapter] of (draft.chapters ?? []).entries()) {
+            const settings = stored.settings.get(ids[c]);
+            if (chapter && settings) byChapter.set(chapter, settings);
+        }
+    }
+    return { stored, byChapter };
+}
+
+function storeSettings(draft: Course, { stored, byChapter }: HeldSettings) {
+    const next = new Map<string, SectionSettings>();
+    if (byChapter.size) {
+        const ids = sectionIds(draft);
+        for (const [c, chapter] of (draft.chapters ?? []).entries()) {
+            const settings = byChapter.get(chapter);
+            if (settings) next.set(ids[c], settings);
+        }
+    }
+    writeSectionSettings(draft, stored, next);
 }
 
 function aboutFields(course: Course) {
     return normalizeCourseAbout(course.about) ?? defaultCourseAbout();
 }
 
-/** Applies `op` to `draft` in place. */
-function edit(draft: Course, op: LoggedOp): Edit {
+/** Applies `op` to `draft` and the settings of its sections in place. */
+function edit(draft: Course, op: LoggedOp, sections: HeldSettings): Edit {
     const tooLong = (text?: Partial<MilestoneText>) =>
         (text?.description?.length ?? 0) > MILESTONE_TEXT_LIMIT ||
         (text?.tasks?.length ?? 0) > MILESTONE_TEXT_LIMIT;
@@ -742,6 +849,24 @@ function edit(draft: Course, op: LoggedOp): Edit {
             if (op.milestone.description !== undefined)
                 chapter.milestoneDescription = op.milestone.description;
             if (op.milestone.tasks !== undefined) chapter.milestoneTasks = op.milestone.tasks;
+            return applied(op);
+        }
+        case 'setSectionSettings': {
+            const chapter = chapterOf(op.section);
+            if (!chapter) return missingSection(op.section);
+            const { byChapter, stored } = sections;
+            let refusal: string | undefined;
+            if ((op.settings.description?.length ?? 0) > SECTION_DESCRIPTION_LIMIT) {
+                refusal = `A section description can have at most ${SECTION_DESCRIPTION_LIMIT} characters.`;
+            } else if (stored.newer !== undefined) {
+                refusal = 'A newer version of the editor saved the section settings.';
+            } else if (located.size === 0) {
+                refusal = 'Section settings need a game in the course.';
+            }
+            if (refusal) return { ok: false, error: { kind: 'invalid', message: refusal } };
+            const settings = mergeSectionSettings(byChapter.get(chapter), op.settings);
+            if (settings) byChapter.set(chapter, settings);
+            else byChapter.delete(chapter);
             return applied(op);
         }
         case 'renameSection': {
@@ -1004,10 +1129,15 @@ export function rebase(
         const mine = seen.get(id);
         const latest = theirItems.get(target.id);
         if (!latest) return undefined;
+        // Section settings stored on this game move to another one when it goes.
+        const same = (a: string, b: string) =>
+            withoutSectionSettings(a) === withoutSectionSettings(b);
         // A lost save response can leave a local addition on the server and absent from base.
-        if (!mine) return target.pgn === expected ? undefined : latest;
+        if (!mine) return same(target.pgn, expected) ? undefined : latest;
         // Compare the stored versions before a local edit or adoption can hide a difference.
-        return mine.pgn === latest.pgn || adoptedPgn(mine) === latest.pgn ? undefined : latest;
+        return same(mine.pgn, latest.pgn) || same(adoptedPgn(mine), latest.pgn)
+            ? undefined
+            : latest;
     };
 
     /**
@@ -1038,6 +1168,7 @@ export function rebase(
     const moved = new Set<ItemId>();
     const milestoneItems = new Set<ItemId>();
     const milestoneSections = new Set<SectionId>();
+    const settingsSections = new Set<SectionId>();
     const aboutEdits = new Set<CourseAboutKey | 'order'>();
     let modeEdited = false;
     for (const op of pending) {
@@ -1046,7 +1177,11 @@ export function rebase(
             // adoption can hide differences.
             const original = base.chapters?.[baseSections.indexOf(op.section)];
             const latest = theirs.chapters?.[theirSections.indexOf(op.section)];
-            if (latest && !sameChapter(original, latest)) {
+            if (
+                latest &&
+                (!sameChapter(original, latest) ||
+                    !sameSettings(settingsAt(base, op.section), settingsAt(theirs, op.section)))
+            ) {
                 report.skipped.push({
                     op: listedOp(op),
                     error: { kind: 'sectionChanged', section: op.section },
@@ -1071,6 +1206,7 @@ export function rebase(
         if (applied.type === 'setCourseAboutOrder') aboutEdits.add('order');
         if (applied.type === 'setItemMilestone') milestoneItems.add(applied.item);
         if (applied.type === 'setSectionMilestone') milestoneSections.add(applied.section);
+        if (applied.type === 'setSectionSettings') settingsSections.add(applied.section);
         if (applied.type === 'setCourseSettings' && 'milestoneMode' in applied.settings)
             modeEdited = true;
         if (applied.type === 'renameItem') edited.add(applied.item);
@@ -1120,6 +1256,30 @@ export function rebase(
                     sectionMilestone(latest),
                     sectionMilestone(final),
                 );
+        }
+    }
+    for (const section of settingsSections) {
+        const latest = theirs.chapters?.[theirSections.indexOf(section)];
+        // A later edit in this session can delete the section.
+        if (!latest || !chapterAt(course, section)) continue;
+        const original = settingsAt(base, section);
+        const saved = settingsAt(theirs, section);
+        const merged = settingsAt(course, section);
+        const fields = {
+            description: 'sectionDescription',
+            defaultMode: 'sectionDefaultMode',
+            offeredModes: 'sectionOfferedModes',
+        } as const;
+        for (const key of ['description', 'defaultMode', 'offeredModes'] as const) {
+            if (
+                !deepEqual(original?.[key], saved?.[key], { strict: true }) &&
+                !deepEqual(merged?.[key], saved?.[key], { strict: true })
+            )
+                milestones.push({
+                    target: { kind: 'section', section },
+                    title: latest.name,
+                    field: fields[key],
+                });
         }
     }
     if (edited.size || moved.size || milestoneItems.size) {
@@ -1432,13 +1592,17 @@ export function largestItems(course: Course, count: number): TooLarge['largest']
 }
 
 function importedPgn(game: NewGame, id: ItemId, title: string, defaults?: Partial<ItemSettings>) {
+    const offeredModes = game.settings.offeredModes ?? defaults?.offeredModes;
     return writeTags(game.pgn, {
+        // Settings copied from another course name sections this course may not have.
+        [ITEM_TAGS.sections]: null,
         ...milestoneTagPatch(game.milestone ?? {}),
         ...itemTagPatch({
             id,
             title,
             mode: game.settings.mode ?? defaults?.mode,
             side: game.settings.side ?? defaults?.side,
+            ...(offeredModes && { offeredModes }),
         }),
     });
 }

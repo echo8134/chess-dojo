@@ -25,7 +25,7 @@ export function saveLabel(t: Translate, save: SaveState): { text: string; warn: 
         case 'saving':
             return { text: t('save.saving'), warn: false };
         case 'failed':
-            return { text: t('save.failed'), warn: true };
+            return { text: t(save.retrying ? 'save.failed' : 'save.blocked'), warn: true };
         case 'blocked':
             return { text: t('save.blocked'), warn: true };
         case 'conflict':
@@ -162,6 +162,7 @@ function skippedText(t: Translate, report: RebaseReport, names: ReturnType<typeo
 function fieldConflictText(
     t: Translate,
     about: ReturnType<typeof useTranslations<'study.courseSettings.about'>>,
+    section: ReturnType<typeof useTranslations<'study.edit.section'>>,
     list: ReturnType<typeof useFormatter>['list'],
     report: RebaseReport,
     names: ReturnType<typeof outlineNames>,
@@ -191,9 +192,14 @@ function fieldConflictText(
         mode: 'milestoneMode',
         description: 'milestoneDescription',
         tasks: 'milestoneTasks',
+        sectionDefaultMode: 'mode',
+        sectionOfferedModes: 'mode',
     } as const;
     for (const { target, field, title } of report.overwrittenMilestones ?? []) {
-        const label = t(`report.fields.${milestoneFields[field]}`);
+        const label =
+            field === 'sectionDescription'
+                ? section('conflictDescription')
+                : t(`report.fields.${milestoneFields[field]}`);
         const name = shortTitle(title);
         switch (target.kind) {
             case 'course':
@@ -268,7 +274,9 @@ export function CourseNotice({
     onDiscard?: () => void;
 }) {
     const t = useTranslations('study.manage');
+    const tDraft = useTranslations('study.edit.draft');
     const about = useTranslations('study.courseSettings.about');
+    const section = useTranslations('study.edit.section');
     const { list } = useFormatter();
     const { save, report, outline } = state;
     const [names, setNames] = useState(() => outlineNames(outline));
@@ -292,7 +300,7 @@ export function CourseNotice({
                 skipped.length > 0 && skippedText(t, save.report, names),
                 overwritten.length > 0 &&
                     t('conflict.overwritten', { titles: titles(overwritten) }),
-                fieldConflictText(t, about, list, save.report, names, 'conflict'),
+                fieldConflictText(t, about, section, list, save.report, names, 'conflict'),
                 save.uncertain && t('conflict.uncertain'),
                 t('conflict.choices'),
             ]
@@ -322,8 +330,9 @@ export function CourseNotice({
         notices.push({
             key: 'failed',
             title: t('failed.title'),
-            body: t('failed.body'),
-            actions: (
+            body: save.retrying ? t('failed.body') : tDraft('failedBody'),
+            // Without automatic retries, the view's own Save button tries again.
+            actions: save.retrying && (
                 <Actions>
                     <Button
                         variant='outlined'
@@ -421,7 +430,7 @@ export function CourseNotice({
                 report.skipped.length > 0 && skippedText(t, report, names),
                 report.overwritten.length > 0 &&
                     t('report.overwritten', { titles: titles(report.overwritten) }),
-                fieldConflictText(t, about, list, report, names, 'report'),
+                fieldConflictText(t, about, section, list, report, names, 'report'),
             ]
                 .filter(Boolean)
                 .join(' '),

@@ -27,6 +27,7 @@ import {
     storedBytes,
 } from './courseDoc';
 import { sessionCourseStore, WritableCourseStore } from './courseStore';
+import { packDraft, unpackDraft } from './draft';
 import { continuationOf, FAMILIES, familyOf } from './families';
 import {
     courseApiOf,
@@ -73,6 +74,11 @@ export interface EditorDeps {
     user: User;
     /** Autosave after this many milliseconds without edits. The default is 2000. */
     autosaveMs?: number;
+    /**
+     * Only an explicit `flush` writes to the server. Manual sessions skip automatic retries
+     * and leave the draft unsaved on `close`.
+     */
+    manual?: boolean;
 }
 
 export interface EditorState {
@@ -100,7 +106,8 @@ export interface EditorState {
 export interface BoundBoard {
     /**
      * Attach a comment to the move it follows. Attach hints and wrong-move text to the move the
-     * student must find. Pass the `expected` move from `readLesson(...).step` or `.after`.
+     * student must find. Pass the `expected` move from `readLesson(...).step` or `.after`. Set
+     * `accepted` on the first move of the alternative.
      *
      * If the comment contains `{`, `}` or `[%`, reject the entire edit.
      */
@@ -125,8 +132,8 @@ export interface CourseEditor {
     subscribe(listener: () => void): () => void;
 
     /**
-     * Apply one edit and schedule a save. On failure, including a size limit violation, explain
-     * why and leave the draft unchanged.
+     * Apply one edit and schedule a save unless the session is manual. On failure, including a
+     * size limit violation, explain why and leave the draft unchanged.
      */
     apply(op: EditOp): ApplyResult;
 
@@ -172,7 +179,26 @@ export interface CourseEditor {
      */
     discardBoardEdits(item: ItemId): void;
 
-    /** Releases the board and flushes. */
+    /**
+     * Drop every unsaved edit, return to the latest known saved version and increment `epoch`.
+     * Sends nothing. Does nothing while a request is in flight.
+     */
+    discardDraft(): void;
+
+    /** The unsaved edits as text for `restoreDraft`, or undefined if nothing is unsaved. */
+    takeDraft(): string | undefined;
+
+    /** `changed` means the course was saved elsewhere after `takeDraft` produced this text. */
+    checkDraft(text: string): 'current' | 'changed' | 'unusable';
+
+    /**
+     * Continue with the edits from `takeDraft` in a session without edits. If the course changed
+     * since then, the next save rebases them as after any other conflict. Return false if the
+     * text is unusable.
+     */
+    restoreDraft(text: string): boolean;
+
+    /** Releases the board and flushes. A manual session keeps its unsaved edits local. */
     close(): Promise<SaveState>;
 }
 
@@ -348,7 +374,7 @@ interface Outbox {
  * - `idle` means no request is in flight. The draft is saved if `pending` is empty.
  * - `sending` means one request is in flight.
  * - `waiting` schedules a retry at `timer` after a missing response or a 5xx. The request body
- *   stays unchanged.
+ *   stays unchanged. A manual session has no timer and retries on the next `flush`.
  * - `conflict` records the other version and the edits replay would skip or overwrite. `uncertain`
  *   means the server may have saved an earlier request before the conflicting edit.
  * - `blocked` means the server or a local check rejected the draft. The next edit triggers another
@@ -366,7 +392,7 @@ type Phase =
           outbox: Outbox;
           error: unknown;
           attempt: number;
-          timer: ReturnType<typeof setTimeout>;
+          timer?: ReturnType<typeof setTimeout>;
       }
     | { kind: 'conflict'; theirs: Course; mark: number; report: RebaseReport; uncertain: boolean }
     | { kind: 'blocked'; reason: Exclude<SaveBlock, { kind: 'unreadableItem' }>; doubt: boolean };
@@ -407,6 +433,11 @@ function createSession(
     const ref = { type: initial.type, id: initial.id };
     const rules = FAMILIES[familyOf(initial.type)];
     const autosaveMs = options.autosaveMs ?? 2000;
+    const manual = options.manual === true;
+    /** True from an explicit `flush` until it settles. Manual sessions send only then. */
+    let submitting = false;
+    /** A restored draft can have an older `base` than the version this session opened. */
+    let restored: { base: Course; opened: Course } | undefined;
 
     let base = initial;
     let stored = initiallyStored;
@@ -467,7 +498,7 @@ function createSession(
             case 'sending':
                 return { status: 'saving' };
             case 'waiting':
-                return { status: 'failed', error: phase.error, retrying: true };
+                return { status: 'failed', error: phase.error, retrying: !manual };
             case 'blocked':
                 return { status: 'blocked', reason: phase.reason };
             default:
@@ -482,8 +513,35 @@ function createSession(
 
     /** Resolves every `flush` waiting for the draft to settle. */
     function settle() {
+        submitting = false;
         const state = saveState();
         for (const resolve of waiters.splice(0)) resolve(state);
+    }
+
+    /**
+     * A manual session sends nothing on its own. Its explicit save also waits for a readable
+     * board, so the server never receives only part of what the author sees.
+     */
+    function withheld(): boolean {
+        return manual && (!submitting || boardBlock() !== undefined);
+    }
+
+    /** True if the server may have stored a request without confirming it. */
+    function inDoubt(): boolean {
+        switch (phase.kind) {
+            case 'idle':
+            case 'blocked':
+                return phase.doubt;
+            case 'conflict':
+                return phase.uncertain;
+            case 'sending':
+            case 'waiting':
+                return true;
+            case 'cover':
+                return false;
+            default:
+                return unreachable(phase);
+        }
     }
 
     /** Append skipped and overwritten edits to any report the caller hasn't dismissed. */
@@ -532,7 +590,7 @@ function createSession(
 
     function edited() {
         if (phase.kind === 'blocked') phase = { kind: 'idle', doubt: phase.doubt };
-        if (phase.kind === 'idle') {
+        if (phase.kind === 'idle' && !manual) {
             clearTimeout(autosave);
             autosave = setTimeout(() => trySave(), autosaveMs);
         }
@@ -681,7 +739,7 @@ function createSession(
                 settle();
                 return;
             case 'waiting':
-                if (!retryWaiting) {
+                if (!retryWaiting || withheld()) {
                     settle();
                     return;
                 }
@@ -694,7 +752,7 @@ function createSession(
                 unreachable(phase);
         }
 
-        if (!pending.length) {
+        if (!pending.length || withheld()) {
             settle();
             return;
         }
@@ -753,7 +811,7 @@ function createSession(
                     outbox: { ...outbox, doubt: true },
                     error: result.error,
                     attempt: attempt + 1,
-                    timer: setTimeout(() => trySave(true), wait),
+                    timer: manual ? undefined : setTimeout(() => trySave(true), wait),
                 };
                 notify();
                 trySave();
@@ -1009,6 +1067,11 @@ function createSession(
         flush() {
             return new Promise((resolve) => {
                 waiters.push(resolve);
+                submitting = true;
+                // The author asked for this save, so ask the server again even without a new edit.
+                if (manual && phase.kind === 'blocked') {
+                    phase = { kind: 'idle', doubt: phase.doubt };
+                }
                 trySave(true);
             });
         },
@@ -1076,9 +1139,67 @@ function createSession(
             notify();
         },
 
+        discardDraft() {
+            if (phase.kind === 'sending' || phase.kind === 'cover') return;
+            let doubt = inDoubt();
+            if (bound) detach(bound);
+            stranded.clear();
+            clearTimeout(autosave);
+            if (phase.kind === 'waiting') clearTimeout(phase.timer);
+            if (phase.kind === 'conflict') {
+                base = phase.theirs;
+                stored = true;
+                doubt = false;
+                env.store.put(phase.theirs, phase.mark);
+            } else if (restored?.base === base) {
+                base = restored.opened;
+            }
+            restored = undefined;
+            pending = [];
+            doc = adopt(base);
+            report = NO_REPORT;
+            phase = { kind: 'idle', doubt };
+            epoch++;
+            notify();
+            settle();
+        },
+
+        takeDraft() {
+            pullBoard();
+            return pending.length ? packDraft({ base, pending, doubt: inDoubt() }) : undefined;
+        },
+
+        checkDraft(text) {
+            const draft = unpackDraft(text, ref);
+            if (!draft) return 'unusable';
+            return draft.base.revision === base.revision ? 'current' : 'changed';
+        },
+
+        restoreDraft(text) {
+            const draft = unpackDraft(text, ref);
+            if (!draft || phase.kind !== 'idle' || pending.length) return false;
+            let replayed: ReturnType<typeof replay>;
+            try {
+                replayed = replay(adopt(draft.base), draft.pending);
+            } catch {
+                return false;
+            }
+            if (!replayed.kept.length) return false;
+            if (bound) detach(bound);
+            restored = { base: draft.base, opened: base };
+            base = draft.base;
+            pending = replayed.kept;
+            doc = replayed.course;
+            phase = { kind: 'idle', doubt: draft.doubt };
+            epoch++;
+            addReport(replayed.report);
+            edited();
+            return true;
+        },
+
         close() {
             if (bound) endBinding(bound, true);
-            return editor.flush();
+            return manual ? Promise.resolve(saveState()) : editor.flush();
         },
     };
     return editor;

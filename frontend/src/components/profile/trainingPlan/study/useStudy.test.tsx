@@ -836,6 +836,133 @@ describe('useStudy: the board for the current item', () => {
         await waitFor(() => expect(study().board?.mode.kind).toBe('read'));
     });
 
+    /** The first chapter offers every mode through the course. `tag` restricts the second. */
+    function restrictSecond(tag: string): Course {
+        const stored = {
+            ...course,
+            offeredModes: ['read', 'solve', 'book'],
+            chapters: [
+                { name: 'Open', modules: [pgnModule('m1', PGN_A)] },
+                { name: 'Restricted', modules: [pgnModule('m2', `${tag}\n${PGN_B}`)] },
+            ],
+        };
+        mocks.api.getCourse.mockResolvedValue({ data: { course: stored } });
+        return stored;
+    }
+
+    it('skips a sticky Book in a chapter that does not offer it and keeps it elsewhere', async () => {
+        restrictSecond('[StudyOfferedModes "solve"]');
+        const { study } = await ready(KEY_A);
+        const [open, restricted] = itemsOf(study().book);
+        act(() => {
+            study().setMode(open, 'book');
+        });
+        act(() => {
+            study().select(restricted);
+        });
+        expect(study().board?.mode.kind).toBe('read');
+        act(() => {
+            study().setMode(restricted, 'book');
+        });
+        expect(study().board?.mode.kind).toBe('read');
+        act(() => {
+            study().setMode(restricted, 'solve');
+        });
+        expect(study().board?.mode.kind).toBe('solve');
+        act(() => {
+            study().select(open);
+        });
+        expect(study().board?.mode.kind).toBe('book');
+    });
+
+    it('opens a deep link to a chapter limited to its own mode and refuses the others', async () => {
+        restrictSecond('[StudyMode "book"]\n[StudyOfferedModes "own"]');
+        const { study } = await ready(KEY_B);
+        for (const mode of ['read', 'solve'] as const) {
+            act(() => {
+                study().setMode(study().current, mode);
+            });
+            expect(study().board?.mode.kind).toBe('book');
+        }
+    });
+
+    it('drops an earlier choice as soon as the saved chapter stops offering it', async () => {
+        const stored = restrictSecond('[StudyMode "solve"]');
+        const { study } = await ready(KEY_B);
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        expect(study().board?.mode.kind).toBe('read');
+        const saved = readCourse(stored).sections[1].items[0];
+        const settings = { ...saved.settings, offeredModes: [] };
+        act(() => study().showSavedChapter({ ...saved, settings }));
+        expect(study().board?.mode.kind).toBe('solve');
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        expect(study().board?.mode.kind).toBe('solve');
+        // Without its own list the chapter offers the course's modes again. The earlier choice of
+        // Read does not come back.
+        act(() => study().showSavedChapter(saved));
+        expect(study().board?.mode.kind).toBe('solve');
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        expect(study().board?.mode.kind).toBe('read');
+    });
+
+    it('opens each of the five modes on its own board', async () => {
+        restrictSecond('[StudyAllowedModes "read,solve,memorize,lesson,book"]');
+        const { study } = await ready(KEY_B);
+        const kinds = ['solve', 'memorize', 'lesson', 'book', 'read'] as const;
+        for (const kind of kinds) {
+            act(() => {
+                study().setMode(study().current, kind);
+            });
+            expect(study().board).toMatchObject({ key: `${KEY_B}:${kind}`, mode: { kind } });
+            expect(study().bookMode).toBe(kind === 'book');
+        }
+        const open = (kind: 'solve' | 'memorize') => {
+            act(() => {
+                study().setMode(study().current, kind);
+            });
+            return study().board?.mode;
+        };
+        expect(open('memorize')).toEqual({ kind: 'memorize', playBothSides: true });
+        expect(open('solve')).toEqual({ kind: 'solve', playBothSides: false });
+    });
+
+    it.each(['solve', 'memorize'] as const)(
+        'does not add %s to an older lesson chapter',
+        async (kind) => {
+            restrictSecond('[StudyMode "lesson"]\n[StudyOfferedModes "read,solve"]');
+            const { study } = await ready(KEY_B);
+            expect(study().board?.mode.kind).toBe('lesson');
+            act(() => {
+                study().setMode(study().current, kind);
+            });
+            expect(study().board?.mode.kind).toBe('lesson');
+        },
+    );
+
+    it('returns to the mode the author set after an edit, not to Read or an earlier choice', async () => {
+        const stored = restrictSecond('[StudyMode "memorize"]\n[StudyAllowedModes "read,solve"]');
+        const { study } = await ready(KEY_B);
+        act(() => {
+            study().setMode(study().current, 'solve');
+        });
+        const saved = readCourse(stored).sections[1].items[0];
+        act(() => study().showSavedChapter(saved));
+        expect(study().board?.mode.kind).toBe('memorize');
+
+        const lesson = { ...saved, plan: { ...saved.plan, mode: 'lesson' as const } };
+        act(() => {
+            study().setMode(study().current, 'read');
+        });
+        act(() => study().showSavedChapter(lesson));
+        expect(study().board).toMatchObject({ key: `${KEY_B}:lesson`, chapterMode: 'lesson' });
+    });
+
     it('keeps export on a copy of a course that allows it', async () => {
         mocks.api.getCourse.mockResolvedValue({
             data: { course: { ...course, allowExport: true } },
@@ -1408,6 +1535,28 @@ describe('useStudy: the plan of a course item', () => {
         expect(study().board?.key).toBe(`${KEY_A}:lesson`);
     });
 
+    it.each([
+        { side: '', orientation: 'black' },
+        { side: '[StudySide "white"]\n', orientation: 'white' },
+    ])(
+        'plays a lesson chosen on a memorize chapter from $orientation with "$side"',
+        async ({ side, orientation }) => {
+            const tags = `${side}[StudyMode "memorize"]\n[StudyAllowedModes "lesson"]\n`;
+            serve(
+                `${tags}[FEN "r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1"]\n[SetUp "1"]\n\n1... Ra1# *`,
+            );
+            const { study } = await ready(KEY_A, COURSE_SOURCE);
+            expect(study().board).toMatchObject({
+                mode: { kind: 'memorize' },
+                orientation: 'white',
+            });
+            act(() => {
+                study().setMode(study().current, 'lesson');
+            });
+            expect(study().board).toMatchObject({ mode: { kind: 'lesson' }, orientation });
+        },
+    );
+
     it("takes the mode from the course item, not from the member's copy of it", async () => {
         serve(PUZZLE);
         const copy = copyOf('copy-a', KEY_A, PUZZLE.replace('\n\n', '\n[StudyMode "read"]\n\n'));
@@ -1498,12 +1647,16 @@ describe("useStudy: the plan of a member's own game", () => {
         serveFolder({ pgn: '[StudyMode "memorize"]\n\n1. e4 e5 *' });
         const { study } = await ready(null, FOLDER_SOURCE);
         await waitFor(() =>
-            expect(study().board?.mode).toEqual({ kind: 'solve', playBothSides: true }),
+            expect(study().board?.mode).toEqual({ kind: 'memorize', playBothSides: true }),
         );
         act(() => {
             study().setMode(study().current, 'read');
         });
         expect(study().board).toMatchObject({ mode: { kind: 'read' }, chapterMode: 'memorize' });
+        act(() => {
+            study().setMode(study().current, 'memorize');
+        });
+        expect(study().board?.mode.kind).toBe('memorize');
     });
 
     it('opens a position in Solve mode based on its PGN', async () => {

@@ -37,10 +37,18 @@ export type Side = 'white' | 'black';
 
 /** Each PGN setting can use a default. */
 export interface ItemSettings {
-    /** For `inherit`, `resolvePlan` uses the course default, then the position. */
+    /** For `inherit`, use the section default, then the course default, then the position. */
     mode: ItemMode | 'inherit';
     /** For `auto`, `resolvePlan` determines the side. */
     side: Side | 'auto';
+    /**
+     * Modes this chapter offers besides its own. Omit to use the section's `offeredModes`, or the
+     * course's when the section has none. An empty list offers only the chapter's own mode. In an
+     * edit, an explicit `undefined` restores the inherited list and an omitted key leaves the
+     * chapter's list unchanged.
+     * Use chapterModes to interpret older shared practice choices.
+     */
+    offeredModes?: OfferedMode[];
 }
 
 /**
@@ -143,8 +151,17 @@ export interface MoveTexts {
     comment: string;
     /** Shown when the student asks for help before playing this move. Read mode never shows it. */
     hint: string;
-    /** Shown when the student plays any other move. Read mode never shows it. */
+    /**
+     * Shown when the student plays a wrong move without a comment of its own. Read mode never
+     * shows it.
+     */
     wrong: string;
+    /**
+     * True on an alternative the author accepts as correct. Lesson mode gives full credit for it,
+     * then continues with the main line. Omitted on every other move. In an edit, `false` removes
+     * the mark.
+     */
+    accepted?: boolean;
 }
 
 /** The first available module ID identifies the stored chapter across reloads. */
@@ -199,11 +216,31 @@ export interface ItemView {
     key: string;
     title: string;
     settings: ItemSettings;
+    /** The section's list, which applies before the course's while the item has none of its own. */
+    sectionOfferedModes?: ItemMode[];
+    /** Opening inherited from the saved section before the catalog updates. */
+    sectionDefaultMode?: ItemMode;
     plan: ItemPlan;
     pgn: string;
 }
 
-export interface SectionView {
+export const SECTION_DESCRIPTION_LIMIT = 1000;
+
+/**
+ * Optional settings of one section. The mode settings apply independently to items without their
+ * own and take precedence over the course's. In an edit, an explicit `undefined` clears a field and
+ * an omitted key leaves it unchanged.
+ */
+export interface SectionSettings {
+    /** Shown to readers under the section name. The milestone description is separate. */
+    description?: string;
+    /** The mode of every item in the section whose own mode is `inherit`. */
+    defaultMode?: ItemMode;
+    /** Omit to use the course's list. An empty list offers only the mode an item opens in. */
+    offeredModes?: ItemMode[];
+}
+
+export interface SectionView extends SectionSettings {
     milestone?: MilestoneText;
     id: SectionId;
     name: string;
@@ -261,6 +298,8 @@ export type EditOp =
     | { type: 'deleteItems'; items: ItemId[] }
     | { type: 'setItemMilestone'; item: ItemId; milestone: Partial<MilestoneText> }
     | { type: 'setSectionMilestone'; section: SectionId; milestone: Partial<MilestoneText> }
+    /** Needs at least one item in the course, because an item's PGN stores the settings. */
+    | { type: 'setSectionSettings'; section: SectionId; settings: Partial<SectionSettings> }
     | { type: 'renameItem'; item: ItemId; title: string }
     | { type: 'setItemSettings'; items: ItemId[]; settings: Partial<ItemSettings> };
 
@@ -310,13 +349,19 @@ export interface RebaseReport {
     /** Items both editors changed on the board. Keeping mine replaces the other editor's moves. */
     overwritten: ItemId[];
     overwrittenAbout?: (CourseAboutKey | 'order')[];
+    /** Milestone fields, and the section settings both editors changed. */
     overwrittenMilestones?: {
         target:
             | { kind: 'item'; item: ItemId }
             | { kind: 'section'; section: SectionId }
             | { kind: 'course' };
         title: string;
-        field: keyof MilestoneText | 'mode';
+        field:
+            | keyof MilestoneText
+            | 'mode'
+            | 'sectionDescription'
+            | 'sectionDefaultMode'
+            | 'sectionOfferedModes';
     }[];
     /** Keeping mine replaces these fields on the named chapters in the saved version. */
     overwrittenFields?: {

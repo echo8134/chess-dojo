@@ -3,15 +3,27 @@
  * to the board, `Chess` instance and clock, and sends moves, button presses and timeouts back as
  * events.
  *
- * - Start at `intro`. A lesson without moves ends at once. Otherwise the student starts in `turn`,
- *   or the player waits 300 ms before the opponent's first move.
- * - A correct move completes the lesson or enters `waiting` for the move's comment or a 300 ms
- *   pause.
+ * - `intro` lasts until the board is ready and sends Start. The student then starts in `turn` with
+ *   the intro beside the playable board, or the player waits 300 ms before the opponent's first
+ *   move. A lesson without moves goes to `complete` but doesn't report completion.
+ * - In `turn`, the student can show and hide the hint or the expected move, one at a time. Leaving
+ *   the turn hides the expected move, so it is hidden again after a retry. Each new turn leaves the
+ *   hint to the reader's setting. The student's own choice lasts through retries of that turn.
+ * - A correct move completes the lesson or enters `waiting`. The opponent's reply replaces the
+ *   move's comment, so a commented move waits for Next. Any other move waits 300 ms.
+ * - An alternative the author accepts is also correct. It always waits for Next, even without a
+ *   comment. Next replaces it with the expected move and continues on the main line, so the lesson
+ *   never follows a variation and completes only at the end of the main line.
  * - A wrong move with feedback stays in `wrong` until Retry. Without feedback, `takingBack` lasts
  *   600 ms or until Retry. Then the student tries again.
- * - In `waiting`, Next or a timeout advances the lesson. The player makes any opponent move,
- *   pauses for its comment, returns to `turn` or finishes in `complete`.
- * - Reset returns any phase to `intro`.
+ * - In `waiting`, Next or a timeout advances the lesson. The player makes any opponent move and
+ *   returns to `turn` or finishes in `complete`. The opponent's comment never delays the student.
+ * - Reset starts the lesson again from any phase.
+ *
+ * `text` belongs to the position on the board and replaces the text before it. Two texts stay above
+ * the comment on the opponent's move because the student had no time to read them: the intro when
+ * the opponent moves first, and the comment on a main-line move that replaced an accepted
+ * alternative.
  */
 import { Move } from '@jackstenglein/chess';
 import { Lesson, LessonStep } from './lesson';
@@ -30,16 +42,8 @@ export interface MoveInput {
     promotion?: string;
 }
 
-/** Keep each move and its comment so the student can review earlier positions. */
-export interface TranscriptEntry {
-    san: string;
-    by: LessonStep['by'];
-    comment: string;
-}
-
 interface Shared {
     lesson: Lesson;
-    transcript: readonly TranscriptEntry[];
     /**
      * Keep the last timer token across resets so an earlier run's timeout cannot match a new
      * timer.
@@ -47,20 +51,29 @@ interface Shared {
     serial: number;
 }
 
-/** `none` when the expected move has no hint. The text is `step.texts.hint`. */
-export type Hint = 'none' | 'offered' | 'shown';
+/**
+ * `auto` follows the reader's "Always show hints" setting. `shown` and `hidden` override it for the
+ * current turn. Showing the expected move also sets `hidden`.
+ */
+export type HintChoice = 'auto' | 'shown' | 'hidden';
 
-/** The student can always request "Show the move" on their turn. */
+/** `none` when the expected move has no hint. The text is `step.texts.hint`. */
+export type Hint = 'none' | HintChoice;
+
 interface Turn {
     step: LessonStep;
-    /** Show the opponent's latest comment, or keep the intro until the student moves. */
+    /** The intro on the first turn, then the comment on the opponent's reply. Often empty. */
     text: string;
     hint: Hint;
 }
 
 export type LessonState =
     | (Shared & { phase: 'intro'; text: string })
-    | (Shared & Turn & { phase: 'turn' })
+    /**
+     * The student can always request "Show the move" on their turn. `moveShown` and a hint replace
+     * each other, so `hint` is never `auto` or `shown` while the move is shown.
+     */
+    | (Shared & Turn & { phase: 'turn'; moveShown: boolean })
     /** A wrong move with feedback stays on the board until a retry. */
     | (Shared & Turn & { phase: 'wrong'; feedback: string })
     /** A wrong move without feedback, taken back when the timer fires. */
@@ -69,6 +82,11 @@ export type LessonState =
           phase: 'waiting';
           /** The last move on the board, null before the first. */
           after: Move | null;
+          /**
+           * Set only when `after` is an accepted alternative. The step the student answered with
+           * it. Next puts this step's expected move on the board instead.
+           */
+          resume?: LessonStep;
           text: string;
           /** A timer with this token advances the lesson. A null token requires Next. */
           timer: number | null;
@@ -78,7 +96,8 @@ export type LessonState =
 export type LessonEvent =
     | { type: 'start' }
     | { type: 'move'; move: MoveInput }
-    | { type: 'hint' }
+    /** Also applies while a wrong move is on the board, for the retry. */
+    | { type: 'hint'; choice: HintChoice }
     | { type: 'showMove' }
     | { type: 'next' }
     | { type: 'retry' }
@@ -88,7 +107,6 @@ export type LessonEvent =
 export type LessonEffect =
     | { type: 'play'; move: Move }
     | { type: 'takeBack' }
-    | { type: 'arrow'; from: Square; to: Square }
     /** Send `{ type: 'timeout', token }` after `ms`. */
     | { type: 'timer'; ms: number; token: number }
     | { type: 'complete' };
@@ -99,7 +117,7 @@ export interface LessonResult {
 }
 
 export function initialLessonState(lesson: Lesson): LessonState {
-    return { phase: 'intro', lesson, text: lesson.intro, transcript: [], serial: 0 };
+    return { phase: 'intro', lesson, text: lesson.intro, serial: 0 };
 }
 
 /**
@@ -114,40 +132,44 @@ export function reduceLesson(state: LessonState, event: LessonEvent): LessonResu
         case 'move':
             return state.phase === 'turn' ? judge(state, event.move) : ignored;
         case 'hint':
-            return state.phase === 'turn' && state.hint === 'offered'
-                ? { state: { ...state, hint: 'shown' }, effects: [] }
-                : ignored;
+            if (!('hint' in state) || state.hint === 'none' || state.hint === event.choice) {
+                return ignored;
+            }
+            if (state.phase !== 'turn') {
+                return { state: { ...state, hint: event.choice }, effects: [] };
+            }
+            return {
+                state: { ...state, hint: event.choice, moveShown: false },
+                effects: [],
+            };
         case 'showMove':
             if (state.phase !== 'turn') {
                 return ignored;
             }
             return {
-                state,
-                effects: [
-                    { type: 'arrow', from: state.step.expected.from, to: state.step.expected.to },
-                ],
+                state: {
+                    ...state,
+                    hint: state.hint === 'none' ? 'none' : 'hidden',
+                    moveShown: !state.moveShown,
+                },
+                effects: [],
             };
         case 'next':
-            return state.phase === 'waiting' ? goOn(state, state.after) : ignored;
+            return state.phase === 'waiting' ? stopWaiting(state) : ignored;
         case 'retry':
             return state.phase === 'wrong' || state.phase === 'takingBack'
                 ? takeBack(state)
                 : ignored;
         case 'timeout':
             if (state.phase === 'waiting' && state.timer === event.token) {
-                return goOn(state, state.after);
+                return stopWaiting(state);
             }
             if (state.phase === 'takingBack' && state.timer === event.token) {
                 return takeBack(state);
             }
             return ignored;
         case 'reset':
-            return state.phase === 'intro'
-                ? ignored
-                : {
-                      state: { ...initialLessonState(state.lesson), serial: state.serial },
-                      effects: [],
-                  };
+            return state.phase === 'intro' ? ignored : start(state);
         default:
             return ignoreUnknown(event, ignored);
     }
@@ -157,13 +179,19 @@ function ignoreUnknown(_event: never, ignored: LessonResult): LessonResult {
     return ignored;
 }
 
-function shared({ lesson, transcript, serial }: Shared): Shared {
-    return { lesson, transcript, serial };
+function shared({ lesson, serial }: Shared): Shared {
+    return { lesson, serial };
 }
 
 function start(state: Shared): LessonResult {
-    if (state.lesson.after(null)?.by !== 'opponent') {
-        return goOn(state, null);
+    const { intro } = state.lesson;
+    const first = state.lesson.after(null);
+    if (!first) {
+        // Opening a chapter that only has text must not record progress by itself.
+        return { state: { ...shared(state), phase: 'complete', text: intro }, effects: [] };
+    }
+    if (first.by === 'student') {
+        return goOn(state, null, intro);
     }
     const token = state.serial + 1;
     return {
@@ -172,62 +200,56 @@ function start(state: Shared): LessonResult {
             serial: token,
             phase: 'waiting',
             after: null,
-            text: state.lesson.intro,
+            text: intro,
             timer: token,
         },
         effects: [{ type: 'timer', ms: REPLY_MS, token }],
     };
 }
 
-/** Advance past `after` to the student's turn, an automatic opponent move or completion. */
-function goOn(state: Shared, after: Move | null): LessonResult {
-    const step = state.lesson.after(after);
-    if (!step) {
-        return complete(state, state.lesson.intro);
+/**
+ * Drop the comment on the student's move, but keep the intro before the first move. After an
+ * accepted alternative, play the expected move first.
+ */
+function stopWaiting(state: Extract<LessonState, { phase: 'waiting' }>): LessonResult {
+    if (state.resume) {
+        return playOut(state, state.resume, '');
     }
-    if (step.by === 'student') {
-        return { state: turn(state, step), effects: [] };
-    }
-    const played = record(state, step);
-    const effects: LessonEffect[] = [{ type: 'play', move: step.expected }];
-    const comment = step.texts.comment;
-    if (!state.lesson.after(step.expected)) {
-        const done = complete(played, comment);
-        return { state: done.state, effects: [...effects, ...done.effects] };
-    }
-    if (comment) {
-        return {
-            state: {
-                ...played,
-                phase: 'waiting',
-                after: step.expected,
-                text: comment,
-                timer: null,
-            },
-            effects,
-        };
-    }
-    const rest = goOn(played, step.expected);
-    return { state: rest.state, effects: [...effects, ...rest.effects] };
+    return goOn(state, state.after, state.after ? '' : state.text);
 }
 
-function turn(state: Shared, step: LessonStep): LessonState {
+/**
+ * Advance past `after`, through an automatic opponent move, to the student's turn or completion.
+ *
+ * @param text The text to keep showing, followed by any comment on the opponent's move.
+ */
+function goOn(state: Shared, after: Move | null, text: string): LessonResult {
+    const step = state.lesson.after(after);
+    if (!step) {
+        return complete(state, text);
+    }
+    if (step.by === 'student') {
+        return { state: turn(state, step, text), effects: [] };
+    }
+    return playOut(state, step, text);
+}
+
+/** Put the step's expected move on the board, add its comment to `text` and advance past it. */
+function playOut(state: Shared, step: LessonStep, text: string): LessonResult {
+    const shown = [text, step.texts.comment].filter(Boolean).join('\n\n');
+    const rest = goOn(state, step.expected, shown);
+    return { state: rest.state, effects: [{ type: 'play', move: step.expected }, ...rest.effects] };
+}
+
+function turn(state: Shared, step: LessonStep, text: string): LessonState {
     return {
         ...shared(state),
         phase: 'turn',
         step,
-        text: prompt(state),
-        hint: step.texts.hint ? 'offered' : 'none',
+        text,
+        hint: step.texts.hint ? 'auto' : 'none',
+        moveShown: false,
     };
-}
-
-function prompt({ lesson, transcript }: Shared): string {
-    const last = transcript[transcript.length - 1];
-    if (last?.by === 'opponent' && last.comment) {
-        return last.comment;
-    }
-    // A first opponent move without a comment would otherwise hide the intro after 300 ms.
-    return transcript.some((entry) => entry.by === 'student') ? '' : lesson.intro;
 }
 
 function judge(state: Extract<LessonState, { phase: 'turn' }>, move: MoveInput): LessonResult {
@@ -235,9 +257,24 @@ function judge(state: Extract<LessonState, { phase: 'turn' }>, move: MoveInput):
     const base = shared(state);
     const token = state.serial + 1;
     if (!sameMove(move, step.expected)) {
-        const feedback =
-            step.answered.find((answer) => sameMove(move, answer.move))?.feedback ||
-            step.texts.wrong;
+        // The UI adds unknown moves to the same game, and an author can nest a move under itself.
+        // Look past an unmarked or uncommented duplicate to the answer the author wrote.
+        const answers = step.answered.filter((answer) => sameMove(move, answer.move));
+        const accepted = answers.find((answer) => answer.accepted);
+        if (accepted) {
+            return {
+                state: {
+                    ...base,
+                    phase: 'waiting',
+                    after: accepted.move,
+                    resume: step,
+                    text: accepted.feedback,
+                    timer: null,
+                },
+                effects: [],
+            };
+        }
+        const feedback = answers.find((answer) => answer.feedback)?.feedback ?? step.texts.wrong;
         const keep = { step, text: state.text, hint: state.hint };
         if (feedback) {
             return { state: { ...base, ...keep, phase: 'wrong', feedback }, effects: [] };
@@ -247,17 +284,19 @@ function judge(state: Extract<LessonState, { phase: 'turn' }>, move: MoveInput):
             effects: [{ type: 'timer', ms: TAKE_BACK_MS, token }],
         };
     }
-    const played = record(base, step);
-    const comment = step.texts.comment;
-    if (!state.lesson.after(step.expected)) {
-        return complete(played, comment);
+    const {
+        expected: played,
+        texts: { comment },
+    } = step;
+    if (!state.lesson.after(played)) {
+        return complete(base, comment);
     }
     if (comment) {
         return {
             state: {
-                ...played,
+                ...base,
                 phase: 'waiting',
-                after: step.expected,
+                after: played,
                 text: comment,
                 timer: null,
             },
@@ -266,10 +305,10 @@ function judge(state: Extract<LessonState, { phase: 'turn' }>, move: MoveInput):
     }
     return {
         state: {
-            ...played,
+            ...base,
             serial: token,
             phase: 'waiting',
-            after: step.expected,
+            after: played,
             text: '',
             timer: token,
         },
@@ -285,14 +324,10 @@ function takeBack(state: Extract<LessonState, { phase: 'wrong' | 'takingBack' }>
             step: state.step,
             text: state.text,
             hint: state.hint,
+            moveShown: false,
         },
         effects: [{ type: 'takeBack' }],
     };
-}
-
-function record(state: Shared, step: LessonStep): Shared {
-    const entry = { san: step.expected.san, by: step.by, comment: step.texts.comment };
-    return { ...shared(state), transcript: [...state.transcript, entry] };
 }
 
 /** Enter `complete` here so the player reports completion once. */

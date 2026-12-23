@@ -1,12 +1,14 @@
+import { useAuth } from '@/auth/Auth';
 import PgnBoard, { BlockBoardKeyboardShortcuts, PgnBoardSlots } from '@/board/pgn/PgnBoard';
 import { EngineControlContext } from '@/board/pgn/pgnText/engine/EngineControl';
+import EngineSection from '@/board/pgn/pgnText/engine/EngineSection';
 import { UnderboardPgnText } from '@/board/pgn/pgnText/PgnText';
 import { GameContext } from '@/context/useGame';
 import PgnErrorBoundary from '@/games/view/PgnErrorBoundary';
 import LoadingPage from '@/loading/LoadingPage';
 import { Chess } from '@jackstenglein/chess';
-import { Check, MenuBook } from '@mui/icons-material';
-import { Button, Stack, Typography } from '@mui/material';
+import { MenuBook, Visibility } from '@mui/icons-material';
+import { Box, Button, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
 import { useTranslations } from 'next-intl';
 import {
     Ref,
@@ -18,50 +20,79 @@ import {
     useRef,
     useState,
 } from 'react';
+import { inheritedMode } from '../book';
 import {
     BoundBoard,
     CourseEditor,
+    CourseOutline,
     CourseRef,
     EditError,
     EditOp,
     EditorState,
+    ItemPlan,
     ItemView,
 } from '../courseEditor';
-import { CommitField } from '../manage/CommitField';
-import { CourseNotice, saveLabel } from '../manage/CourseNotice';
+import { CommitField, DraftCounter, useDirtyDraft } from '../manage/CommitField';
+import { CourseNotice } from '../manage/CourseNotice';
+import { ItemOfferedModesSelect } from '../manage/ItemOfferedModesSelect';
 import { ModeSelect, SideSelect } from '../manage/ItemSelects';
 import { useCourseSession, useEditorState } from '../manage/useCourseSession';
 import { StudyBoardActions } from '../StudyBoardActions';
+import { AvailableModesHelp, HelpButton, OpensInHelp } from './ChapterHelp';
 import { ChapterTextProvider } from './ChapterText';
+import { LessonSteps, PositionNavigation } from './LessonSteps';
+import { RecoveredDraft, useManualDraft } from './ManualDraft';
+import { SectionSettingsPane, SectionTarget } from './SectionSettingsPane';
+import { StudentPreview } from './StudentPreview';
 
 export interface ChapterEditorHandle {
+    /**
+     * Call before leaving or changing the chapter. With unsaved edits, ask the author to save,
+     * discard or stay. Resolve true if nothing is unsaved afterwards. Resolve false if the author
+     * stays or the save fails. Never saves without that choice.
+     */
     flush: () => Promise<boolean>;
-    finish: () => Promise<void>;
 }
 
 interface ChapterEditorProps {
     courseRef: CourseRef;
     itemKey: string;
+    /**
+     * The reader opens this chapter as a lesson although its inherited mode is another. Show the
+     * lesson editor without changing the chapter's settings.
+     */
+    lessonPreview?: boolean;
+    /** Show the settings of this catalog chapter in place of the item's fields. */
+    sectionTarget?: SectionTarget;
+    onCloseSection?: () => void;
+    /** Receives the saved chapter, or nothing if the chapter is the same as when it opened. */
     onClose: (savedItem?: ItemView) => void;
     onDirtyChange?: (dirty: boolean) => void;
-    showDone?: boolean;
     ref?: Ref<ChapterEditorHandle>;
 }
 
 const BOARD_SLOTS: PgnBoardSlots = { boardButtons: <StudyBoardActions /> };
 const AUTHOR_GAME = { isOwner: true, silentUnsaved: true };
+/** In a panel this narrow, Preview shows only its icon so the footer keeps to one row. */
+const NARROW_FOOTER = '@container (max-width: 20rem)';
+const touchTarget = { '@media (pointer: coarse)': { minHeight: 44 } };
+
+function itemIn(outline: CourseOutline, key: string): ItemView | undefined {
+    return outline.sections.flatMap((section) => section.items).find((view) => view.key === key);
+}
 
 export function ChapterEditorPane({ courseRef, ...props }: ChapterEditorProps) {
     const t = useTranslations('study.manage');
-    const opening = useCourseSession(courseRef);
-    if (opening.status === 'loading') return <LoadingPage />;
-    if (opening.status === 'failed') {
+    const opening = useCourseSession(courseRef, { manual: true });
+    if (opening.status !== 'ready') {
         return (
             <Stack sx={{ p: 2, alignItems: 'flex-start', gap: 1 }}>
-                <Typography>{t(`openFailed.${opening.error}`)}</Typography>
-                {props.showDone !== false && (
-                    <Button onClick={() => props.onClose()}>{t('done')}</Button>
+                {opening.status === 'failed' ? (
+                    <Typography>{t(`openFailed.${opening.error}`)}</Typography>
+                ) : (
+                    <LoadingPage sx={{ alignSelf: 'center' }} />
                 )}
+                <Button onClick={() => props.onClose()}>{t('cancel')}</Button>
             </Stack>
         );
     }
@@ -71,77 +102,73 @@ export function ChapterEditorPane({ courseRef, ...props }: ChapterEditorProps) {
 function OpenChapter({
     editor,
     itemKey,
+    lessonPreview,
+    sectionTarget,
+    onCloseSection,
     onClose,
     onDirtyChange,
-    showDone = true,
     ref,
 }: Omit<ChapterEditorProps, 'courseRef'> & { editor: CourseEditor }) {
     const t = useTranslations('study.manage');
+    const { user } = useAuth();
     const state = useEditorState(editor);
-    const item = state.outline.sections
-        .flatMap((section) => section.items)
-        .find((view) => view.key === itemKey);
-    const unsaved = state.save.status !== 'saved';
+    const [opened] = useState(state.outline);
+    const item = itemIn(state.outline, itemKey);
+    const draft = useManualDraft({
+        editor,
+        state,
+        username: user?.username,
+        title: item?.title ?? '',
+    });
+    const { dirty, leave, recovery, save, saving } = draft;
     useLayoutEffect(() => {
-        onDirtyChange?.(unsaved);
+        onDirtyChange?.(dirty);
         return () => onDirtyChange?.(false);
-    }, [unsaved, onDirtyChange]);
-    useEffect(() => {
-        if (!unsaved) return;
-        const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-        window.addEventListener('beforeunload', warn);
-        return () => window.removeEventListener('beforeunload', warn);
-    }, [unsaved]);
+    }, [dirty, onDirtyChange]);
+    useImperativeHandle(ref, () => ({ flush: leave }));
 
-    const [closing, setClosing] = useState(false);
-    const flushing = useRef(false);
-    const flush = async () => {
-        if (flushing.current || state.epoch !== editor.getState().epoch) return false;
-        flushing.current = true;
-        setClosing(true);
-        try {
-            const saved = await editor.flush();
-            return saved.status === 'saved' && state.epoch === editor.getState().epoch;
-        } finally {
-            flushing.current = false;
-            setClosing(false);
-        }
-    };
     const finish = async () => {
-        if (await flush()) {
-            onClose(
-                editor
-                    .getState()
-                    .outline.sections.flatMap((s) => s.items)
-                    .find((i) => i.key === itemKey),
-            );
-        }
+        if (await save()) onClose(itemIn(editor.getState().outline, itemKey));
     };
-    useImperativeHandle(ref, () => ({ flush, finish }));
+    const cancel = async () => {
+        if (!(await leave())) return;
+        // An earlier save or a merge can have changed the chapter since the editor opened.
+        const latest = itemIn(editor.getState().outline, itemKey);
+        const unchanged = JSON.stringify(latest) === JSON.stringify(itemIn(opened, itemKey));
+        onClose(unchanged ? undefined : latest);
+    };
 
-    if (!item) {
-        return (
-            <Stack sx={{ p: 2, gap: 1, alignItems: 'flex-start' }}>
-                <Typography>{t('errors.missing')}</Typography>
-                <CourseNotice editor={editor} state={state} onDismissRefusal={() => undefined} />
-                {showDone && (
-                    <Button onClick={finish} disabled={closing}>
-                        {t('done')}
-                    </Button>
-                )}
-            </Stack>
-        );
-    }
+    if (recovery) return <RecoveredDraft recovery={recovery} onClose={() => onClose()} />;
     return (
-        <EditBoard
-            key={`${item.key}/${state.epoch}`}
-            editor={editor}
-            state={state}
-            item={item}
-            finish={finish}
-            closing={closing}
-            showDone={showDone}
-        />
+        <DraftCounter.Provider value={draft.countField}>
+            {item ? (
+                <EditBoard
+                    key={`${item.key}/${state.epoch}`}
+                    editor={editor}
+                    state={state}
+                    item={item}
+                    lessonPreview={lessonPreview}
+                    sectionTarget={sectionTarget}
+                    onCloseSection={onCloseSection}
+                    finish={finish}
+                    cancel={cancel}
+                    closing={saving}
+                />
+            ) : (
+                <Stack sx={{ p: 2, gap: 1, alignItems: 'flex-start' }}>
+                    <Typography>{t('errors.missing')}</Typography>
+                    <CourseNotice
+                        editor={editor}
+                        state={state}
+                        onDismissRefusal={() => undefined}
+                    />
+                    <Button onClick={cancel} disabled={saving}>
+                        {t('cancel')}
+                    </Button>
+                </Stack>
+            )}
+            {draft.dialog}
+        </DraftCounter.Provider>
     );
 }
 
@@ -149,13 +176,16 @@ function EditBoard({
     editor,
     state,
     item,
+    lessonPreview,
+    sectionTarget,
+    onCloseSection,
     finish,
+    cancel,
     closing,
-    showDone,
-}: {
+}: Pick<ChapterEditorProps, 'lessonPreview' | 'sectionTarget' | 'onCloseSection'> & {
     finish: () => Promise<void>;
+    cancel: () => Promise<void>;
     closing: boolean;
-    showDone: boolean;
     editor: CourseEditor;
     state: EditorState;
     item: ItemView;
@@ -170,6 +200,39 @@ function EditBoard({
     const [engineOn, setEngineOn] = useState(false);
     const engine = useMemo(() => ({ enabled: engineOn, setEnabled: setEngineOn }), [engineOn]);
     const [refusal, setRefusal] = useState<EditError>();
+    const section = state.outline.sections.find((s) => s.items.some((i) => i.id === item.id));
+    // The reader preview applies until the author chooses how the chapter, its section or the
+    // course opens. Choosing the available modes does not end it.
+    const inherited = inheritedMode(item.pgn, section, state.outline.settings, !!lessonPreview);
+    const openingMode = item.settings.mode === 'inherit' ? inherited.mode : item.settings.mode;
+    const lesson = openingMode === 'lesson';
+    const plan = useMemo<ItemPlan>(
+        () => ({ mode: openingMode, side: item.plan.side }),
+        [openingMode, item.plan.side],
+    );
+    const [view, setView] = useState<'steps' | 'moves'>('steps');
+    const inSteps = lesson && view === 'steps';
+    const [studentPgn, setStudentPgn] = useState<string>();
+    const previewing = studentPgn !== undefined;
+    const previewButton = useRef<HTMLButtonElement>(null);
+    const wasPreviewing = useRef(false);
+    useEffect(() => {
+        if (wasPreviewing.current && !previewing) {
+            previewButton.current?.focus({ preventScroll: true });
+        }
+        wasPreviewing.current = previewing;
+    }, [previewing]);
+    const [title, setTitle] = useState<string>();
+    useDirtyDraft(title !== undefined);
+    // The board is inert during a save, which drops the focus. Return it if the save fails.
+    const saveButton = useRef<HTMLButtonElement>(null);
+    const wasClosing = useRef(false);
+    useEffect(() => {
+        if (wasClosing.current && !closing && document.activeElement === document.body) {
+            saveButton.current?.focus({ preventScroll: true });
+        }
+        wasClosing.current = closing;
+    }, [closing]);
     const root = useRef<HTMLDivElement>(null);
     const epoch = state.epoch;
     const current = useCallback(() => editor.getState().epoch === epoch, [editor, epoch]);
@@ -195,7 +258,6 @@ function EditBoard({
         setRefusal(result.ok ? undefined : result.error);
         return result.ok;
     };
-    const save = saveLabel(tm, state.save);
     const block =
         state.save.status === 'blocked' && state.save.reason.kind === 'unreadableItem'
             ? state.save.reason
@@ -205,7 +267,6 @@ function EditBoard({
         : board
           ? undefined
           : t('boardLoading');
-    const section = state.outline.sections.find((s) => s.items.some((i) => i.id === item.id));
     const notice = (
         <CourseNotice
             editor={editor}
@@ -214,103 +275,289 @@ function EditBoard({
             onDismissRefusal={() => setRefusal(undefined)}
         />
     );
-    const panel = (
-        <Stack data-testid='study-panel' sx={{ flexGrow: 1, minHeight: 0 }}>
-            <Stack sx={{ px: 1.5, pt: 1.5, pb: 1.5, flexShrink: 0 }}>
-                <Stack direction='row' sx={{ alignItems: 'center', gap: 1 }}>
-                    <CommitField
-                        variant='standard'
-                        fullWidth
-                        value={item.title}
-                        disabled={!ready}
-                        slotProps={{
-                            input: { sx: { typography: 'subtitle1', fontWeight: 500 } },
-                            htmlInput: {
-                                'aria-label': t('chapterName'),
-                                className: BlockBoardKeyboardShortcuts,
-                                sx: { py: 0, pb: 0.25 },
-                            },
-                        }}
-                        onCommit={(title) => apply({ type: 'renameItem', item: item.id, title })}
-                    />
-                    {showDone && (
-                        <Button
-                            variant='contained'
-                            size='small'
-                            startIcon={<Check />}
-                            disabled={!ready}
-                            onClick={finish}
-                        >
-                            {tm('done')}
-                        </Button>
-                    )}
-                </Stack>
-                <Typography variant='body2' color='text.secondary' sx={{ mb: 2 }} noWrap>
-                    {section && section.name !== item.title
-                        ? section.name
-                        : state.outline.settings.name}
-                </Typography>
-                <Stack direction='row' sx={{ gap: 1 }} className={BlockBoardKeyboardShortcuts}>
-                    <ModeSelect
-                        look='field'
-                        disabled={!ready}
-                        value={item.settings.mode}
-                        onChange={(mode) =>
-                            apply({ type: 'setItemSettings', items: [item.id], settings: { mode } })
-                        }
-                    />
-                    <SideSelect
-                        look='field'
-                        disabled={!ready}
-                        value={item.settings.side}
-                        onChange={(side) =>
-                            apply({ type: 'setItemSettings', items: [item.id], settings: { side } })
-                        }
-                    />
-                </Stack>
-            </Stack>
-            <Stack sx={{ flexGrow: 1, minHeight: 0, borderTop: 1, borderColor: 'divider' }}>
-                {board && (
-                    <ChapterTextProvider
-                        chess={board.chess}
-                        binding={board.binding}
-                        plan={item.plan}
-                    >
-                        <UnderboardPgnText />
-                    </ChapterTextProvider>
+    const settings = (
+        <Stack
+            className={BlockBoardKeyboardShortcuts}
+            // On a short screen the fields and the move text both shrink and scroll, so that part
+            // of each stays in view above the footer. The fields give up more height.
+            sx={{
+                px: 1.5,
+                py: 1,
+                gap: 1,
+                overflowY: 'auto',
+                flexShrink: 2,
+                '& > *': { flexShrink: 0 },
+            }}
+        >
+            <Stack>
+                <CommitField
+                    variant='standard'
+                    fullWidth
+                    value={item.title}
+                    fieldDraft={{ text: title, change: setTitle }}
+                    disabled={!ready}
+                    slotProps={{
+                        input: { sx: { typography: 'subtitle1', fontWeight: 500 } },
+                        htmlInput: {
+                            'aria-label': t('chapterName'),
+                            className: BlockBoardKeyboardShortcuts,
+                            sx: { py: 0, pb: 0.25 },
+                        },
+                    }}
+                    onCommit={(next) => apply({ type: 'renameItem', item: item.id, title: next })}
+                />
+                {!lesson && (
+                    <Typography variant='body2' color='text.secondary' noWrap>
+                        {section && section.name !== item.title
+                            ? section.name
+                            : state.outline.settings.name}
+                    </Typography>
                 )}
             </Stack>
-            <Stack
+            {/* The two selects share a row down to the narrowest panel. */}
+            <Stack direction='row' sx={{ flexWrap: 'wrap', gap: 1 }}>
+                <ModeSelect
+                    look='compact'
+                    label={t('opensIn')}
+                    help={
+                        <HelpButton topic={t('opensIn')}>
+                            <OpensInHelp openingMode={plan.mode} from={inherited.from} />
+                        </HelpButton>
+                    }
+                    disabled={!ready}
+                    value={item.settings.mode}
+                    inherited={inherited}
+                    onChange={(mode) =>
+                        apply({ type: 'setItemSettings', items: [item.id], settings: { mode } })
+                    }
+                    sx={{ flex: '1 1 8rem' }}
+                />
+                <SideSelect
+                    look='compact'
+                    disabled={!ready}
+                    value={item.settings.side}
+                    onChange={(side) =>
+                        apply({ type: 'setItemSettings', items: [item.id], settings: { side } })
+                    }
+                    sx={{ flex: '1 1 6.25rem' }}
+                />
+            </Stack>
+            <ItemOfferedModesSelect
+                item={item}
+                openingMode={plan.mode}
+                sectionModes={section?.offeredModes}
+                courseModes={state.outline.settings.offeredModes}
+                apply={apply}
+                disabled={!ready}
+                compact={{
+                    label: t('availableModes'),
+                    help: (
+                        <HelpButton topic={t('availableModes')}>
+                            <AvailableModesHelp
+                                openingMode={plan.mode}
+                                from={section?.offeredModes ? 'section' : 'course'}
+                            />
+                        </HelpButton>
+                    ),
+                }}
+            />
+        </Stack>
+    );
+    const lessonBar = lesson && (
+        <Stack
+            direction='row'
+            className={BlockBoardKeyboardShortcuts}
+            sx={{
+                position: 'sticky',
+                top: 0,
+                // Above the fields that scroll under it.
+                zIndex: 2,
+                flexShrink: 0,
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                px: 0.5,
+                bgcolor: 'background.paper',
+                backgroundImage: 'var(--Paper-overlay)',
+                borderTop: 1,
+                borderBottom: 1,
+                borderColor: 'divider',
+            }}
+        >
+            <ToggleButtonGroup
+                exclusive
+                size='small'
+                color='primary'
+                aria-label={t('steps.view')}
+                value={view}
+                onChange={(_, next: typeof view | null) => next && setView(next)}
                 sx={{
+                    '& .MuiToggleButton-root': {
+                        minHeight: 36,
+                        px: 1,
+                        py: 0,
+                        border: 0,
+                        borderRadius: 0,
+                        borderBottom: '2px solid transparent',
+                        fontSize: '0.75rem',
+                        '@media (pointer: coarse)': { minHeight: 44 },
+                    },
+                    '& .MuiToggleButton-root.Mui-selected': {
+                        borderBottomColor: 'primary.main',
+                        bgcolor: 'transparent',
+                        '&:hover': { bgcolor: 'action.hover' },
+                    },
+                }}
+            >
+                <ToggleButton value='steps'>{t('steps.steps')}</ToggleButton>
+                <ToggleButton value='moves'>{t('steps.moves')}</ToggleButton>
+            </ToggleButtonGroup>
+            {inSteps && board && <PositionNavigation chess={board.chess} side={plan.side} />}
+        </Stack>
+    );
+    const panel = (
+        <Stack data-testid='study-panel' sx={{ flexGrow: 1, minHeight: 0 }}>
+            {sectionTarget && (
+                <SectionSettingsPane
+                    key={sectionTarget.id}
+                    target={sectionTarget}
+                    outline={state.outline}
+                    apply={apply}
+                    disabled={!ready || previewing}
+                    onClose={() => onCloseSection?.()}
+                />
+            )}
+            {/* The step editor scrolls as one, so a short phone keeps room for its fields. */}
+            <Box
+                sx={
+                    sectionTarget
+                        ? // Hidden rather than unmounted, the item's editor keeps its place.
+                          { display: 'none' }
+                        : inSteps
+                          ? {
+                                flex: '1 1 0',
+                                minHeight: 0,
+                                overflowY: 'auto',
+                                // Focused fields stay clear of the sticky bar, which can wrap.
+                                scrollPaddingTop: '5rem',
+                            }
+                          : { display: 'contents' }
+                }
+            >
+                {settings}
+                {lessonBar}
+                {inSteps ? (
+                    board && (
+                        <>
+                            {engineOn && <EngineSection />}
+                            <LessonSteps chess={board.chess} binding={board.binding} plan={plan} />
+                        </>
+                    )
+                ) : (
+                    <Stack
+                        sx={{
+                            flex: '1 1 6rem',
+                            minHeight: 0,
+                            // The lesson bar has its own border.
+                            borderTop: lesson ? 0 : 1,
+                            borderColor: 'divider',
+                        }}
+                    >
+                        {board && (
+                            <ChapterTextProvider
+                                chess={board.chess}
+                                binding={board.binding}
+                                plan={plan}
+                            >
+                                <UnderboardPgnText />
+                            </ChapterTextProvider>
+                        )}
+                    </Stack>
+                )}
+            </Box>
+            <Stack
+                data-testid='chapter-editor-footer'
+                className={BlockBoardKeyboardShortcuts}
+                sx={{
+                    position: 'sticky',
+                    bottom: 0,
+                    // Above the fields that scroll under it.
+                    zIndex: 2,
+                    containerType: 'inline-size',
+                    bgcolor: 'background.paper',
+                    backgroundImage: 'var(--Paper-overlay)',
                     borderTop: 1,
                     borderColor: 'divider',
                     px: 1.5,
                     py: 1,
-                    overflowY: 'auto',
-                    maxHeight: '45%',
+                    // A long notice scrolls. The extra height is for the row of buttons.
+                    maxHeight: 'calc(45% + 2rem)',
                     flexShrink: 0,
                     gap: 0.5,
                 }}
             >
-                {notice}
+                <Box sx={{ minHeight: 0, overflowY: 'auto', '&:empty': { display: 'none' } }}>
+                    {notice}
+                </Box>
+                {boardLabel && (
+                    <Typography variant='caption' color='text.secondary' sx={{ flexShrink: 0 }}>
+                        {boardLabel}
+                    </Typography>
+                )}
                 <Stack
                     direction='row'
-                    sx={{ justifyContent: 'space-between', gap: 1, alignItems: 'baseline' }}
+                    sx={{
+                        flexShrink: 0,
+                        // Long translations wrap.
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: 1,
+                        // The board's resize handle occupies the bottom-right corner.
+                        pr: '1.5rem',
+                    }}
                 >
-                    {boardLabel && (
-                        <Typography variant='caption' color='text.secondary'>
-                            {boardLabel}
-                        </Typography>
+                    {lesson && !sectionTarget && (
+                        <Button
+                            ref={previewButton}
+                            size='small'
+                            variant='outlined'
+                            startIcon={<Visibility />}
+                            aria-label={t('steps.previewAsStudent')}
+                            title={t('steps.previewAsStudent')}
+                            disabled={!ready}
+                            onClick={() => {
+                                setEngineOn(false);
+                                setStudentPgn(board?.chess.renderPgn());
+                            }}
+                            sx={{
+                                ...touchTarget,
+                                flexShrink: 0,
+                                [NARROW_FOOTER]: {
+                                    minWidth: 0,
+                                    px: 1,
+                                    '& .MuiButton-startIcon': { mx: 0 },
+                                },
+                            }}
+                        >
+                            <Box component='span' sx={{ [NARROW_FOOTER]: { display: 'none' } }}>
+                                {t('steps.preview')}
+                            </Box>
+                        </Button>
                     )}
-                    <Typography
-                        variant='body2'
-                        color={save.warn ? 'warning.main' : 'text.secondary'}
-                        sx={{ ml: 'auto' }}
-                        role='status'
-                        data-testid='course-save-state'
-                    >
-                        {save.text}
-                    </Typography>
+                    <Stack direction='row' sx={{ ml: 'auto', gap: 1 }}>
+                        <Button size='small' disabled={!ready} onClick={cancel} sx={touchTarget}>
+                            {tm('cancel')}
+                        </Button>
+                        <Button
+                            ref={saveButton}
+                            variant='contained'
+                            size='small'
+                            disabled={!ready}
+                            onClick={finish}
+                            sx={touchTarget}
+                        >
+                            {closing ? tm('save.saving') : t('draft.save')}
+                        </Button>
+                    </Stack>
                 </Stack>
             </Stack>
         </Stack>
@@ -322,15 +569,22 @@ function EditBoard({
             fallbackActions={
                 <Stack sx={{ alignItems: 'flex-start', gap: 1 }}>
                     {notice}
-                    {showDone && (
-                        <Button onClick={finish} disabled={closing}>
-                            {tm('done')}
-                        </Button>
-                    )}
+                    <Button onClick={cancel} disabled={closing}>
+                        {tm('cancel')}
+                    </Button>
                 </Stack>
             }
         >
-            <div ref={root} inert={!ready}>
+            {/* The board measures the first layout in the document, so the preview comes first. */}
+            {previewing && (
+                <StudentPreview
+                    pgn={studentPgn}
+                    side={plan.side}
+                    onClose={() => setStudentPgn(undefined)}
+                />
+            )}
+            {/* Hidden rather than unmounted, the board keeps its position and unsaved edits. */}
+            <div ref={root} inert={!ready || previewing} hidden={previewing}>
                 <GameContext.Provider value={AUTHOR_GAME}>
                     <EngineControlContext.Provider value={engine}>
                         <PgnBoard

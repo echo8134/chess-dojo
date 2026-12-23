@@ -9,8 +9,8 @@ import {
 import { TimelineEntry, TimelineStudyItem } from '@/database/timeline';
 import { ALL_COHORTS, compareCohorts, dojoCohorts, User } from '@/database/user';
 import { DateTime } from 'luxon';
-import { StudyItem, studyModeSlot } from './book';
-import { ItemPlan } from './courseEditor';
+import { StudyItem } from './book';
+import { ItemMode, ItemPlan } from './courseEditor';
 
 /** Select the task's cohort using the same rules as the task dialog. */
 export function taskCohort(task: Requirement | CustomTask, user: User): string {
@@ -269,36 +269,22 @@ export type StudyMode =
     | { kind: 'read' }
     | { kind: 'book' }
     | { kind: 'lesson' }
-    | { kind: 'solve'; playBothSides: boolean };
+    | { kind: 'solve' | 'memorize'; playBothSides: boolean };
 
-const BOOK: StudyMode = { kind: 'book' };
-const READ: StudyMode = { kind: 'read' };
-const LESSON: StudyMode = { kind: 'lesson' };
-const SOLVE: StudyMode = { kind: 'solve', playBothSides: false };
-const MEMORIZE: StudyMode = { kind: 'solve', playBothSides: true };
+const MODES: Record<ItemMode, StudyMode> = {
+    read: { kind: 'read' },
+    solve: { kind: 'solve', playBothSides: false },
+    memorize: { kind: 'memorize', playBothSides: true },
+    lesson: { kind: 'lesson' },
+    book: { kind: 'book' },
+};
 
 /** How the reader opens an item with this plan. */
 export function planMode(plan: ItemPlan): StudyMode {
-    switch (plan.mode) {
-        case 'book':
-            return BOOK;
-        case 'read':
-            return READ;
-        case 'memorize':
-            return MEMORIZE;
-        case 'solve':
-            return SOLVE;
-        case 'lesson':
-            return LESSON;
-    }
+    return MODES[plan.mode];
 }
 
 /** The mode after the member's own choice for the item, when there is one. */
 export function resolveMode(preset: StudyMode, override?: StudyMode['kind']): StudyMode {
-    if (!override || override === preset.kind) {
-        return preset;
-    }
-    if (override === 'book') return BOOK;
-    if (override === 'read') return READ;
-    return override === 'solve' && studyModeSlot[preset.kind] !== 'solve' ? SOLVE : preset;
+    return override ? MODES[override] : preset;
 }
